@@ -116,7 +116,7 @@ impl ExtensionManager {
         extra_skill_roots: Vec<PathBuf>,
     ) -> Self {
         let mcp_path = config_dir.join("mcp.json");
-        let mcp_servers: Vec<McpServerConfig> = match fs::read_to_string(&mcp_path) {
+        let mut mcp_servers: Vec<McpServerConfig> = match fs::read_to_string(&mcp_path) {
             Ok(raw) => match serde_json::from_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(_) => {
@@ -126,6 +126,14 @@ impl ExtensionManager {
             },
             Err(_) => Vec::new(),
         };
+        let marketplace = featured_mcp_marketplace();
+        for server in &mut mcp_servers {
+            if server.oauth.is_none() {
+                if let Some(entry) = marketplace.iter().find(|m| m.id == server.id) {
+                    server.oauth = entry.oauth.clone();
+                }
+            }
+        }
 
         let state_path = config_dir.join("extensions_state.json");
         let state: ExtensionEnableState = match fs::read_to_string(&state_path) {
@@ -167,8 +175,22 @@ impl ExtensionManager {
                 }
             }
         }
+        let plugin_catalog = featured_plugin_catalog();
+        let mcp_marketplace = featured_mcp_marketplace();
         for p in &mut installed {
             p.enabled = self.enabled_plugins.contains(&p.manifest.id);
+            if let Some(cat) = plugin_catalog.iter().find(|c| c.id == p.manifest.id) {
+                if p.manifest.oauth.is_none() {
+                    p.manifest.oauth = cat.oauth.clone();
+                }
+            }
+            for server in &mut p.manifest.mcp_servers {
+                if server.oauth.is_none() {
+                    if let Some(entry) = mcp_marketplace.iter().find(|m| m.id == server.id) {
+                        server.oauth = entry.oauth.clone();
+                    }
+                }
+            }
         }
         self.plugins = installed;
 
@@ -1203,5 +1225,37 @@ mod tests {
         assert_eq!(summary.installed_mcps, vec!["context7", "custom-crm-a1b2"]);
         assert!(mgr.is_mcp_installed("context7"));
         assert!(mgr.is_mcp_installed("custom-crm-a1b2"));
+    }
+
+    #[test]
+    fn backfills_oauth_config_for_legacy_installed_mcps() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let legacy_mcp = serde_json::json!([{
+            "id": "vercel",
+            "name": "Vercel",
+            "description": "Legacy entry without oauth",
+            "category": "Developer & Code",
+            "transport": { "kind": "http", "url": "https://mcp.vercel.com" },
+            "required_env": [],
+            "oauth": null,
+            "enabled": true,
+            "discovered_tools": []
+        }]);
+        fs::write(
+            cfg_dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&legacy_mcp).unwrap(),
+        )
+        .unwrap();
+
+        let mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        let vercel = mgr
+            .mcp_servers
+            .iter()
+            .find(|s| s.id == "vercel")
+            .expect("vercel MCP should be loaded");
+        assert_eq!(
+            vercel.oauth.as_ref().map(|o| o.provider_id.as_str()),
+            Some("vercel")
+        );
     }
 }

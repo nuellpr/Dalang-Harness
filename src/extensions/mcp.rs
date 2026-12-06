@@ -103,7 +103,7 @@ impl McpMarketplaceEntry {
     }
 }
 
-fn oauth_cfg(
+pub(super) fn oauth_cfg(
     provider_id: &str,
     auth_url: Option<&str>,
     token_url: Option<&str>,
@@ -1309,6 +1309,16 @@ async fn inject_stdio_oauth_env(cmd: &mut Command, oauth: Option<&OAuthConfig>) 
     }
 }
 
+fn format_mcp_http_status_err(op: &str, status: u16) -> String {
+    if status == 401 {
+        format!(
+            "MCP HTTP {op} ditolak (HTTP 401 — belum login OAuth atau token kedaluwarsa; buka F7 /oauth lalu tekan Ctrl+L untuk login)"
+        )
+    } else {
+        format!("MCP HTTP {op} ditolak (HTTP {status})")
+    }
+}
+
 async fn probe_mcp_http(
     url: &str,
     required_env: &[String],
@@ -1346,9 +1356,9 @@ async fn probe_mcp_http(
         .await
         .map_err(|e| format!("Gagal initialize MCP HTTP: {e}"))?;
     if !init_resp.status().is_success() {
-        return Err(format!(
-            "MCP HTTP initialize ditolak (HTTP {})",
-            init_resp.status().as_u16()
+        return Err(format_mcp_http_status_err(
+            "initialize",
+            init_resp.status().as_u16(),
         ));
     }
     let session_id = init_resp
@@ -1401,9 +1411,9 @@ async fn probe_mcp_http(
         .await
         .map_err(|e| format!("Gagal memanggil tools/list MCP HTTP: {e}"))?;
     if !list_resp.status().is_success() {
-        return Err(format!(
-            "MCP HTTP tools/list ditolak (HTTP {})",
-            list_resp.status().as_u16()
+        return Err(format_mcp_http_status_err(
+            "tools/list",
+            list_resp.status().as_u16(),
         ));
     }
 
@@ -1645,9 +1655,9 @@ async fn call_mcp_tool_http(
         .await
         .map_err(|e| format!("Gagal initialize MCP HTTP: {e}"))?;
     if !init_resp.status().is_success() {
-        return Err(format!(
-            "MCP HTTP initialize ditolak (HTTP {})",
-            init_resp.status().as_u16()
+        return Err(format_mcp_http_status_err(
+            "initialize",
+            init_resp.status().as_u16(),
         ));
     }
     let session_id = init_resp
@@ -1703,9 +1713,9 @@ async fn call_mcp_tool_http(
         .await
         .map_err(|e| format!("Gagal memanggil tools/call MCP HTTP: {e}"))?;
     if !call_resp.status().is_success() {
-        return Err(format!(
-            "MCP HTTP tools/call ditolak (HTTP {})",
-            call_resp.status().as_u16()
+        return Err(format_mcp_http_status_err(
+            "tools/call",
+            call_resp.status().as_u16(),
         ));
     }
 

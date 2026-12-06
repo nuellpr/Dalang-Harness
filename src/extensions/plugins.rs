@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::extensions::mcp::{McpServerConfig, McpTransport};
+use crate::extensions::mcp::{oauth_cfg, McpServerConfig, McpTransport};
 use crate::extensions::oauth::OAuthConfig;
 use crate::extensions::skills::write_skill_file;
 
@@ -246,7 +246,7 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
             version: "1.0.0".into(),
             description: "Vercel + Context7 MCP + skill arsitektur Next.js App Router & caching.".into(),
             category: "Fullstack".into(),
-            oauth: None,
+            oauth: Some(oauth_cfg("vercel", None, None, &["openid", "profile"], None)),
             mcp_servers: vec![
                 McpServerConfig {
                     id: "vercel".into(),
@@ -257,7 +257,7 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                         url: "https://mcp.vercel.com".into(),
                     },
                     required_env: vec![],
-                    oauth: None,
+                    oauth: Some(oauth_cfg("vercel", None, None, &["openid", "profile"], None)),
                 enabled: true,
                     discovered_tools: vec![],
                 },
@@ -288,7 +288,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
             version: "1.0.0".into(),
             description: "Supabase + PostgreSQL MCP + skill keamanan RLS & Auth.".into(),
             category: "Data".into(),
-            oauth: None,
+            oauth: Some(oauth_cfg(
+                "supabase",
+                Some("https://api.supabase.com/v1/oauth/authorize"),
+                Some("https://api.supabase.com/v1/oauth/token"),
+                &["all"],
+                Some("SUPABASE_ACCESS_TOKEN"),
+            )),
             mcp_servers: vec![
                 McpServerConfig {
                     id: "supabase".into(),
@@ -300,7 +306,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                         args: vec!["-y".into(), "@supabase/mcp-server-supabase@latest".into()],
                     },
                     required_env: vec!["SUPABASE_ACCESS_TOKEN".into()],
-                    oauth: None,
+                    oauth: Some(oauth_cfg(
+                        "supabase",
+                        Some("https://api.supabase.com/v1/oauth/authorize"),
+                        Some("https://api.supabase.com/v1/oauth/token"),
+                        &["all"],
+                        Some("SUPABASE_ACCESS_TOKEN"),
+                    )),
                 enabled: true,
                     discovered_tools: vec![],
                 },
@@ -332,7 +344,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
             version: "1.0.0".into(),
             description: "Figma + Playwright MCP + skill desain UI modern & verifikasi visual.".into(),
             category: "Design".into(),
-            oauth: None,
+            oauth: Some(oauth_cfg(
+                "figma",
+                Some("https://www.figma.com/oauth"),
+                Some("https://api.figma.com/v1/oauth/token"),
+                &["file_read"],
+                Some("FIGMA_API_KEY"),
+            )),
             mcp_servers: vec![
                 McpServerConfig {
                     id: "figma".into(),
@@ -343,7 +361,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                         url: "https://mcp.figma.com/mcp".into(),
                     },
                     required_env: vec!["FIGMA_API_KEY".into()],
-                    oauth: None,
+                    oauth: Some(oauth_cfg(
+                        "figma",
+                        Some("https://www.figma.com/oauth"),
+                        Some("https://api.figma.com/v1/oauth/token"),
+                        &["file_read"],
+                        Some("FIGMA_API_KEY"),
+                    )),
                 enabled: true,
                     discovered_tools: vec![],
                 },
@@ -418,7 +442,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
             version: "1.0.0".into(),
             description: "Linear + Notion + Slack MCP + skill penulisan spec & triase issue.".into(),
             category: "Productivity".into(),
-            oauth: None,
+            oauth: Some(oauth_cfg(
+                "linear",
+                Some("https://linear.app/oauth/authorize"),
+                Some("https://api.linear.app/oauth/token"),
+                &["read", "write"],
+                None,
+            )),
             mcp_servers: vec![
                 McpServerConfig {
                     id: "linear".into(),
@@ -429,7 +459,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                         url: "https://mcp.linear.app/mcp".into(),
                     },
                     required_env: vec![],
-                    oauth: None,
+                    oauth: Some(oauth_cfg(
+                        "linear",
+                        Some("https://linear.app/oauth/authorize"),
+                        Some("https://api.linear.app/oauth/token"),
+                        &["read", "write"],
+                        None,
+                    )),
                 enabled: true,
                     discovered_tools: vec![],
                 },
@@ -442,7 +478,13 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                         url: "https://mcp.notion.com/mcp".into(),
                     },
                     required_env: vec!["NOTION_TOKEN".into()],
-                    oauth: None,
+                    oauth: Some(oauth_cfg(
+                        "notion",
+                        Some("https://api.notion.com/v1/oauth/authorize"),
+                        Some("https://api.notion.com/v1/oauth/token"),
+                        &[],
+                        Some("NOTION_TOKEN"),
+                    )),
                 enabled: true,
                     discovered_tools: vec![],
                 },
