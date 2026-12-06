@@ -28,8 +28,8 @@ pub struct OAuthConfig {
     pub env_token_var: Option<String>,
 }
 
-/// Stored OAuth token record in `~/.dalang/oauth_tokens.json` (`0600` on Unix).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Stored OAuth token record in `~/.dalang/oauth_tokens.json` (`0600` on Unix, DPAPI on Windows).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthTokenRecord {
     pub provider_id: String,
     pub access_token: String,
@@ -45,6 +45,24 @@ pub struct OAuthTokenRecord {
     pub token_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+}
+
+impl std::fmt::Debug for OAuthTokenRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OAuthTokenRecord")
+            .field("provider_id", &self.provider_id)
+            .field("access_token", &"[REDACTED]")
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("token_type", &self.token_type)
+            .field("expires_at_epoch", &self.expires_at_epoch)
+            .field("scopes", &self.scopes)
+            .field("token_url", &self.token_url)
+            .field("client_id", &self.client_id)
+            .finish()
+    }
 }
 
 fn default_token_type() -> String {
@@ -992,10 +1010,12 @@ mod tests {
         assert!(store.is_connected("github"));
 
         let reloaded = OAuthTokenStore::load_from(dir.path().to_path_buf());
-        assert_eq!(
-            reloaded.get("github").unwrap().access_token,
-            "gho_secret_token"
-        );
+        let rec = reloaded.get("github").unwrap();
+        assert_eq!(rec.access_token, "gho_secret_token");
+        let dbg_str = format!("{rec:?}");
+        assert!(!dbg_str.contains("gho_secret_token"));
+        assert!(!dbg_str.contains("ghr_refresh"));
+        assert!(dbg_str.contains("[REDACTED]"));
         #[cfg(windows)]
         {
             let on_disk = fs::read_to_string(dir.path().join("oauth_tokens.json")).unwrap();

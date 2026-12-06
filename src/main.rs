@@ -96,6 +96,10 @@ pub struct Cli {
     /// Sinkronkan plugin & MCP aktif dari akun website Dalang ke CLI lokal
     #[arg(long = "sync-plugins")]
     pub sync_plugins: bool,
+
+    /// Hapus sesi login website Dalang lokal (~/.dalang/web_sync.json)
+    #[arg(long = "logout-web")]
+    pub logout_web: bool,
 }
 
 fn read_line_prompt(prompt: &str) -> io::Result<String> {
@@ -207,6 +211,22 @@ fn main() {
 async fn async_main(cli: Cli, root: PathBuf) {
     let registry = ProviderRegistry::load_default();
     let mut extensions = ExtensionManager::load_default(Some(&root));
+
+    if cli.logout_web {
+        let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
+            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            std::process::exit(1);
+        };
+        match dalang::extensions::remove_web_sync_config(&cfg_dir) {
+            Ok(true) => println!("Sesi login Dalang Web lokal telah dihapus."),
+            Ok(false) => println!("Belum ada sesi login Dalang Web yang tersimpan."),
+            Err(err) => {
+                eprintln!("Gagal menghapus sesi login web: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     if cli.login_web {
         let Some(cfg_dir) = ExtensionManager::default_config_dir() else {

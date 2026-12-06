@@ -40,7 +40,14 @@ const SCRUBBED_PROVIDER_ENV_VARS: [&str; 14] = [
 ];
 
 fn is_scrubbed_dynamic_env(key: &str) -> bool {
-    key.starts_with("DALANG_OAUTH_") && (key.ends_with("_SECRET") || key.ends_with("_TOKEN"))
+    let upper = key.to_ascii_uppercase();
+    upper.starts_with("DALANG_")
+        || upper.starts_with("SECRET_")
+        || upper.ends_with("_API_KEY")
+        || upper.ends_with("_SECRET")
+        || upper.ends_with("_TOKEN")
+        || upper.ends_with("_PASSWORD")
+        || upper.contains("PRIVATE_KEY")
 }
 
 /// Security verdict for a shell command before spawning a child process.
@@ -1287,6 +1294,33 @@ mod tests {
         }
         assert!(out.contains("SCRUBBED"));
         assert!(!out.contains("secret-should-not-leak"));
+    }
+
+    #[tokio::test]
+    async fn run_command_scrubs_resend_and_secret_prefix_vars() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let prev_resend = std::env::var_os("RESEND_API_KEY");
+        let prev_secret = std::env::var_os("SECRET_CLIENT");
+        std::env::set_var("RESEND_API_KEY", "re_test_leak_guard");
+        std::env::set_var("SECRET_CLIENT", "sec_client_leak_guard");
+        let cmd = if cfg!(windows) {
+            "if ($env:RESEND_API_KEY -or $env:SECRET_CLIENT) { 'LEAKED' } else { 'SCRUBBED' }"
+        } else {
+            "if [ -n \"$RESEND_API_KEY$SECRET_CLIENT\" ]; then echo LEAKED; else echo SCRUBBED; fi"
+        };
+        let out = exec_run_command(&root, &serde_json::json!({"command": cmd})).await;
+        match prev_resend {
+            Some(v) => std::env::set_var("RESEND_API_KEY", v),
+            None => std::env::remove_var("RESEND_API_KEY"),
+        }
+        match prev_secret {
+            Some(v) => std::env::set_var("SECRET_CLIENT", v),
+            None => std::env::remove_var("SECRET_CLIENT"),
+        }
+        assert!(out.contains("SCRUBBED"));
+        assert!(!out.contains("re_test_leak_guard"));
+        assert!(!out.contains("sec_client_leak_guard"));
     }
 
     #[test]

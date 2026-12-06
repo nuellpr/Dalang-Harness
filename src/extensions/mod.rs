@@ -801,10 +801,19 @@ pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::
     atomic_write_file(env_path, out.as_bytes(), true)
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebSyncConfig {
     pub base_url: String,
     pub token: String,
+}
+
+impl std::fmt::Debug for WebSyncConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebSyncConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -826,6 +835,15 @@ pub fn load_web_sync_config(config_dir: &Path) -> Option<WebSyncConfig> {
     let raw = fs::read(config_dir.join("web_sync.json")).ok()?;
     let plain = oauth::unprotect_secret_bytes(&raw).ok()?;
     serde_json::from_slice(&plain).ok()
+}
+
+pub fn remove_web_sync_config(config_dir: &Path) -> std::io::Result<bool> {
+    let path = config_dir.join("web_sync.json");
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn validate_web_sync_base_url(base_url: &str) -> Result<String, String> {
@@ -875,7 +893,17 @@ pub async fn sync_plugins_from_web(
     #[derive(Deserialize)]
     struct ExportedPlugin {
         id: String,
+        #[serde(default)]
+        name: Option<String>,
         kind: String,
+        #[serde(default)]
+        personal: bool,
+        #[serde(default)]
+        endpoint: Option<String>,
+        #[serde(default)]
+        summary: Option<String>,
+        #[serde(default)]
+        oauth_provider: Option<String>,
     }
     #[derive(Deserialize)]
     struct ExportPayload {
@@ -914,6 +942,58 @@ pub async fn sync_plugins_from_web(
     let market_mcps = mgr.featured_marketplace();
 
     for item in payload.plugins {
+        if item.personal {
+            if let Some(ep) = item.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if (item.kind == "mcp" || item.kind == "plugin")
+                    && (ep.starts_with("https://")
+                        || ep.starts_with("http://127.0.0.1")
+                        || ep.starts_with("http://localhost"))
+                {
+                    if mgr.is_mcp_installed(&item.id) {
+                        summary.skipped.push(item.id);
+                    } else {
+                        let oauth_cfg = item.oauth_provider.map(|pid| oauth::OAuthConfig {
+                            provider_id: pid,
+                            authorize_url: None,
+                            token_url: None,
+                            client_id: None,
+                            scopes: Vec::new(),
+                            env_token_var: None,
+                        });
+                        mgr.add_custom_mcp(
+                            McpServerConfig {
+                                id: item.id.clone(),
+                                name: item.name.unwrap_or_else(|| item.id.clone()),
+                                description: item.summary.unwrap_or_default(),
+                                transport: mcp::McpTransport::Http {
+                                    url: ep.to_string(),
+                                },
+                                required_env: Vec::new(),
+                                oauth: oauth_cfg,
+                                enabled: true,
+                                category: "Web Sync".into(),
+                                discovered_tools: Vec::new(),
+                            },
+                            &[],
+                        );
+                        summary.installed_mcps.push(item.id);
+                    }
+                    continue;
+                } else if item.kind == "skill" {
+                    let slug = item.id.strip_prefix("skill-").unwrap_or(&item.id);
+                    let desc = item
+                        .summary
+                        .unwrap_or_else(|| format!("Personal web skill ({ep})"));
+                    let body = format!("# {}\n\n{}\n\nReferensi: {}\n", item.name.unwrap_or_else(|| slug.to_string()), desc, ep);
+                    if mgr.create_skill(slug, &desc, &body).is_ok() {
+                        summary.installed_plugins.push(format!("skill:{slug}"));
+                    } else {
+                        summary.skipped.push(item.id);
+                    }
+                    continue;
+                }
+            }
+        }
         if item.kind == "plugin" {
             if catalog_plugins.iter().any(|p| p.id == item.id) {
                 if mgr.plugins.iter().any(|p| p.manifest.id == item.id) {
@@ -1091,11 +1171,27 @@ mod tests {
                 "account": "dev@dalangharness.web.id",
                 "plugins": [
                     { "id": "github-workflow", "kind": "plugin" },
-                    { "id": "mcp-context7", "kind": "mcp" }
+                    { "id": "mcp-context7", "kind": "mcp" },
+                    {
+                        "id": "custom-crm-a1b2",
+                        "name": "Internal CRM MCP",
+                        "kind": "mcp",
+                        "personal": true,
+                        "endpoint": "https://crm.example.com/mcp",
+                        "summary": "CRM internal"
+                    }
                 ]
             })))
             .mount(&server)
             .await;
+
+        let cfg = WebSyncConfig {
+            base_url: server.uri(),
+            token: "tok_cli_123".into(),
+        };
+        let dbg_cfg = format!("{cfg:?}");
+        assert!(!dbg_cfg.contains("tok_cli_123"));
+        assert!(dbg_cfg.contains("[REDACTED]"));
 
         let cfg_dir = tempfile::tempdir().unwrap();
         let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
@@ -1104,7 +1200,8 @@ mod tests {
             .unwrap();
         assert_eq!(summary.account, "dev@dalangharness.web.id");
         assert_eq!(summary.installed_plugins, vec!["github-workflow"]);
-        assert_eq!(summary.installed_mcps, vec!["context7"]);
+        assert_eq!(summary.installed_mcps, vec!["context7", "custom-crm-a1b2"]);
         assert!(mgr.is_mcp_installed("context7"));
+        assert!(mgr.is_mcp_installed("custom-crm-a1b2"));
     }
 }

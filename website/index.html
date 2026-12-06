@@ -333,6 +333,20 @@
               </div>
               <p>Mulai sesi baru dalam mode full-auto untuk edit, shell aman, dan MCP.</p>
             </div>
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c5">dalang --login-web &amp;&amp; dalang --sync-plugins</code>
+                <button type="button" class="copy-btn" data-copy-target="c5">Salin</button>
+              </div>
+              <p>Hubungkan CLI lokal ke akun <code>dalangharness.web.id</code> dan sinkronkan plugin/MCP aktif.</p>
+            </div>
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c6">dalang --logout-web</code>
+                <button type="button" class="copy-btn" data-copy-target="c6">Salin</button>
+              </div>
+              <p>Putuskan &amp; hapus token sinkronisasi web lokal (<code>~/.dalang/web_sync.json</code>).</p>
+            </div>
           </div>
         </div>
 
@@ -345,7 +359,7 @@
             <div class="shortcut-item"><kbd>F6</kbd><span><code>/models</code> — Pilih model &amp; level reasoning effort</span></div>
             <div class="shortcut-item"><kbd>F7–F9</kbd><span><code>/market</code>, <code>/plugins</code>, <code>/skills</code> — Kelola ekstensi &amp; OAuth (<code>Ctrl+L</code>/<code>Ctrl+X</code>)</span></div>
             <div class="shortcut-item"><kbd>F10</kbd><span><code>/sessions</code> — Lanjutkan atau kelola riwayat sesi</span></div>
-            <div class="shortcut-item"><kbd>Slash</kbd><span><code>/oauth</code> · <code>/undo</code> · <code>/compact</code> · <code>/doctor</code> · <code>/auto</code> · <code>/new</code></span></div>
+            <div class="shortcut-item"><kbd>Slash</kbd><span><code>/sync</code> · <code>/oauth</code> · <code>/undo</code> · <code>/compact</code> · <code>/doctor</code> · <code>/auto</code></span></div>
           </div>
         </div>
       </div>
@@ -364,7 +378,7 @@
           <div class="step-card reveal">
             <span class="step-num">01</span>
             <h3>Pasang Binary</h3>
-            <p>Install executable <code>dalang</code> langsung dari repositori lokal.</p>
+            <p>Install dari source lokal atau unduh binary prebuilt di <a href="https://github.com/nuellpr/Dalang-Harness/releases" target="_blank" rel="noopener" style="color:var(--flame-gold);text-decoration:underline;">GitHub Releases</a>.</p>
             <div class="mini-code">
               <code id="s1">cargo install --path .</code>
               <button type="button" class="copy-btn" data-copy-target="s1">Salin</button>

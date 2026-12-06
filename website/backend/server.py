@@ -1218,7 +1218,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                             "id": p["id"],
                             "name": p["name"],
                             "kind": p["kind"],
+                            "personal": bool(p.get("personal", False)),
                             "transport": p["transport"],
+                            "endpoint": p.get("endpoint"),
+                            "summary": p.get("summary", ""),
                             "oauth_provider": p["oauth"]["provider_id"] if p.get("oauth") else None,
                             "oauth_connected": p["oauth_connected"],
                         }

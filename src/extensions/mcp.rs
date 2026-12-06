@@ -942,10 +942,13 @@ fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
         }
         let upper = k.to_ascii_uppercase();
         if upper.starts_with("DALANG_")
+            || upper.starts_with("SECRET_")
             || upper.ends_with("_API_KEY")
+            || upper.ends_with("_KEY")
             || upper.ends_with("_TOKEN")
             || upper.ends_with("_SECRET")
             || upper.ends_with("_PASSWORD")
+            || upper.contains("PRIVATE_KEY")
         {
             cmd.env_remove(&k);
         }

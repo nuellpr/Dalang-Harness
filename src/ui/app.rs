@@ -58,7 +58,7 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 const MAX_AGENT_STEPS: usize = 12;
 const MAX_YOLO_STEPS: usize = 48;
 
-const SLASH_COMMANDS: [(&str, &str); 21] = [
+const SLASH_COMMANDS: [(&str, &str); 23] = [
     ("/provider", "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)"),
     ("/models", "Pilih model & effort sesungguhnya dari provider aktif (F6)"),
     ("/effort ", "Atur level reasoning effort: auto|low|medium|high|xhigh|max"),
@@ -69,6 +69,8 @@ const SLASH_COMMANDS: [(&str, &str); 21] = [
     ("/plugins", "Pasang & aktifkan bundle Plugin (MCP + Skills sekaligus) (F8)"),
     ("/skills", "Kelola & buat SKILL.md proyek/global untuk konteks sesi (F9)"),
     ("/skill ", "Aktifkan cepat satu skill ke sesi, mis. /skill code-review"),
+    ("/oauth", "Buka Extensions Hub untuk login/kelola koneksi OAuth 2.0 + PKCE"),
+    ("/sync", "Sinkronkan plugin & MCP aktif dari akun dalangharness.web.id"),
     ("/files", "Pilih/cabut file konteks baca & lihat pratinjau payload (F2)"),
     ("/review", "Tinjau usulan diff per file (termasuk file baru) & terapkan (F3)"),
     ("/undo", "Batalkan batch perubahan diff terakhir secara aman (cek hash)"),
@@ -216,6 +218,8 @@ struct AppState {
     readonly_tool_tx: mpsc::UnboundedSender<ReadOnlyToolResult>,
     oauth_rx: mpsc::UnboundedReceiver<OAuthLoginResult>,
     oauth_tx: mpsc::UnboundedSender<OAuthLoginResult>,
+    web_sync_rx: mpsc::UnboundedReceiver<Result<crate::extensions::WebSyncSummary, String>>,
+    web_sync_tx: mpsc::UnboundedSender<Result<crate::extensions::WebSyncSummary, String>>,
     should_quit: bool,
 }
 
@@ -307,6 +311,7 @@ impl AppState {
         let (shell_call_tx, shell_call_rx) = mpsc::unbounded_channel();
         let (readonly_tool_tx, readonly_tool_rx) = mpsc::unbounded_channel();
         let (oauth_tx, oauth_rx) = mpsc::unbounded_channel();
+        let (web_sync_tx, web_sync_rx) = mpsc::unbounded_channel();
         let callout_text = if runner.history.is_empty() {
             "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /provider · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
                 .to_string()
@@ -389,6 +394,8 @@ impl AppState {
             readonly_tool_tx,
             oauth_rx,
             oauth_tx,
+            web_sync_rx,
+            web_sync_tx,
             should_quit: false,
         };
         state.sync_preamble();
@@ -758,7 +765,7 @@ impl AppState {
                                 let rel = action.proposal.relative_path.clone();
                                 match action.apply(&self.runner.policy) {
                                     Ok((msg, undo)) => {
-                                        self.undo_stack.push(vec![undo]);
+                                        self.push_undo_batch(vec![undo]);
                                         self.status_notice = format!("Auto-edit diterapkan: {rel}");
                                         self.runner.history.push(
                                             crate::provider::Message::tool_result(
@@ -954,6 +961,25 @@ impl AppState {
                 Err(err) => {
                     self.ext_view.notice =
                         Some(format!("Login OAuth '{}' gagal: {err}", oauth_res.label));
+                }
+            }
+        }
+
+        while let Ok(sync_res) = self.web_sync_rx.try_recv() {
+            match sync_res {
+                Ok(summary) => {
+                    let root = self.runner.policy.root().to_path_buf();
+                    self.extensions = ExtensionManager::load_default(Some(&root));
+                    self.sync_preamble();
+                    self.status_notice = format!(
+                        "Sinkronisasi {} selesai: +{} plugin/skill, +{} MCP.",
+                        summary.account,
+                        summary.installed_plugins.len(),
+                        summary.installed_mcps.len()
+                    );
+                }
+                Err(err) => {
+                    self.status_notice = format!("Sinkronisasi web gagal: {err}");
                 }
             }
         }
@@ -1338,12 +1364,36 @@ impl AppState {
             return;
         }
         if raw == "/oauth" {
+            self.extensions.reload_oauth_store();
             self.ext_view.switch_tab(ExtensionsTab::McpMarket);
             self.ext_view.notice = Some(
                 "Pilih item berlabel [OAuth] lalu tekan Enter atau Ctrl+L untuk login browser (Ctrl+X putuskan)."
                     .into(),
             );
             self.view = ActiveView::Extensions;
+            return;
+        }
+        if raw == "/sync" {
+            let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
+                self.status_notice = "Direktori ~/.dalang tidak ditemukan.".into();
+                return;
+            };
+            let Some(cfg) = crate::extensions::load_web_sync_config(&cfg_dir) else {
+                self.status_notice =
+                    "Belum login ke Dalang Web. Jalankan `dalang --login-web --web-token <TOKEN>` di terminal."
+                        .into();
+                return;
+            };
+            let root = self.runner.policy.root().to_path_buf();
+            let tx = self.web_sync_tx.clone();
+            self.status_notice = format!("Menyinkronkan plugin dari {}...", cfg.base_url);
+            tokio::spawn(async move {
+                let mut mgr = ExtensionManager::load_default(Some(&root));
+                let res =
+                    crate::extensions::sync_plugins_from_web(&mut mgr, &cfg.base_url, &cfg.token)
+                        .await;
+                let _ = tx.send(res);
+            });
             return;
         }
         if raw == "/sessions" {
@@ -1389,11 +1439,13 @@ impl AppState {
             return;
         }
         if raw == "/market" || raw == "/mcp market" {
+            self.extensions.reload_oauth_store();
             self.ext_view.switch_tab(ExtensionsTab::McpMarket);
             self.view = ActiveView::Extensions;
             return;
         }
         if raw == "/mcp" {
+            self.extensions.reload_oauth_store();
             let tab = if self.extensions.effective_mcp_servers().is_empty() {
                 ExtensionsTab::McpMarket
             } else {
@@ -1404,11 +1456,13 @@ impl AppState {
             return;
         }
         if raw == "/plugins" || raw == "/plugin" {
+            self.extensions.reload_oauth_store();
             self.ext_view.switch_tab(ExtensionsTab::Plugins);
             self.view = ActiveView::Extensions;
             return;
         }
         if raw == "/skills" {
+            self.extensions.reload_oauth_store();
             self.ext_view.switch_tab(ExtensionsTab::Skills);
             self.view = ActiveView::Extensions;
             return;
