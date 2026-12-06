@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Plugins &amp; MCP Directory — Dalang</title>
+  <meta name="description" content="Direktori resmi Plugin, MCP Server, dan Skill Dalang dengan autentikasi akun dan dukungan OAuth 2.0 + PKCE." />
+  <link rel="icon" type="image/jpeg" href="assets/logo.jpeg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="stage-bg" aria-hidden="true">
+    <div class="blencong-glow"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <img src="assets/logo.jpeg" alt="Logo Gunungan Dalang" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">DALANG</span>
+          <span class="brand-sub">Plugin Directory</span>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="/">Beranda</a>
+        <a href="/plugins" class="is-current">Plugins</a>
+        <a href="/#fitur">Fitur</a>
+        <a href="/#perintah">Perintah</a>
+      </nav>
+      <div class="nav-actions" id="nav-auth-slot">
+        <button type="button" class="btn btn-ghost btn-sm" data-open-auth="login">Masuk</button>
+        <button type="button" class="btn btn-primary btn-sm" data-open-auth="register">Daftar</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="dir-main">
+    <section class="dir-hero">
+      <div class="container">
+        <div class="dir-hero-top">
+          <div>
+            <div class="pill">
+              <span class="pill-dot"></span>
+              Direktori Resmi · MCP, Plugins &amp; Skills
+            </div>
+            <h1 class="dir-title">Plugins untuk <span class="accent-gradient">Dalang</span></h1>
+            <p class="dir-lead">
+              Pasang bundel plugin, server MCP, dan skill terverifikasi ke akun Anda. Kelola koneksi OAuth 2.0 + PKCE dan ekspor konfigurasi langsung ke CLI.
+            </p>
+          </div>
+          <div class="dir-hero-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-export-plugins">Ekspor Config</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-new-custom">+ Plugin Pribadi</button>
+          </div>
+        </div>
+
+        <!-- Search + Scope Tabs (ChatGPT / Claude style) -->
+        <div class="dir-toolbar">
+          <div class="dir-search-wrap">
+            <span class="dir-search-icon" aria-hidden="true">⌕</span>
+            <input
+              type="search"
+              id="plugin-search"
+              class="dir-search-input"
+              placeholder="Cari GitHub, Google Workspace, Figma, Supabase, OAuth..."
+              autocomplete="off"
+              aria-label="Cari plugin"
+            />
+            <kbd class="dir-search-kbd">/</kbd>
+          </div>
+
+          <div class="dir-scope-tabs" role="tablist" aria-label="Filter tampilan plugin">
+            <button type="button" class="dir-scope-tab is-active" data-scope="all">Semua</button>
+            <button type="button" class="dir-scope-tab" data-scope="popular">Populer</button>
+            <button type="button" class="dir-scope-tab" data-scope="oauth">OAuth 2.0</button>
+            <button type="button" class="dir-scope-tab" data-scope="installed">
+              Terpasang <span class="scope-count" id="installed-badge">0</span>
+            </button>
+            <button type="button" class="dir-scope-tab" data-scope="personal">Pribadi</button>
+          </div>
+        </div>
+
+        <!-- Type + Category Filter Chips -->
+        <div class="dir-filters">
+          <div class="filter-group" id="type-filters" aria-label="Filter tipe">
+            <button type="button" class="filter-chip is-active" data-kind="all">Semua Tipe</button>
+            <button type="button" class="filter-chip" data-kind="plugin">Plugin Suite</button>
+            <button type="button" class="filter-chip" data-kind="mcp">MCP Server</button>
+            <button type="button" class="filter-chip" data-kind="skill">Skill</button>
+          </div>
+          <div class="filter-group" id="category-filters" aria-label="Filter kategori"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="dir-catalog">
+      <div class="container">
+        <div class="dir-meta-bar">
+          <span id="catalog-count">Memuat direktori plugin...</span>
+          <span id="workspace-status" class="workspace-status"></span>
+        </div>
+
+        <div class="plugin-grid" id="plugin-grid" aria-live="polite"></div>
+
+        <div class="empty-state" id="empty-state" hidden>
+          <h3>Tidak ada plugin yang cocok</h3>
+          <p>Coba ubah kata kunci pencarian atau reset filter kategori.</p>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-reset-filters">Reset Filter</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.jpeg" alt="Gunungan Dalang" class="footer-logo" />
+        <span><strong>Dalang</strong> — Plugin &amp; MCP Directory</span>
+      </div>
+      <div class="footer-meta">
+        <span>OAuth 2.0 + PKCE · SQLite Workspace</span>
+        <span class="footer-legal">
+          <a href="/privacy">Kebijakan Privasi</a> · <a href="/terms">Ketentuan Layanan</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Plugin Detail Modal -->
+  <div class="modal-backdrop" id="plugin-modal" hidden role="dialog" aria-modal="true" aria-labelledby="pm-title">
+    <div class="modal-card modal-card-lg">
+      <button type="button" class="modal-close" data-close-modal="plugin-modal" aria-label="Tutup">×</button>
+      <div class="pm-header">
+        <div class="plugin-icon plugin-icon-lg" id="pm-icon"></div>
+        <div class="pm-heading">
+          <div class="pm-badges" id="pm-badges"></div>
+          <h2 id="pm-title"></h2>
+          <p class="pm-author" id="pm-author"></p>
+        </div>
+      </div>
+
+      <p class="pm-desc" id="pm-desc"></p>
+
+      <div class="pm-info-grid">
+        <div class="pm-info-box">
+          <span class="pm-label">Transport / Lokasi</span>
+          <code id="pm-transport"></code>
+        </div>
+        <div class="pm-info-box">
+          <span class="pm-label">Autentikasi</span>
+          <code id="pm-auth"></code>
+        </div>
+      </div>
+
+      <div class="pm-section" id="pm-components-wrap">
+        <span class="pm-label">Komponen Termasuk</span>
+        <div class="pm-chips" id="pm-components"></div>
+      </div>
+
+      <div class="pm-section" id="pm-scopes-wrap" hidden>
+        <span class="pm-label">OAuth Scopes</span>
+        <div class="pm-chips" id="pm-scopes"></div>
+      </div>
+
+      <div class="pm-section">
+        <span class="pm-label">Gunakan di Dalang CLI / TUI</span>
+        <div class="mini-code">
+          <code id="pm-cli-hint"></code>
+          <button type="button" class="copy-btn" id="pm-copy-cli">Salin</button>
+        </div>
+      </div>
+
+      <div class="pm-oauth-box" id="pm-oauth-box" hidden>
+        <div>
+          <strong id="pm-oauth-title">Koneksi OAuth 2.0</strong>
+          <p id="pm-oauth-sub"></p>
+        </div>
+        <div class="pm-oauth-controls">
+          <input
+            type="text"
+            id="pm-oauth-account"
+            class="field-input field-input-sm"
+            placeholder="Label akun (opsional, mis. email@domain.com)"
+          />
+          <button type="button" class="btn btn-primary btn-sm" id="pm-oauth-btn">Hubungkan OAuth</button>
+        </div>
+      </div>
+
+      <div class="pm-footer">
+        <label class="toggle-wrap" id="pm-toggle-wrap" hidden>
+          <input type="checkbox" id="pm-enabled-toggle" />
+          <span class="toggle-slider"></span>
+          <span id="pm-toggle-label">Aktif</span>
+        </label>
+        <div class="pm-actions">
+          <button type="button" class="btn btn-danger btn-sm" id="pm-uninstall-btn" hidden>Hapus Plugin</button>
+          <button type="button" class="btn btn-primary" id="pm-install-btn">Pasang Plugin</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Plugin Modal -->
+  <div class="modal-backdrop" id="custom-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cm-title">
+    <div class="modal-card">
+      <button type="button" class="modal-close" data-close-modal="custom-modal" aria-label="Tutup">×</button>
+      <h2 id="cm-title">Tambah Plugin Pribadi</h2>
+      <p class="modal-sub">Tambahkan MCP server, plugin, atau skill kustom khusus di workspace akun Anda.</p>
+
+      <form id="custom-plugin-form" class="modal-form">
+        <div class="field">
+          <label for="cp-name">Nama Plugin</label>
+          <input id="cp-name" class="field-input" required minlength="2" maxlength="60" placeholder="mis. Internal CRM MCP" />
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="cp-kind">Tipe</label>
+            <select id="cp-kind" class="field-input">
+              <option value="mcp">MCP Server</option>
+              <option value="plugin">Plugin Suite</option>
+              <option value="skill">Skill</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cp-category">Kategori</label>
+            <select id="cp-category" class="field-input">
+              <option value="Developer">Developer</option>
+              <option value="Cloud & Data">Cloud &amp; Data</option>
+              <option value="Productivity">Productivity</option>
+              <option value="Design">Design</option>
+              <option value="Security">Security</option>
+              <option value="Research">Research</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="cp-transport">Transport</label>
+            <select id="cp-transport" class="field-input">
+              <option value="HTTP">HTTP / SSE</option>
+              <option value="Stdio">Stdio Command</option>
+              <option value="SKILL.md">SKILL.md</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="cp-oauth">Provider OAuth (opsional)</label>
+            <input id="cp-oauth" class="field-input" placeholder="mis. github / internal-sso" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="cp-endpoint">URL Endpoint / Perintah / Path</label>
+          <input id="cp-endpoint" class="field-input" required placeholder="https://mcp.domain.com/mcp atau npx -y @org/mcp" />
+        </div>
+        <div class="field">
+          <label for="cp-summary">Ringkasan Singkat</label>
+          <input id="cp-summary" class="field-input" required minlength="4" maxlength="180" placeholder="Jelaskan kegunaan plugin ini dalam satu kalimat" />
+        </div>
+        <div class="form-error" id="cp-error" hidden></div>
+        <div class="modal-form-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="custom-modal">Batal</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="cp-submit">Simpan &amp; Pasang</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Export Config Modal -->
+  <div class="modal-backdrop" id="export-modal" hidden role="dialog" aria-modal="true" aria-labelledby="em-title">
+    <div class="modal-card modal-card-lg">
+      <button type="button" class="modal-close" data-close-modal="export-modal" aria-label="Tutup">×</button>
+      <h2 id="em-title">Ekspor Konfigurasi Plugin</h2>
+      <p class="modal-sub">Daftar plugin aktif di akun Anda dalam format JSON siap pakai untuk sinkronisasi Dalang CLI.</p>
+      <pre class="export-code" id="export-json"></pre>
+      <div class="pm-section" id="cli-sync-box">
+        <span class="pm-label">Sinkronisasi Otomatis ke Dalang CLI</span>
+        <div class="mini-code" id="cli-token-wrap" hidden>
+          <code id="cli-token-cmd"></code>
+          <button type="button" class="copy-btn" id="btn-copy-cli-token">Salin</button>
+        </div>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-gen-cli-token">Buat Token CLI (dalang --login-web)</button>
+      </div>
+      <div class="modal-form-actions">
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="export-modal">Tutup</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-export">Salin JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="auth.js"></script>
+  <script src="plugins.js"></script>
+</body>
+</html>

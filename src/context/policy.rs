@@ -1,0 +1,502 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+use thiserror::Error;
+
+use crate::provider::ContextFileSnapshot;
+
+pub const DEFAULT_MAX_FILE_BYTES: usize = 512 * 1024;
+
+#[derive(Debug, Error)]
+pub enum PolicyError {
+    #[error("Root proyek tidak valid: {0}")]
+    InvalidRoot(String),
+
+    #[error("File tidak ditemukan: {0}")]
+    NotFound(String),
+
+    #[error("Path '{0}' berada di luar root proyek dan ditolak.")]
+    OutsideRoot(String),
+
+    #[error("Symlink '{0}' mengarah ke luar root proyek dan ditolak.")]
+    SymlinkEscape(String),
+
+    #[error("Target '{0}' bukan file reguler.")]
+    NotAFile(String),
+
+    #[error("File '{0}' tidak termasuk dalam daftar izin baca.")]
+    NotGranted(String),
+
+    #[error("File '{0}' bukan teks UTF-8 yang valid.")]
+    NotUtf8(String),
+
+    #[error("Ukuran file '{path}' ({size} byte) melebihi batas {max} byte.")]
+    FileTooLarge { path: String, size: usize, max: usize },
+
+    #[error("Kesalahan I/O: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Computes lowercase hex SHA-256 of bytes.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+/// Returns `true` if a path segment refers to a sensitive internal/secret entry
+/// (case-insensitive and stripping Windows trailing spaces/dots).
+pub fn is_sensitive_segment(seg: &str) -> bool {
+    let cleaned = seg.trim_end_matches([' ', '.']).to_ascii_lowercase();
+    cleaned == ".git" || cleaned == ".dalang" || cleaned == ".env" || cleaned.starts_with(".env.")
+}
+
+/// Returns `true` if any segment of a relative path is sensitive.
+pub fn is_sensitive_rel_path(rel: &str) -> bool {
+    rel.split(['/', '\\']).any(is_sensitive_segment)
+}
+
+/// Normalizes a relative path string to forward slashes without leading `./`.
+pub fn normalize_rel_path(path: &Path) -> String {
+    let s = path.to_string_lossy().replace('\\', "/");
+    s.trim_start_matches("./").to_string()
+}
+
+/// Enforces project root boundaries, symlink containment, and explicit per-file read grants.
+/// Note: a read grant here NEVER implies automatic write permission.
+#[derive(Debug, Clone)]
+pub struct ContextPolicy {
+    root: PathBuf,
+    granted_files: BTreeSet<String>,
+    max_file_bytes: usize,
+}
+
+impl ContextPolicy {
+    pub fn new(root: &Path) -> Result<Self, PolicyError> {
+        let canonical = fs::canonicalize(root)
+            .map_err(|e| PolicyError::InvalidRoot(format!("{}: {e}", root.display())))?;
+        if !canonical.is_dir() {
+            return Err(PolicyError::InvalidRoot(format!(
+                "{} bukan direktori",
+                canonical.display()
+            )));
+        }
+        Ok(Self {
+            root: canonical,
+            granted_files: BTreeSet::new(),
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+        })
+    }
+
+    pub fn with_max_file_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_file_bytes = max_bytes;
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn max_file_bytes(&self) -> usize {
+        self.max_file_bytes
+    }
+
+    /// Validates that `candidate` (relative to root or absolute) resolves inside `self.root`,
+    /// does not escape via symlink, and points to an existing regular file.
+    pub fn validate_candidate(&self, candidate: &Path) -> Result<(PathBuf, String), PolicyError> {
+        let joined = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            self.root.join(candidate)
+        };
+
+        let symlink_meta = fs::symlink_metadata(&joined)
+            .map_err(|_| PolicyError::NotFound(candidate.display().to_string()))?;
+        let is_symlink = symlink_meta.file_type().is_symlink();
+
+        let canonical = fs::canonicalize(&joined)
+            .map_err(|_| PolicyError::NotFound(candidate.display().to_string()))?;
+
+        if !canonical.starts_with(&self.root) {
+            if is_symlink {
+                return Err(PolicyError::SymlinkEscape(candidate.display().to_string()));
+            }
+            return Err(PolicyError::OutsideRoot(candidate.display().to_string()));
+        }
+
+        // Also check any intermediate directory component symlink that might escape.
+        if !canonical.is_file() {
+            return Err(PolicyError::NotAFile(candidate.display().to_string()));
+        }
+
+        let rel_norm = {
+            let rel = canonical
+                .strip_prefix(&self.root)
+                .map_err(|_| PolicyError::OutsideRoot(candidate.display().to_string()))?;
+            normalize_rel_path(rel)
+        };
+
+        Ok((canonical, rel_norm))
+    }
+
+    /// Grants read permission for a validated file inside the project root.
+    pub fn grant_file(&mut self, candidate: &Path) -> Result<String, PolicyError> {
+        let (_, rel) = self.validate_candidate(candidate)?;
+        self.granted_files.insert(rel.clone());
+        Ok(rel)
+    }
+
+    pub fn revoke_file(&mut self, relative_path: &str) -> bool {
+        let norm = normalize_rel_path(Path::new(relative_path));
+        self.granted_files.remove(&norm)
+    }
+
+    pub fn is_granted(&self, relative_path: &str) -> bool {
+        let norm = normalize_rel_path(Path::new(relative_path));
+        self.granted_files.contains(&norm)
+    }
+
+    pub fn granted_paths(&self) -> Vec<String> {
+        self.granted_files.iter().cloned().collect()
+    }
+
+    /// Re-validates a target relative path against BOTH root containment and the grant list.
+    pub fn validate_granted_target(&self, relative_path: &str) -> Result<PathBuf, PolicyError> {
+        let norm = normalize_rel_path(Path::new(relative_path));
+        if !self.granted_files.contains(&norm) {
+            return Err(PolicyError::NotGranted(norm));
+        }
+        let (canonical, resolved_rel) = self.validate_candidate(Path::new(&norm))?;
+        if !self.granted_files.contains(&resolved_rel) {
+            return Err(PolicyError::NotGranted(resolved_rel));
+        }
+        Ok(canonical)
+    }
+
+    /// Validates a safe target path for creating a brand-new file inside `self.root`.
+    /// Rejects path traversal, escaping symlink ancestors, existing files, and `.env`/`.git`/`.dalang`.
+    pub fn validate_new_file_target(
+        &self,
+        relative_path: &str,
+    ) -> Result<(PathBuf, String), PolicyError> {
+        let raw = Path::new(relative_path);
+        if raw.is_absolute() || relative_path.trim().is_empty() {
+            return Err(PolicyError::OutsideRoot(relative_path.to_string()));
+        }
+        let norm = normalize_rel_path(raw);
+        let mut segments = Vec::new();
+        for comp in Path::new(&norm).components() {
+            match comp {
+                std::path::Component::Normal(s) => {
+                    let seg = s.to_string_lossy();
+                    if is_sensitive_segment(seg.as_ref()) {
+                        return Err(PolicyError::OutsideRoot(norm));
+                    }
+                    segments.push(seg.into_owned());
+                }
+                std::path::Component::CurDir => {}
+                _ => return Err(PolicyError::OutsideRoot(norm)),
+            }
+        }
+        if segments.is_empty() {
+            return Err(PolicyError::OutsideRoot(norm));
+        }
+
+        let clean_norm = segments.join("/");
+        let target = self.root.join(&clean_norm);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err(PolicyError::NotGranted(format!(
+                "{clean_norm} (file sudah ada; harus dipilih di konteks baca terlebih dahulu)"
+            )));
+        }
+
+        // Verify the nearest existing ancestor (including dangling symlinks) resolves inside `self.root`.
+        let mut ancestor = target.parent();
+        while let Some(dir) = ancestor {
+            if let Ok(meta) = fs::symlink_metadata(dir) {
+                if meta.file_type().is_symlink() {
+                    let Ok(canon_dir) = fs::canonicalize(dir) else {
+                        return Err(PolicyError::SymlinkEscape(clean_norm));
+                    };
+                    if !canon_dir.starts_with(&self.root) {
+                        return Err(PolicyError::SymlinkEscape(clean_norm));
+                    }
+                } else {
+                    let canon_dir = fs::canonicalize(dir)?;
+                    if !canon_dir.starts_with(&self.root) {
+                        return Err(PolicyError::SymlinkEscape(clean_norm));
+                    }
+                }
+                break;
+            }
+            ancestor = dir.parent();
+        }
+
+        Ok((target, clean_norm))
+    }
+
+    /// Reads a granted file as UTF-8 text and computes its SHA-256 snapshot hash.
+    pub fn read_granted_file(
+        &self,
+        relative_path: &str,
+    ) -> Result<ContextFileSnapshot, PolicyError> {
+        let norm = normalize_rel_path(Path::new(relative_path));
+        let canonical = self.validate_granted_target(&norm)?;
+        let bytes = fs::read(&canonical)?;
+        if bytes.len() > self.max_file_bytes {
+            return Err(PolicyError::FileTooLarge {
+                path: norm,
+                size: bytes.len(),
+                max: self.max_file_bytes,
+            });
+        }
+        let content = String::from_utf8(bytes).map_err(|_| PolicyError::NotUtf8(norm.clone()))?;
+        let sha256 = sha256_hex(content.as_bytes());
+        Ok(ContextFileSnapshot {
+            relative_path: norm,
+            content,
+            sha256,
+        })
+    }
+
+    /// Reads all currently granted files in deterministic sorted order.
+    pub fn read_all_granted(&self) -> Result<Vec<ContextFileSnapshot>, PolicyError> {
+        let mut snapshots = Vec::with_capacity(self.granted_files.len());
+        for rel in &self.granted_files {
+            snapshots.push(self.read_granted_file(rel)?);
+        }
+        Ok(snapshots)
+    }
+
+    /// Lists candidate files inside the project root, skipping common build/VCS dirs,
+    /// `.gitignore` entries, and escaping symlinks.
+    pub fn discover_project_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let gitignore = load_root_gitignore(&self.root);
+        self.walk_dir(&self.root, &gitignore, &mut out);
+        out.sort();
+        out
+    }
+
+    fn walk_dir(&self, dir: &Path, gitignore: &[String], out: &mut Vec<String>) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            let lower = name_str.to_ascii_lowercase();
+            if is_sensitive_segment(name_str.as_ref())
+                || matches!(
+                    lower.as_str(),
+                    "target"
+                        | "node_modules"
+                        | ".venv"
+                        | "venv"
+                        | "dist"
+                        | "build"
+                        | ".next"
+                        | ".nuxt"
+                        | "__pycache__"
+                        | ".pytest_cache"
+                        | ".mypy_cache"
+                        | ".turbo"
+                        | "coverage"
+                        | "vendor"
+                )
+            {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let is_dir = meta.file_type().is_dir();
+            let rel_approx = path
+                .strip_prefix(&self.root)
+                .map(normalize_rel_path)
+                .unwrap_or_else(|_| name_str.to_string());
+            if is_gitignored(&rel_approx, name_str.as_ref(), is_dir, gitignore) {
+                continue;
+            }
+            if is_dir {
+                self.walk_dir(&path, gitignore, out);
+            } else if let Ok((_, rel)) = self.validate_candidate(&path) {
+                if !is_sensitive_rel_path(&rel) {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+}
+
+fn load_root_gitignore(root: &Path) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.replace('\\', "/"))
+        .collect()
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star_p = Some(pi);
+            star_t = ti;
+            pi += 1;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn is_gitignored(rel_path: &str, name: &str, is_dir: bool, patterns: &[String]) -> bool {
+    let mut ignored = false;
+    for raw_line in patterns {
+        let (negated, raw_pat) = if let Some(rest) = raw_line.strip_prefix('!') {
+            (true, rest)
+        } else {
+            (false, raw_line.as_str())
+        };
+        let dir_only = raw_pat.ends_with('/');
+        if dir_only && !is_dir {
+            continue;
+        }
+        let anchored = raw_pat.starts_with('/');
+        let pat = raw_pat.trim_start_matches('/').trim_end_matches('/');
+        if pat.is_empty() {
+            continue;
+        }
+
+        let matched = if anchored || pat.contains('/') {
+            glob_match(pat, rel_path)
+                || rel_path.starts_with(&format!("{pat}/"))
+                || pat
+                    .strip_suffix("/*")
+                    .is_some_and(|dir| rel_path.starts_with(&format!("{dir}/")))
+        } else {
+            glob_match(pat, name) || glob_match(pat, rel_path)
+        };
+
+        if matched {
+            ignored = !negated;
+        }
+    }
+    ignored
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grants_and_reads_file_inside_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("hello.txt"), "halo dunia").unwrap();
+
+        let mut policy = ContextPolicy::new(dir.path()).unwrap();
+        let rel = policy.grant_file(Path::new("hello.txt")).unwrap();
+        assert_eq!(rel, "hello.txt");
+
+        let snap = policy.read_granted_file("hello.txt").unwrap();
+        assert_eq!(snap.content, "halo dunia");
+        assert_eq!(snap.sha256, sha256_hex(b"halo dunia"));
+    }
+
+    #[test]
+    fn rejects_ungranted_and_outside_root_paths() {
+        let outer = tempfile::tempdir().unwrap();
+        let project = outer.path().join("proj");
+        fs::create_dir(&project).unwrap();
+        fs::write(outer.path().join("secret.txt"), "rahasia").unwrap();
+        fs::write(project.join("a.txt"), "isi a").unwrap();
+
+        let mut policy = ContextPolicy::new(&project).unwrap();
+        let err = policy.grant_file(Path::new("../secret.txt")).unwrap_err();
+        assert!(matches!(err, PolicyError::OutsideRoot(_)));
+
+        let err2 = policy.read_granted_file("a.txt").unwrap_err();
+        assert!(matches!(err2, PolicyError::NotGranted(_)));
+    }
+
+    #[test]
+    fn discover_skips_dotenv_and_internal_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".env"), "SECRET=1").unwrap();
+        fs::write(dir.path().join(".env.local"), "SECRET=2").unwrap();
+        fs::write(dir.path().join("src.rs"), "fn ok() {}").unwrap();
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let files = policy.discover_project_files();
+        assert_eq!(files, vec!["src.rs"]);
+    }
+
+    #[test]
+    fn discover_respects_gitignore_and_common_build_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".gitignore"), "# comment\n*.log\nout/\ncustom_secret.txt\n")
+            .unwrap();
+        fs::create_dir_all(dir.path().join(".venv/lib")).unwrap();
+        fs::create_dir_all(dir.path().join("out")).unwrap();
+        fs::write(dir.path().join(".venv/lib/site.py"), "x = 1").unwrap();
+        fs::write(dir.path().join("out/bundle.js"), "console.log(1)").unwrap();
+        fs::write(dir.path().join("debug.log"), "noise").unwrap();
+        fs::write(dir.path().join("custom_secret.txt"), "hidden").unwrap();
+        fs::write(dir.path().join("main.rs"), "fn main() {}").unwrap();
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let files = policy.discover_project_files();
+        assert_eq!(files, vec![".gitignore", "main.rs"]);
+    }
+
+    #[test]
+    fn blocks_case_variant_sensitive_paths_and_glob_gitignore() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(".gitignore"),
+            "secrets/*\n.env*\n!keep.env\n",
+        )
+        .unwrap();
+        fs::create_dir_all(dir.path().join("secrets")).unwrap();
+        fs::write(dir.path().join("secrets/key.txt"), "x").unwrap();
+        fs::write(dir.path().join("keep.env"), "ok").unwrap();
+        fs::write(dir.path().join("src.rs"), "fn ok() {}").unwrap();
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        assert!(policy.validate_new_file_target(".ENV").is_err());
+        assert!(policy.validate_new_file_target(".GIT/hooks/pre-commit").is_err());
+        assert!(policy.validate_new_file_target(".env.").is_err());
+        let (_, norm) = policy.validate_new_file_target("sub/./a.txt").unwrap();
+        assert_eq!(norm, "sub/a.txt");
+
+        let files = policy.discover_project_files();
+        assert!(files.contains(&"src.rs".to_string()));
+        assert!(!files.contains(&"secrets/key.txt".to_string()));
+    }
+}

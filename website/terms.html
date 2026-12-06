@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ketentuan Layanan — Dalang Harness</title>
+  <link rel="icon" type="image/jpeg" href="assets/logo.jpeg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="stage-bg" aria-hidden="true">
+    <div class="blencong-glow"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <img src="assets/logo.jpeg" alt="Logo Gunungan Dalang" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">DALANG</span>
+          <span class="brand-sub">Terms of Service</span>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="/">Beranda</a>
+        <a href="/plugins">Plugins</a>
+        <a href="/privacy">Kebijakan Privasi</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="max-width: 780px;">
+      <span class="eyebrow">Ketentuan Layanan · Terms of Service</span>
+      <h1 class="dir-title" style="margin-bottom: 12px;">Ketentuan Layanan Dalang Harness</h1>
+      <p class="dir-lead" style="margin-bottom: 28px;">Terakhir diperbarui: 6 Desember 2026</p>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:18px;">
+        <div>
+          <h3>1. Penggunaan Layanan</h3>
+          <p>Dalang Harness menyediakan perangkat lunak CLI/TUI multi-provider AI coding harness serta direktori plugin web di <code>dalangharness.web.id</code>. Anda bertanggung jawab penuh atas API key penyedia AI, kredensial OAuth pihak ketiga, serta perintah atau perubahan kode yang Anda setujui.</p>
+        </div>
+        <div>
+          <h3>2. Akun, Verifikasi OTP &amp; Ekstensi</h3>
+          <p>Pendaftaran dan login menggunakan email memerlukan verifikasi kode OTP 6 digit. Demi melindungi akun dari brute-force, maksimal 5 kali percobaan OTP yang salah akan memicu penguncian (cooldown) otomatis selama 24 jam. Anda juga dapat masuk menggunakan akun Google (OAuth 2.0). Anda bertanggung jawab menjaga kerahasiaan akun serta tidak menyalahgunakan direktori plugin atau API layanan.</p>
+        </div>
+        <div>
+          <h3>3. Integrasi Pihak Ketiga (MCP &amp; OAuth)</h3>
+          <p>Plugin dan server MCP yang terhubung ke layanan pihak ketiga (seperti Google Workspace, GitHub, Vercel, Figma, Linear, atau lainnya) tunduk pada syarat layanan dan kebijakan privasi masing-masing penyedia tersebut.</p>
+        </div>
+        <div>
+          <h3>4. Penyediaan "Sebagaimana Adanya"</h3>
+          <p>Layanan disediakan "sebagaimana adanya" tanpa jaminan tersurat maupun tersirat. Selalu tinjau diff perubahan kode sebelum menerapkannya ke repositori produksi Anda.</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.jpeg" alt="Gunungan Dalang" class="footer-logo" />
+        <span><strong>Dalang Harness</strong></span>
+      </div>
+      <div class="footer-meta">
+        <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

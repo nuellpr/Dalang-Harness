@@ -1,0 +1,1103 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::provider::primary::{PrimaryProvider, PRIMARY_PROVIDER_NAME};
+use crate::provider::secondary::{SecondaryProvider, SECONDARY_PROVIDER_NAME};
+use crate::provider::{ModelRef, ProviderAdapter, ProviderError, ReasoningEffort};
+use crate::usage::meter::{ModelRate, PricingTable};
+
+/// True reasoning-effort capability of a discovered model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EffortCapability {
+    /// Selectable `reasoning_effort` values accepted by the model. Empty means fixed / non-selectable.
+    pub supported_levels: Vec<ReasoningEffort>,
+    pub default_level: Option<ReasoningEffort>,
+    pub intrinsic_label: String,
+    /// `"api-metadata"` when declared in `/models` JSON, `"model-architecture"` when inferred from family/ID.
+    pub source: String,
+}
+
+impl EffortCapability {
+    pub fn supports_selectable_effort(&self) -> bool {
+        !self.supported_levels.is_empty()
+    }
+
+    pub fn supports_level(&self, level: ReasoningEffort) -> bool {
+        self.supported_levels.contains(&level)
+    }
+
+    pub fn compact_badge(&self) -> String {
+        if self.supported_levels.is_empty() {
+            if self.intrinsic_label.starts_with("mode ") {
+                self.intrinsic_label.clone()
+            } else {
+                "fixed".to_string()
+            }
+        } else {
+            self.supported_levels
+                .iter()
+                .map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join("|")
+        }
+    }
+}
+
+/// Chat-capable model discovered from an OpenAI-compatible `/models` endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoveredModel {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub family: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub context_length: Option<usize>,
+    #[serde(default)]
+    pub input_micro_usd_per_million: Option<u64>,
+    #[serde(default)]
+    pub output_micro_usd_per_million: Option<u64>,
+    pub effort: EffortCapability,
+}
+
+impl DiscoveredModel {
+    pub fn max_context_chars(&self) -> usize {
+        self.context_length
+            .map(|tokens| tokens.saturating_mul(4))
+            .filter(|&c| c > 0)
+            .unwrap_or(120_000)
+    }
+
+    pub fn pricing_summary(&self) -> String {
+        match (
+            self.input_micro_usd_per_million,
+            self.output_micro_usd_per_million,
+        ) {
+            (Some(in_m), Some(out_m)) => {
+                let in_usd = in_m as f64 / 1_000_000.0;
+                let out_usd = out_m as f64 / 1_000_000.0;
+                format!("USD {in_usd:.4} / {out_usd:.4} per 1M token")
+            }
+            _ => "tidak dilaporkan".to_string(),
+        }
+    }
+
+    pub fn context_summary(&self) -> String {
+        match self.context_length {
+            Some(n) if n >= 1_000_000 => format!("{}M", n / 1_000_000),
+            Some(n) if n >= 1_000 => format!("{}k", n / 1_000),
+            Some(n) => format!("{n}"),
+            None => "-".to_string(),
+        }
+    }
+}
+
+/// Non-secret metadata persisted in `~/.dalang/providers.json`.
+/// API keys are NEVER stored here or in project `.dalang/state.db`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomProviderEntry {
+    pub name: String,
+    pub base_url: String,
+    pub env_key_var: String,
+    #[serde(default)]
+    pub models: Vec<DiscoveredModel>,
+    #[serde(default)]
+    pub model_efforts: HashMap<String, ReasoningEffort>,
+}
+
+/// Normalizes and validates a custom provider name (lowercase `[a-z0-9_-]+`).
+pub fn normalize_provider_name(raw: &str) -> Result<String, ProviderError> {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return Err(ProviderError::UnsupportedProvider(
+            "Nama provider tidak boleh kosong.".into(),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+    {
+        return Err(ProviderError::UnsupportedProvider(format!(
+            "Nama provider '{raw}' hanya boleh berisi huruf kecil, angka, '-' atau '_'."
+        )));
+    }
+    Ok(trimmed)
+}
+
+pub fn env_var_for_provider(provider_name: &str) -> String {
+    if provider_name == PRIMARY_PROVIDER_NAME {
+        "DALANG_OPENAI_API_KEY".to_string()
+    } else if provider_name == SECONDARY_PROVIDER_NAME {
+        "DALANG_ANTHROPIC_API_KEY".to_string()
+    } else {
+        format!(
+            "DALANG_PROVIDER_{}_API_KEY",
+            provider_name.to_ascii_uppercase().replace('-', "_")
+        )
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawModelsEnvelope {
+    #[serde(default)]
+    data: Vec<RawModelItem>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawModelItem {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    context_length: Option<usize>,
+    #[serde(default)]
+    max_context_length: Option<usize>,
+    #[serde(default)]
+    architecture: Option<RawArchitecture>,
+    #[serde(default)]
+    capabilities: Option<RawCapabilities>,
+    #[serde(default)]
+    supported_parameters: Vec<String>,
+    #[serde(default)]
+    supported_reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    reasoning_efforts: Vec<String>,
+    #[serde(default)]
+    reasoning_effort: Option<String>,
+    #[serde(default)]
+    default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    thinking: Option<Value>,
+    #[serde(default)]
+    pricing_usd: Option<RawPricingUsd>,
+    #[serde(default)]
+    pricing: Option<RawOpenRouterPricing>,
+    #[serde(default)]
+    bangunweb: Option<RawBangunWebMeta>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawArchitecture {
+    #[serde(default)]
+    output_modalities: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawCapabilities {
+    #[serde(default)]
+    reasoning: Option<bool>,
+    #[serde(default)]
+    thinking: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawPricingUsd {
+    #[serde(default)]
+    input_per_million: Option<f64>,
+    #[serde(default)]
+    output_per_million: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawOpenRouterPricing {
+    #[serde(default)]
+    prompt: Option<Value>,
+    #[serde(default)]
+    completion: Option<Value>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawBangunWebMeta {
+    #[serde(default)]
+    mode: Option<bool>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    tagline: Option<String>,
+    #[serde(default)]
+    serves: Option<String>,
+    #[serde(default)]
+    family: Option<String>,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    tier: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+fn value_as_f64(val: &Value) -> Option<f64> {
+    match val {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+fn is_chat_model(raw: &RawModelItem) -> bool {
+    if raw.id.trim().is_empty() {
+        return false;
+    }
+    if let Some(bw) = &raw.bangunweb {
+        if let Some(kind) = &bw.kind {
+            if !kind.eq_ignore_ascii_case("text") {
+                return false;
+            }
+        }
+    }
+    if let Some(arch) = &raw.architecture {
+        if !arch.output_modalities.is_empty()
+            && !arch
+                .output_modalities
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case("text"))
+        {
+            return false;
+        }
+    }
+    let id_lower = raw.id.to_ascii_lowercase();
+    let blocked = [
+        "embedding",
+        "whisper",
+        "tts-",
+        "dall-e",
+        "moderation",
+        "flux-",
+        "stable-diffusion",
+        "rerank",
+        "midjourney",
+        "sora",
+    ];
+    !blocked.iter().any(|pat| id_lower.contains(pat))
+}
+
+fn extract_pricing_micro_usd(raw: &RawModelItem) -> (Option<u64>, Option<u64>) {
+    if let Some(p) = &raw.pricing_usd {
+        if let (Some(i), Some(o)) = (p.input_per_million, p.output_per_million) {
+            if i.is_finite() && o.is_finite() && i >= 0.0 && o >= 0.0 {
+                return (
+                    Some((i * 1_000_000.0).round() as u64),
+                    Some((o * 1_000_000.0).round() as u64),
+                );
+            }
+        }
+    }
+    if let Some(p) = &raw.pricing {
+        if let (Some(iv), Some(ov)) = (&p.prompt, &p.completion) {
+            if let (Some(i), Some(o)) = (value_as_f64(iv), value_as_f64(ov)) {
+                if i.is_finite() && o.is_finite() && i >= 0.0 && o >= 0.0 {
+                    // OpenRouter pricing is USD per single token -> multiply by 1e12 for micro-USD per 1M tokens.
+                    return (
+                        Some((i * 1_000_000_000_000.0).round() as u64),
+                        Some((o * 1_000_000_000_000.0).round() as u64),
+                    );
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+fn classify_model_effort(raw: &RawModelItem) -> EffortCapability {
+    // 1. Explicit reasoning effort list declared by the provider API.
+    let declared_list = if !raw.supported_reasoning_efforts.is_empty() {
+        &raw.supported_reasoning_efforts
+    } else {
+        &raw.reasoning_efforts
+    };
+    if !declared_list.is_empty() {
+        let mut levels = Vec::new();
+        for item in declared_list {
+            if let Ok(lvl) = ReasoningEffort::parse(item) {
+                if !levels.contains(&lvl) {
+                    levels.push(lvl);
+                }
+            }
+        }
+        if !levels.is_empty() {
+            let default_level = raw
+                .default_reasoning_effort
+                .as_deref()
+                .or(raw.reasoning_effort.as_deref())
+                .and_then(|s| ReasoningEffort::parse(s).ok())
+                .or_else(|| {
+                    if levels.contains(&ReasoningEffort::Medium) {
+                        Some(ReasoningEffort::Medium)
+                    } else {
+                        levels.first().copied()
+                    }
+                });
+            let joined = levels
+                .iter()
+                .map(|e| e.as_str())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let intrinsic_label = match default_level {
+                Some(def) => format!("{joined} (default: {def})"),
+                None => joined,
+            };
+            return EffortCapability {
+                supported_levels: levels,
+                default_level,
+                intrinsic_label,
+                source: "api-metadata".to_string(),
+            };
+        }
+    }
+
+    // 2. OpenRouter / LiteLLM `supported_parameters` or capability flags.
+    let param_supports_reasoning = raw.supported_parameters.iter().any(|p| {
+        p.eq_ignore_ascii_case("reasoning") || p.eq_ignore_ascii_case("reasoning_effort")
+    });
+    let cap_reasoning = raw
+        .capabilities
+        .as_ref()
+        .is_some_and(|c| c.reasoning == Some(true) || c.thinking == Some(true));
+    if param_supports_reasoning || cap_reasoning || raw.thinking.is_some() {
+        let default_level = raw
+            .default_reasoning_effort
+            .as_deref()
+            .or(raw.reasoning_effort.as_deref())
+            .and_then(|s| ReasoningEffort::parse(s).ok())
+            .or(Some(ReasoningEffort::Medium));
+        let def_str = default_level.map(|d| d.as_str()).unwrap_or("medium");
+        return EffortCapability {
+            supported_levels: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            default_level,
+            intrinsic_label: format!("low | medium | high (default: {def_str})"),
+            source: "api-metadata".to_string(),
+        };
+    }
+
+    // 3. Router mode aliases (e.g. BangunWeb `bw-swift`, `bw-focus`, `bw-pro`, `bw-apex`).
+    if let Some(bw) = &raw.bangunweb {
+        if bw.mode == Some(true) {
+            let mode_name = bw.name.as_deref().unwrap_or(&raw.id);
+            let serves = bw.serves.as_deref().unwrap_or("router");
+            return EffortCapability {
+                supported_levels: Vec::new(),
+                default_level: None,
+                intrinsic_label: format!("mode {mode_name} -> {serves}"),
+                source: "api-metadata".to_string(),
+            };
+        }
+    }
+
+    // 4. Architecture/family classification based on model ID and description.
+    let id_lower = raw.id.to_ascii_lowercase();
+    let desc_lower = raw
+        .bangunweb
+        .as_ref()
+        .and_then(|b| b.description.as_deref())
+        .or(raw.description.as_deref())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if id_lower.contains("uncensored")
+        || id_lower.contains("creative")
+        || id_lower.starts_with("venice-")
+    {
+        return EffortCapability {
+            supported_levels: Vec::new(),
+            default_level: None,
+            intrinsic_label: "fixed (kreatif/non-reasoning)".to_string(),
+            source: "model-architecture".to_string(),
+        };
+    }
+
+    let is_frontier_reasoning = id_lower.starts_with("o3")
+        || id_lower.contains("/o3")
+        || id_lower.starts_with("o4")
+        || id_lower.contains("/o4")
+        || id_lower.contains("gpt-6")
+        || id_lower.contains("gpt-5")
+        || id_lower.contains("claude-opus-4")
+        || id_lower.contains("claude-opus-5")
+        || id_lower.contains("claude-fable");
+
+    if is_frontier_reasoning {
+        let default_level = if id_lower.contains("luna") || id_lower.contains("mini") {
+            ReasoningEffort::Low
+        } else {
+            ReasoningEffort::Medium
+        };
+        return EffortCapability {
+            supported_levels: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh,
+            ],
+            default_level: Some(default_level),
+            intrinsic_label: format!("low | medium | high | xhigh (default: {default_level})"),
+            source: "model-architecture".to_string(),
+        };
+    }
+
+    let is_standard_reasoning = id_lower.starts_with("o1")
+        || id_lower.contains("/o1")
+        || id_lower.contains("deepseek-r1")
+        || id_lower.contains("deepseek-reasoner")
+        || id_lower.contains("deepseek-v4-pro")
+        || id_lower.contains("qwq")
+        || id_lower.contains("claude-sonnet-4")
+        || id_lower.contains("claude-sonnet-5")
+        || id_lower.contains("claude-3-7-sonnet")
+        || id_lower.contains("claude-3.7-sonnet")
+        || id_lower.contains("gemini-2.5")
+        || id_lower.contains("gemini-3")
+        || id_lower.contains("gemini-4")
+        || id_lower.contains("grok-3-mini")
+        || id_lower.contains("grok-4")
+        || id_lower.contains("glm-z1")
+        || (id_lower.contains("kimi")
+            && (id_lower.contains("thinking") || id_lower.contains("code")))
+        || desc_lower.contains("penalaran");
+
+    if is_standard_reasoning {
+        return EffortCapability {
+            supported_levels: vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ],
+            default_level: Some(ReasoningEffort::Medium),
+            intrinsic_label: "low | medium | high (default: medium)".to_string(),
+            source: "model-architecture".to_string(),
+        };
+    }
+
+    let tier_suffix = raw
+        .bangunweb
+        .as_ref()
+        .and_then(|b| b.tier.as_deref())
+        .map(|t| format!(" · {t}"))
+        .unwrap_or_default();
+
+    EffortCapability {
+        supported_levels: Vec::new(),
+        default_level: None,
+        intrinsic_label: format!("fixed (tanpa reasoning_effort{tier_suffix})"),
+        source: "model-architecture".to_string(),
+    }
+}
+
+fn parse_models_payload(body: &str) -> Result<Vec<DiscoveredModel>, ProviderError> {
+    let items: Vec<RawModelItem> =
+        if let Ok(env) = serde_json::from_str::<RawModelsEnvelope>(body) {
+            env.data
+        } else if let Ok(list) = serde_json::from_str::<Vec<RawModelItem>>(body) {
+            list
+        } else {
+            return Err(ProviderError::InvalidResponse(
+                "Format JSON /models tidak dikenali (harus memuat array 'data').".into(),
+            ));
+        };
+
+    let mut models = Vec::new();
+    for raw in items {
+        if !is_chat_model(&raw) {
+            continue;
+        }
+        let effort = classify_model_effort(&raw);
+        let (in_m, out_m) = extract_pricing_micro_usd(&raw);
+        let display_name = raw
+            .display_name
+            .or(raw.name)
+            .unwrap_or_else(|| raw.id.clone());
+        let family = raw.bangunweb.as_ref().and_then(|b| b.family.clone());
+        let tier = raw.bangunweb.as_ref().and_then(|b| b.tier.clone());
+        let description = raw
+            .bangunweb
+            .as_ref()
+            .and_then(|b| b.description.clone().or_else(|| b.tagline.clone()))
+            .or(raw.description);
+        let context_length = raw.context_length.or(raw.max_context_length);
+
+        models.push(DiscoveredModel {
+            id: raw.id,
+            display_name,
+            family,
+            tier,
+            description,
+            context_length,
+            input_micro_usd_per_million: in_m,
+            output_micro_usd_per_million: out_m,
+            effort,
+        });
+    }
+    Ok(models)
+}
+
+/// Fetches usable chat models and their true effort profiles from an OpenAI-compatible `/models` endpoint.
+/// Automatically falls back to `{base_url}/v1/models` once if `{base_url}/models` returns HTTP 404.
+pub async fn discover_openai_models(
+    base_url: &str,
+    api_key: &str,
+) -> Result<(String, Vec<DiscoveredModel>), ProviderError> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
+        return Err(ProviderError::Http(
+            "Base URL harus diawali http:// atau https://".into(),
+        ));
+    }
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err(ProviderError::MissingCredentials {
+            provider: "custom".to_string(),
+            env_var: "API_KEY".to_string(),
+            guidance: "Masukkan API key terlebih dahulu.".to_string(),
+        });
+    }
+
+    let client = Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| ProviderError::Http(format!("Gagal membuat HTTP client: {e}")))?;
+
+    let mut effective_base = trimmed.to_string();
+    let mut resp = client
+        .get(format!("{effective_base}/models"))
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                ProviderError::Timeout
+            } else {
+                ProviderError::Http(format!("Gagal menghubungi endpoint /models: {e}"))
+            }
+        })?;
+
+    if resp.status() == reqwest::StatusCode::NOT_FOUND && !effective_base.ends_with("/v1") {
+        let fallback_base = format!("{effective_base}/v1");
+        let retry = client
+            .get(format!("{fallback_base}/models"))
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| ProviderError::Http(format!("Gagal menghubungi /v1/models: {e}")))?;
+        if retry.status().is_success() {
+            effective_base = fallback_base;
+            resp = retry;
+        }
+    }
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+        return Err(ProviderError::Http(format!(
+            "Autentikasi ditolak oleh endpoint /models (HTTP {}). Periksa API key Anda.",
+            status.as_u16()
+        )));
+    }
+    if !status.is_success() {
+        return Err(ProviderError::Http(format!(
+            "Endpoint /models mengembalikan HTTP {}",
+            status.as_u16()
+        )));
+    }
+
+    let body = resp.text().await.map_err(|e| {
+        ProviderError::InvalidResponse(format!("Gagal membaca body /models: {e}"))
+    })?;
+    let models = parse_models_payload(&body)?;
+    if models.is_empty() {
+        return Err(ProviderError::InvalidResponse(
+            "Endpoint /models berhasil dihubungi tetapi tidak ada model teks yang tersedia.".into(),
+        ));
+    }
+
+    Ok((effective_base, models))
+}
+
+/// Manages custom OpenAI-compatible providers under the user's private `~/.dalang/` directory.
+/// Secrets are written ONLY to `~/.dalang/.env` + process env, never to project SQLite DB.
+#[derive(Debug, Clone)]
+pub struct ProviderRegistry {
+    config_dir: PathBuf,
+    entries: Vec<CustomProviderEntry>,
+}
+
+impl ProviderRegistry {
+    pub fn default_config_dir() -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| PathBuf::from(h).join(".dalang"))
+    }
+
+    pub fn load_default() -> Self {
+        match Self::default_config_dir() {
+            Some(dir) => Self::load_from(dir),
+            None => Self {
+                config_dir: PathBuf::new(),
+                entries: Vec::new(),
+            },
+        }
+    }
+
+    pub fn load_from(config_dir: PathBuf) -> Self {
+        let path = config_dir.join("providers.json");
+        let entries = match fs::read_to_string(&path) {
+            Ok(raw) => match serde_json::from_str::<Vec<CustomProviderEntry>>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let _ = fs::copy(&path, config_dir.join("providers.json.corrupt.bak"));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        Self {
+            config_dir,
+            entries,
+        }
+    }
+
+    pub fn entries(&self) -> &[CustomProviderEntry] {
+        &self.entries
+    }
+
+    pub fn get(&self, name: &str) -> Option<&CustomProviderEntry> {
+        let lower = name.to_ascii_lowercase();
+        self.entries.iter().find(|e| e.name == lower)
+    }
+
+    pub fn find_model(&self, model: &ModelRef) -> Option<&DiscoveredModel> {
+        self.get(&model.provider)?
+            .models
+            .iter()
+            .find(|m| m.id == model.model)
+    }
+
+    pub fn saved_effort(&self, model: &ModelRef) -> Option<ReasoningEffort> {
+        self.get(&model.provider)?
+            .model_efforts
+            .get(&model.model)
+            .copied()
+    }
+
+    pub fn set_saved_effort(&mut self, model: &ModelRef, effort: Option<ReasoningEffort>) {
+        let lower = model.provider.to_ascii_lowercase();
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.name == lower) {
+            match effort {
+                Some(e) => {
+                    entry.model_efforts.insert(model.model.clone(), e);
+                }
+                None => {
+                    entry.model_efforts.remove(&model.model);
+                }
+            }
+            let _ = self.save_metadata();
+        }
+    }
+
+    /// Persists the preferred global default `provider:model` for future new projects.
+    pub fn set_default_model(&self, model: &ModelRef) {
+        if self.config_dir.as_os_str().is_empty() {
+            return;
+        }
+        let _ = fs::create_dir_all(&self.config_dir);
+        let _ = fs::write(self.config_dir.join("default_model.txt"), model.as_id());
+    }
+
+    /// Chooses the best starting `provider:model` for a new project using saved user preferences
+    /// and configured providers before falling back to `openai:gpt-4o-mini`.
+    pub fn default_model(&self) -> ModelRef {
+        if !self.config_dir.as_os_str().is_empty() {
+            if let Ok(raw) = fs::read_to_string(self.config_dir.join("default_model.txt")) {
+                if let Ok(m) = ModelRef::parse(raw.trim()) {
+                    if self.resolve_api_key(&m.provider).is_some() {
+                        return m;
+                    }
+                }
+            }
+        }
+
+        for entry in &self.entries {
+            if entry.models.is_empty() || self.resolve_api_key(&entry.name).is_none() {
+                continue;
+            }
+            let mut effort_keys: Vec<&String> = entry
+                .model_efforts
+                .keys()
+                .filter(|id| entry.models.iter().any(|m| &m.id == *id))
+                .collect();
+            effort_keys.sort();
+            if let Some(model_id) = effort_keys.first() {
+                return ModelRef::new(entry.name.clone(), (*model_id).clone());
+            }
+            return ModelRef::new(entry.name.clone(), entry.models[0].id.clone());
+        }
+
+        for entry in &self.entries {
+            if !entry.models.is_empty() {
+                return ModelRef::new(entry.name.clone(), entry.models[0].id.clone());
+            }
+        }
+
+        if self.resolve_api_key(SECONDARY_PROVIDER_NAME).is_some()
+            && self.resolve_api_key(PRIMARY_PROVIDER_NAME).is_none()
+        {
+            return ModelRef::new(SECONDARY_PROVIDER_NAME, "claude-3-5-sonnet");
+        }
+
+        ModelRef::new(PRIMARY_PROVIDER_NAME, "gpt-4o-mini")
+    }
+
+    pub fn provider_base_url(&self, provider_name: &str) -> Option<String> {
+        if let Some(entry) = self.get(provider_name) {
+            return Some(entry.base_url.clone());
+        }
+        if provider_name == PRIMARY_PROVIDER_NAME {
+            return Some(
+                crate::extensions::resolve_secret_env("DALANG_OPENAI_BASE_URL")
+                    .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
+            );
+        }
+        if provider_name == SECONDARY_PROVIDER_NAME {
+            return Some(
+                crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_BASE_URL")
+                    .unwrap_or_else(|| "https://api.anthropic.com/v1".to_string()),
+            );
+        }
+        None
+    }
+
+    pub fn resolve_api_key(&self, provider_name: &str) -> Option<String> {
+        if let Some(entry) = self.get(provider_name) {
+            if let Some(v) = crate::extensions::resolve_secret_env(&entry.env_key_var) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        if provider_name == PRIMARY_PROVIDER_NAME {
+            return crate::extensions::resolve_secret_env("DALANG_OPENAI_API_KEY")
+                .or_else(|| crate::extensions::resolve_secret_env("OPENAI_API_KEY"))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+        }
+        if provider_name == SECONDARY_PROVIDER_NAME {
+            return crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_API_KEY")
+                .or_else(|| crate::extensions::resolve_secret_env("ANTHROPIC_API_KEY"))
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty());
+        }
+        None
+    }
+
+    pub fn has_api_key(&self, provider_name: &str) -> bool {
+        self.resolve_api_key(provider_name).is_some()
+    }
+
+    /// Saves provider metadata to `~/.dalang/providers.json` and writes API key ONLY to `~/.dalang/.env` + in-memory overlay.
+    pub fn upsert_provider(
+        &mut self,
+        raw_name: &str,
+        base_url: &str,
+        api_key: Option<&str>,
+        models: Vec<DiscoveredModel>,
+    ) -> Result<&CustomProviderEntry, ProviderError> {
+        let name = normalize_provider_name(raw_name)?;
+        let env_key_var = env_var_for_provider(&name);
+        let clean_url = base_url.trim().trim_end_matches('/').to_string();
+
+        if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
+            crate::extensions::set_secret_overlay(&env_key_var, key);
+            if !self.config_dir.as_os_str().is_empty() {
+                let _ = crate::extensions::upsert_env_entry(
+                    &self.config_dir.join(".env"),
+                    &env_key_var,
+                    key,
+                );
+            }
+        }
+        if name == PRIMARY_PROVIDER_NAME {
+            crate::extensions::set_secret_overlay("DALANG_OPENAI_BASE_URL", &clean_url);
+            if !self.config_dir.as_os_str().is_empty() {
+                let _ = crate::extensions::upsert_env_entry(
+                    &self.config_dir.join(".env"),
+                    "DALANG_OPENAI_BASE_URL",
+                    &clean_url,
+                );
+            }
+        }
+
+        if let Some(existing) = self.entries.iter_mut().find(|e| e.name == name) {
+            existing.base_url = clean_url;
+            existing.env_key_var = env_key_var;
+            existing.models = models;
+        } else {
+            self.entries.push(CustomProviderEntry {
+                name: name.clone(),
+                base_url: clean_url,
+                env_key_var,
+                models,
+                model_efforts: HashMap::new(),
+            });
+        }
+
+        let _ = self.save_metadata();
+        Ok(self.get(&name).expect("just inserted"))
+    }
+
+    fn save_metadata(&self) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.config_dir)?;
+        let json = serde_json::to_string_pretty(&self.entries)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        crate::extensions::atomic_write_file(
+            &self.config_dir.join("providers.json"),
+            json.as_bytes(),
+            false,
+        )
+    }
+
+    /// Injects dynamically discovered USD model pricing into `PricingTable`.
+    pub fn augment_pricing(&self, table: &mut PricingTable) {
+        for entry in &self.entries {
+            for m in &entry.models {
+                if let (Some(in_m), Some(out_m)) = (
+                    m.input_micro_usd_per_million,
+                    m.output_micro_usd_per_million,
+                ) {
+                    let key = format!("{}:{}", entry.name, m.id);
+                    table.set_rate(key, ModelRate::new(in_m, out_m));
+                }
+            }
+        }
+    }
+
+    /// Resolves a `ProviderAdapter` for either a custom registered provider or built-in `openai`/`anthropic`.
+    pub fn resolve_adapter(
+        &self,
+        model: &ModelRef,
+    ) -> Result<Box<dyn ProviderAdapter>, ProviderError> {
+        if let Some(entry) = self.get(&model.provider) {
+            let api_key = self.resolve_api_key(&entry.name).ok_or_else(|| {
+                ProviderError::MissingCredentials {
+                    provider: entry.name.clone(),
+                    env_var: entry.env_key_var.clone(),
+                    guidance: format!(
+                        "Atur env {} atau jalankan /provider untuk mengisi API key '{}'.",
+                        entry.env_key_var, entry.name
+                    ),
+                }
+            })?;
+            let max_chars = entry
+                .models
+                .iter()
+                .find(|m| m.id == model.model)
+                .map(DiscoveredModel::max_context_chars)
+                .unwrap_or(120_000);
+            if entry.name == SECONDARY_PROVIDER_NAME {
+                return Ok(Box::new(SecondaryProvider::with_config(
+                    api_key,
+                    entry.base_url.clone(),
+                    max_chars,
+                )?));
+            }
+            return Ok(Box::new(PrimaryProvider::with_named_config(
+                entry.name.clone(),
+                api_key,
+                entry.base_url.clone(),
+                max_chars,
+            )?));
+        }
+
+        match model.provider.as_str() {
+            PRIMARY_PROVIDER_NAME => Ok(Box::new(PrimaryProvider::from_env()?)),
+            SECONDARY_PROVIDER_NAME => Ok(Box::new(SecondaryProvider::from_env()?)),
+            other => Err(ProviderError::UnsupportedProvider(format!(
+                "Penyedia '{other}' belum terdaftar. Gunakan /provider untuk menambah penyedia OpenAI-compatible."
+            ))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn discovers_models_classifies_true_efforts_and_falls_back_to_v1() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .and(header("authorization", "Bearer test-secret-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "object": "list",
+                "data": [
+                    {
+                        "id": "gpt-6.2-sol",
+                        "display_name": "GPT 6.2 Sol",
+                        "context_length": 128000,
+                        "pricing_usd": { "input_per_million": 0.008776, "output_per_million": 0.013165 },
+                        "bangunweb": { "family": "GPT", "kind": "text", "tier": "hemat" }
+                    },
+                    {
+                        "id": "bw-swift",
+                        "display_name": "BangunWeb Swift",
+                        "context_length": 128000,
+                        "bangunweb": { "mode": true, "name": "Swift", "serves": "deepseek-v4.1-flash", "kind": "text" }
+                    },
+                    {
+                        "id": "custom-reasoner",
+                        "supported_reasoning_efforts": ["low", "medium", "high"],
+                        "default_reasoning_effort": "high"
+                    },
+                    {
+                        "id": "venice-roleplay-uncensored",
+                        "context_length": 128000,
+                        "bangunweb": { "family": "Creative", "kind": "text" }
+                    },
+                    {
+                        "id": "flux-pro-image",
+                        "bangunweb": { "kind": "image" }
+                    }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        // Pass root URL without `/v1` -> 404 on `/models` should fallback cleanly to `/v1/models`.
+        let (effective_url, models) = discover_openai_models(&server.uri(), "test-secret-key")
+            .await
+            .expect("models discovered");
+        assert!(effective_url.ends_with("/v1"));
+        // flux-pro-image must be filtered out.
+        assert_eq!(models.len(), 4);
+
+        let sol = models.iter().find(|m| m.id == "gpt-6.2-sol").unwrap();
+        assert_eq!(
+            sol.effort.supported_levels,
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+                ReasoningEffort::XHigh
+            ]
+        );
+        assert_eq!(sol.input_micro_usd_per_million, Some(8_776));
+        assert_eq!(sol.output_micro_usd_per_million, Some(13_165));
+
+        let swift = models.iter().find(|m| m.id == "bw-swift").unwrap();
+        assert!(swift.effort.supported_levels.is_empty());
+        assert!(swift.effort.intrinsic_label.contains("mode Swift"));
+
+        let custom = models.iter().find(|m| m.id == "custom-reasoner").unwrap();
+        assert_eq!(custom.effort.source, "api-metadata");
+        assert_eq!(custom.effort.default_level, Some(ReasoningEffort::High));
+
+        let venice = models
+            .iter()
+            .find(|m| m.id == "venice-roleplay-uncensored")
+            .unwrap();
+        assert!(venice.effort.supported_levels.is_empty());
+    }
+
+    #[test]
+    fn providers_json_never_contains_api_key_and_augments_pricing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        let model = DiscoveredModel {
+            id: "gpt-6.2-sol".into(),
+            display_name: "GPT 6.2 Sol".into(),
+            family: Some("GPT".into()),
+            tier: Some("hemat".into()),
+            description: None,
+            context_length: Some(128_000),
+            input_micro_usd_per_million: Some(8_776),
+            output_micro_usd_per_million: Some(13_165),
+            effort: EffortCapability {
+                supported_levels: vec![ReasoningEffort::Low, ReasoningEffort::High],
+                default_level: Some(ReasoningEffort::Medium),
+                intrinsic_label: "low | high".into(),
+                source: "model-architecture".into(),
+            },
+        };
+
+        reg.upsert_provider(
+            "bangunweb_test_reg",
+            "https://router.bangunweb.com/v1",
+            Some("super-secret-xyz-999"),
+            vec![model],
+        )
+        .unwrap();
+
+        let providers_raw = fs::read_to_string(dir.path().join("providers.json")).unwrap();
+        assert!(!providers_raw.contains("super-secret-xyz-999"));
+        let env_raw = fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert!(env_raw.contains("DALANG_PROVIDER_BANGUNWEB_TEST_REG_API_KEY=super-secret-xyz-999"));
+
+        let mut pricing = PricingTable::empty();
+        reg.augment_pricing(&mut pricing);
+        let est = pricing.estimate_micro_usd(
+            "bangunweb_test_reg:gpt-6.2-sol",
+            crate::provider::TokenUsage {
+                input_tokens: Some(1_000_000),
+                output_tokens: Some(1_000_000),
+            },
+        );
+        assert_eq!(est, Some(8_776 + 13_165));
+    }
+
+    #[test]
+    fn default_model_prefers_saved_provider_and_persisted_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        let make_model = |id: &str| DiscoveredModel {
+            id: id.into(),
+            display_name: id.into(),
+            family: None,
+            tier: None,
+            description: None,
+            context_length: Some(128_000),
+            input_micro_usd_per_million: None,
+            output_micro_usd_per_million: None,
+            effort: EffortCapability {
+                supported_levels: vec![],
+                default_level: None,
+                intrinsic_label: String::new(),
+                source: String::new(),
+            },
+        };
+
+        reg.upsert_provider(
+            "bagunweb_def_test",
+            "https://router.bangunweb.com/v1",
+            Some("test-key-123"),
+            vec![make_model("gpt-6.2-sol"), make_model("gpt-6.2-astra")],
+        )
+        .unwrap();
+
+        let first = reg.default_model();
+        assert_eq!(first.as_id(), "bagunweb_def_test:gpt-6.2-sol");
+
+        reg.set_default_model(&ModelRef::new("bagunweb_def_test", "gpt-6.2-astra"));
+        let reloaded = ProviderRegistry::load_from(dir.path().to_path_buf());
+        assert_eq!(reloaded.default_model().as_id(), "bagunweb_def_test:gpt-6.2-astra");
+    }
+}

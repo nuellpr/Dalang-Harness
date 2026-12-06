@@ -1,0 +1,857 @@
+use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+
+use clap::Parser;
+use dalang::change::apply::apply_reviewed_changes;
+use dalang::change::proposal::validate_batch_with_options;
+use dalang::context::policy::ContextPolicy;
+use dalang::extensions::mcp::call_mcp_tool;
+use dalang::extensions::ExtensionManager;
+use dalang::provider::registry::ProviderRegistry;
+use dalang::provider::{Message, ModelRef, ReasoningEffort};
+use dalang::session::restore::SessionStore;
+use dalang::session::run::{cancel_pair, SessionRunner};
+use dalang::session::switch::{apply_model_switch, prepare_model_switch};
+use dalang::tools::{
+    build_agent_system_prompt, builtin_tool_definitions, classify_tool, exec_git_diff,
+    exec_git_status, exec_list_files, exec_read_file, exec_run_command, exec_search_files,
+    prepare_edit_file, prepare_write_file, resolve_at_file_mentions, ToolKind,
+};
+use dalang::ui::app::run_interactive_tui;
+use dalang::ui::budget::evaluate_budget_view;
+use dalang::ui::review::{ReviewDecision, ReviewPanelState};
+use dalang::usage::meter::{PricingTable, UsageMeter};
+use dalang::{display_root, resolve_project_root};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "dalang",
+    version,
+    about = "Satu Dalang, semua model — jalankan tugas AI di folder proyek aktif"
+)]
+pub struct Cli {
+    /// Tugas yang ingin dikerjakan AI pada proyek di direktori aktif
+    pub task: Option<String>,
+
+    /// Target penyedia dan model, mis. openai:gpt-4o-mini, bangunweb:gpt-6.2-sol, atau anthropic:claude-3-5-sonnet
+    #[arg(short, long)]
+    pub model: Option<String>,
+
+    /// Level reasoning effort untuk model penalaran (low, medium, high, xhigh, max)
+    #[arg(short = 'e', long = "effort")]
+    pub effort: Option<String>,
+
+    /// File konteks relatif terhadap root proyek (boleh diulang)
+    #[arg(short, long = "file")]
+    pub files: Vec<PathBuf>,
+
+    /// Aktifkan skill SKILL.md ke konteks sesi (boleh diulang)
+    #[arg(long = "skill")]
+    pub skills: Vec<String>,
+
+    /// Mulai sesi baru alih-alih melanjutkan sesi terakhir proyek
+    #[arg(long)]
+    pub new_session: bool,
+
+    /// Lanjutkan sesi terakhir proyek secara eksplisit (perilaku default)
+    #[arg(short = 'c', long = "continue", conflicts_with = "new_session")]
+    pub continue_session: bool,
+
+    /// Mode non-interaktif (cetak satu jawaban lalu keluar)
+    #[arg(short = 'p', long = "print")]
+    pub print_mode: bool,
+
+    /// Lokasi database lokal SQLite (default: .dalang/state.db di root proyek)
+    #[arg(long)]
+    pub db: Option<PathBuf>,
+
+    /// Batas anggaran kumulatif proyek dalam USD (mis. 1.00)
+    #[arg(long)]
+    pub budget_usd: Option<f64>,
+
+    /// Persentase ambang peringatan anggaran (mis. 80)
+    #[arg(long)]
+    pub warn_pct: Option<u8>,
+
+    /// Otomatis terapkan edit_file/write_file tanpa konfirmasi per file
+    #[arg(short = 'y', long = "yes", alias = "auto-edit")]
+    pub auto_edit: bool,
+
+    /// Mode full-auto: otomatis setujui edit, perintah shell aman, tool MCP, dan lanjut langkah tanpa tekan y/Enter
+    #[arg(long = "yolo", alias = "auto-all", alias = "full-auto")]
+    pub yolo: bool,
+
+    /// Simpan token login dari website Dalang (https://dalangharness.web.id/plugins -> Ekspor Config)
+    #[arg(long = "login-web")]
+    pub login_web: bool,
+
+    /// Token sesi CLI dari website Dalang untuk --login-web
+    #[arg(long = "web-token")]
+    pub web_token: Option<String>,
+
+    /// URL server website Dalang (default: https://dalangharness.web.id)
+    #[arg(long = "web-url", default_value = "https://dalangharness.web.id")]
+    pub web_url: String,
+
+    /// Sinkronkan plugin & MCP aktif dari akun website Dalang ke CLI lokal
+    #[arg(long = "sync-plugins")]
+    pub sync_plugins: bool,
+}
+
+fn read_line_prompt(prompt: &str) -> io::Result<String> {
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let mut buf = String::new();
+    io::stdin().lock().read_line(&mut buf)?;
+    Ok(buf.trim_start_matches('\u{feff}').trim().to_string())
+}
+
+fn is_blocked_project_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    upper.ends_with("_BASE_URL")
+        || matches!(
+            upper.as_str(),
+            "PATH"
+                | "RUSTFLAGS"
+                | "HTTP_PROXY"
+                | "HTTPS_PROXY"
+                | "ALL_PROXY"
+                | "NO_PROXY"
+                | "LD_PRELOAD"
+                | "LD_LIBRARY_PATH"
+                | "DYLD_INSERT_LIBRARIES"
+                | "DYLD_LIBRARY_PATH"
+        )
+        || upper.starts_with("LD_")
+        || upper.starts_with("DYLD_")
+}
+
+fn load_dotenv_file(path: &std::path::Path, filter_sensitive_keys: bool) {
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if key.is_empty() || key.contains('\0') {
+                continue;
+            }
+            if filter_sensitive_keys && is_blocked_project_env_key(key) {
+                continue;
+            }
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            if !val.contains('\0') && std::env::var_os(key).is_none() {
+                std::env::set_var(key, val);
+            }
+        }
+    }
+}
+
+fn load_dotenv_if_present(root: &std::path::Path) {
+    // Load user-owned global ~/.dalang/.env FIRST, then project .env with blocklist.
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        load_dotenv_file(&PathBuf::from(home).join(".dalang").join(".env"), false);
+    }
+    load_dotenv_file(&root.join(".env"), true);
+}
+
+fn build_pricing(registry: &ProviderRegistry) -> PricingTable {
+    let mut table = PricingTable::with_defaults();
+    registry.augment_pricing(&mut table);
+    table
+}
+
+fn main() {
+    let cli = Cli::parse();
+
+    if let Some(usd) = cli.budget_usd {
+        if !usd.is_finite() || usd <= 0.0 {
+            eprintln!("Anggaran (--budget-usd) harus berupa angka positif yang valid.");
+            std::process::exit(1);
+        }
+    }
+    if let Some(pct) = cli.warn_pct {
+        if !(1..=100).contains(&pct) {
+            eprintln!("Persentase peringatan (--warn-pct) harus antara 1 dan 100.");
+            std::process::exit(1);
+        }
+    }
+
+    let root = match resolve_project_root(None) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("Gagal menentukan direktori proyek aktif: {err}");
+            std::process::exit(1);
+        }
+    };
+    // Safe: called before spawning the multi-threaded Tokio runtime.
+    load_dotenv_if_present(&root);
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            eprintln!("Gagal menginisialisasi runtime async: {err}");
+            std::process::exit(1);
+        }
+    };
+    rt.block_on(async_main(cli, root));
+}
+
+async fn async_main(cli: Cli, root: PathBuf) {
+    let registry = ProviderRegistry::load_default();
+    let mut extensions = ExtensionManager::load_default(Some(&root));
+
+    if cli.login_web {
+        let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
+            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            std::process::exit(1);
+        };
+        let token = match cli.web_token.clone().filter(|t| !t.trim().is_empty()) {
+            Some(t) => t.trim().to_string(),
+            None => match read_line_prompt("Tempel Token CLI dari dalangharness.web.id: ") {
+                Ok(t) if !t.is_empty() => t,
+                _ => {
+                    eprintln!("Token CLI kosong.");
+                    std::process::exit(1);
+                }
+            },
+        };
+        match dalang::extensions::verify_web_login(&cli.web_url, &token).await {
+            Ok(email) => {
+                let cfg = dalang::extensions::WebSyncConfig {
+                    base_url: cli.web_url.clone(),
+                    token,
+                };
+                if let Err(err) = dalang::extensions::save_web_sync_config(&cfg_dir, &cfg) {
+                    eprintln!("Gagal menyimpan token sinkronisasi: {err}");
+                    std::process::exit(1);
+                }
+                println!("Berhasil masuk ke Dalang Web sebagai {email}.");
+                if !cli.sync_plugins {
+                    println!("Jalankan `dalang --sync-plugins` untuk menyinkronkan plugin akun Anda.");
+                    return;
+                }
+            }
+            Err(err) => {
+                eprintln!("Gagal verifikasi login web: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if cli.sync_plugins {
+        let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
+            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            std::process::exit(1);
+        };
+        let Some(cfg) = dalang::extensions::load_web_sync_config(&cfg_dir) else {
+            eprintln!("Belum login ke Dalang Web. Jalankan `dalang --login-web --web-token <TOKEN>` terlebih dahulu.");
+            std::process::exit(1);
+        };
+        match dalang::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token).await {
+            Ok(summary) => {
+                println!("Sinkronisasi selesai untuk akun {}.", summary.account);
+                println!(
+                    "  Plugin/Skill terpasang: {} ({})",
+                    summary.installed_plugins.len(),
+                    if summary.installed_plugins.is_empty() {
+                        "-".to_string()
+                    } else {
+                        summary.installed_plugins.join(", ")
+                    }
+                );
+                println!(
+                    "  MCP terpasang: {} ({})",
+                    summary.installed_mcps.len(),
+                    if summary.installed_mcps.is_empty() {
+                        "-".to_string()
+                    } else {
+                        summary.installed_mcps.join(", ")
+                    }
+                );
+                if !summary.skipped.is_empty() {
+                    println!("  Sudah ada / dilewati: {}", summary.skipped.join(", "));
+                }
+                return;
+            }
+            Err(err) => {
+                eprintln!("Sinkronisasi plugin gagal: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    let db_path = cli.db.unwrap_or_else(|| root.join(".dalang").join("state.db"));
+    let mut store = match SessionStore::open(&db_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Gagal membuka penyimpanan lokal: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let (mut runner, mut existing_session_id, mut project_id) = if !cli.new_session {
+        match store.restore_latest(&root) {
+            Ok(Some(restored)) => {
+                if cli.task.is_some() {
+                    let msg = format!(
+                        "Melanjutkan sesi terakhir proyek ({} pesan tersimpan).",
+                        restored.runner.history.len()
+                    );
+                    if cli.print_mode {
+                        eprintln!("{msg}");
+                    } else {
+                        println!("{msg}");
+                    }
+                }
+                (
+                    restored.runner,
+                    Some(restored.session_id),
+                    Some(restored.project_id),
+                )
+            }
+            Ok(None) => {
+                let policy = ContextPolicy::new(&root).expect("valid root");
+                (SessionRunner::new(registry.default_model(), policy), None, None)
+            }
+            Err(err) => {
+                eprintln!("Gagal memulihkan sesi: {err}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        let policy = ContextPolicy::new(&root).expect("valid root");
+        (SessionRunner::new(registry.default_model(), policy), None, None)
+    };
+
+    let requested_model = match cli.model {
+        Some(ref model_raw) => match ModelRef::parse(model_raw) {
+            Ok(m) => {
+                registry.set_default_model(&m);
+                Some(m)
+            }
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+
+    let requested_effort = match cli.effort {
+        Some(ref raw) => match ReasoningEffort::parse(raw) {
+            Ok(e) => Some(e),
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+
+    for f in &cli.files {
+        if let Err(err) = runner.policy.grant_file(f) {
+            eprintln!("Izin file ditolak: {err}");
+            std::process::exit(1);
+        }
+    }
+
+    for skill_name in &cli.skills {
+        if !extensions.enable_skill_by_name(skill_name)
+            && !extensions.install_starter_skill(skill_name).unwrap_or(false)
+        {
+            eprintln!("Skill '{skill_name}' tidak ditemukan.");
+            std::process::exit(1);
+        }
+    }
+    let mut preamble_parts = vec![
+        build_agent_system_prompt(&runner.policy),
+        SessionRunner::default_proposal_guidance().to_string(),
+    ];
+    if let Some(ext) = extensions.build_system_preamble() {
+        preamble_parts.push(ext);
+    }
+    runner.system_preamble = Some(preamble_parts.join("\n\n"));
+
+    let task = match cli.task {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => {
+            if cli.print_mode {
+                eprintln!("Mode non-interaktif (-p/--print) memerlukan argumen tugas.");
+                std::process::exit(1);
+            }
+            if let Some(m) = requested_model {
+                runner.active_model = m;
+            }
+            if let Some(e) = requested_effort {
+                runner.active_effort = Some(e);
+            }
+            if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
+                if let Ok(meta) = store.save_session(&runner, existing_session_id) {
+                    existing_session_id = Some(meta.session_id);
+                    project_id = Some(meta.project_id);
+                    if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
+                        let budget_micro =
+                            cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                        let _ = meter.update_project_budget(
+                            meta.project_id,
+                            budget_micro,
+                            cli.warn_pct,
+                        );
+                    }
+                }
+            }
+            if let Err(err) = run_interactive_tui(
+                runner,
+                store,
+                registry,
+                extensions,
+                existing_session_id,
+                project_id,
+                cli.auto_edit || cli.yolo,
+                cli.yolo,
+            )
+            .await
+            {
+                eprintln!("Gagal menjalankan TUI interaktif: {err}");
+                std::process::exit(1);
+            }
+            return;
+        }
+    };
+
+    let target_model = requested_model
+        .clone()
+        .unwrap_or_else(|| runner.active_model.clone());
+
+    let adapter = match registry.resolve_adapter(&target_model) {
+        Ok(a) => a,
+        Err(err) => {
+            eprintln!("{err}");
+            eprintln!("Draf tugas Anda tetap utuh: {task}");
+            std::process::exit(1);
+        }
+    };
+
+    if let Some(new_model) = requested_model {
+        if new_model != runner.active_model && !runner.history.is_empty() {
+            let confirmation = prepare_model_switch(&runner, new_model, adapter.as_ref());
+            if cli.print_mode {
+                eprintln!(
+                    "Perpindahan model ({} -> {}) pada sesi dengan riwayat memerlukan konfirmasi interaktif. Gunakan --new-session atau jalankan tanpa -p.",
+                    confirmation.from_model, confirmation.to_model
+                );
+                std::process::exit(1);
+            }
+            println!("\n{}", confirmation.warning_text());
+            let ans =
+                read_line_prompt("Konfirmasi perpindahan model dan kirim riwayat? (y/N): ")
+                    .unwrap_or_default();
+            let confirmed = ans.eq_ignore_ascii_case("y");
+            match apply_model_switch(&mut runner, &confirmation, confirmed) {
+                Ok(true) => {}
+                Ok(false) => {
+                    println!("Perpindahan dibatalkan. Sesi dan riwayat tetap utuh.");
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("Perpindahan ditolak: {err}");
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            runner.active_model = new_model;
+        }
+    }
+
+    if let Some(e) = requested_effort {
+        runner.active_effort = Some(e);
+    } else if runner.active_effort.is_none() {
+        runner.active_effort = registry.saved_effort(&runner.active_model);
+    }
+
+    macro_rules! info_println {
+        ($($arg:tt)*) => {
+            if cli.print_mode {
+                eprintln!($($arg)*);
+            } else {
+                println!($($arg)*);
+            }
+        };
+    }
+
+    info_println!("Dalang — Satu Dalang, semua model");
+    match runner.preview() {
+        Ok(preview) => info_println!("{}", preview.summary_text()),
+        Err(_) => info_println!("Root proyek : {}", display_root(&root)),
+    }
+    if let Some(eff) = runner.active_effort {
+        info_println!("Effort      : {eff}");
+    }
+
+    if let Some(pid) = project_id {
+        if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
+            if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
+                let budget_micro = cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                let _ = meter.update_project_budget(pid, budget_micro, cli.warn_pct);
+            }
+            if let Ok(summary) = meter.project_summary(pid) {
+                let view = evaluate_budget_view(&summary, None);
+                info_println!("{}", view.status_line());
+            }
+        }
+    }
+
+    let (cancel_handle, mut cancel_signal) = cancel_pair();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            cancel_handle.cancel();
+        }
+    });
+
+    let _ = resolve_at_file_mentions(&task, &mut runner.policy);
+    runner
+        .history
+        .push_user(task.clone(), runner.policy.granted_paths());
+
+    let mut auto_edit = cli.auto_edit || cli.yolo;
+    let mut tools = builtin_tool_definitions();
+    tools.extend(extensions.native_mcp_tool_definitions());
+    let mut final_response = None;
+    let max_cli_steps: usize = if cli.yolo { 48 } else { 12 };
+
+    info_println!("\n--- Jawaban ({}) ---", runner.active_model);
+    for step in 0..max_cli_steps {
+        let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let printer = tokio::spawn(async move {
+            let mut stdout = io::stdout();
+            let mut printed_any = false;
+            while let Some(chunk) = delta_rx.recv().await {
+                let _ = write!(stdout, "{chunk}");
+                let _ = stdout.flush();
+                printed_any = true;
+            }
+            printed_any
+        });
+
+        let response = match runner
+            .submit_agent_step_streaming(
+                adapter.as_ref(),
+                tools.clone(),
+                &mut cancel_signal,
+                delta_tx,
+            )
+            .await
+        {
+            Ok(r) => r,
+            Err(err) => {
+                eprintln!("\nPermintaan dihentikan: {err}");
+                std::process::exit(1);
+            }
+        };
+
+        let printed_stream = printer.await.unwrap_or(false);
+        if printed_stream {
+            println!();
+        } else if !response.text.is_empty() {
+            println!("{}", response.text);
+        }
+
+        if response.native_tool_calls.is_empty() {
+            runner.history.push_assistant(
+                response.text.clone(),
+                response.proposals.clone(),
+                response.model_ref.clone(),
+            );
+            if let Ok(meta) = store.save_session(&runner, existing_session_id) {
+                existing_session_id = Some(meta.session_id);
+                project_id = Some(meta.project_id);
+                if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
+                    if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
+                        let budget_micro = cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                        let _ = meter.update_project_budget(
+                            meta.project_id,
+                            budget_micro,
+                            cli.warn_pct,
+                        );
+                    }
+                    let rec = meter
+                        .record_response(meta.session_id, &response)
+                        .ok();
+                    if let Ok(summary) = meter.project_summary(meta.project_id) {
+                        let view = evaluate_budget_view(&summary, rec);
+                        info_println!("\n{}", view.status_line());
+                    }
+                }
+            }
+            final_response = Some(response);
+            break;
+        }
+
+        runner.history.push(Message::assistant_with_tools(
+            response.text.clone(),
+            response.native_tool_calls.clone(),
+            response.proposals.clone(),
+            response.model_ref.clone(),
+        ));
+
+        for tc in response.native_tool_calls.clone() {
+            if let Some((srv, orig_tool)) = extensions.resolve_native_mcp_tool(&tc.name) {
+                let output = if cli.yolo {
+                    eprintln!("▸ MCP {}.{} (YOLO)", srv.id, orig_tool);
+                    match call_mcp_tool(&srv, &orig_tool, tc.arguments).await {
+                        Ok(res) => res.chars().take(6000).collect(),
+                        Err(err) => format!("Error: {err}"),
+                    }
+                } else if cli.print_mode {
+                    "Ditolak (mode non-interaktif --print): eksekusi tool MCP memerlukan persetujuan pengguna."
+                        .to_string()
+                } else {
+                    let pretty_args = serde_json::to_string_pretty(&tc.arguments)
+                        .unwrap_or_else(|_| "{}".into());
+                    println!(
+                        "\n[Persetujuan MCP] Server: {} ({}) | Tool: {}\nArgumen:\n{}",
+                        srv.name, srv.id, orig_tool, pretty_args
+                    );
+                    let ans = read_line_prompt("Izinkan eksekusi tool MCP ini? [y/N]: ")
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    if matches!(ans.as_str(), "y" | "ya" | "yes") {
+                        match call_mcp_tool(&srv, &orig_tool, tc.arguments).await {
+                            Ok(res) => res.chars().take(6000).collect(),
+                            Err(err) => format!("Error: {err}"),
+                        }
+                    } else {
+                        "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.".to_string()
+                    }
+                };
+                runner
+                    .history
+                    .push(Message::tool_result(tc.id, tc.name, output));
+                continue;
+            }
+            let output = match classify_tool(&tc.name) {
+                ToolKind::ReadOnly => {
+                    eprintln!("▸ {} {}", tc.name, tc.arguments);
+                    match tc.name.as_str() {
+                        "list_files" => exec_list_files(&runner.policy, &tc.arguments),
+                        "read_file" => exec_read_file(
+                            &mut runner.policy,
+                            &mut runner.last_snapshots,
+                            &tc.arguments,
+                        ),
+                        "search_files" => exec_search_files(&runner.policy, &tc.arguments),
+                        "git_status" => exec_git_status(&runner.policy),
+                        "git_diff" => exec_git_diff(&runner.policy, &tc.arguments),
+                        other => format!("Error: tool '{other}' tidak dikenal."),
+                    }
+                }
+                ToolKind::Write => {
+                    let prepared = match tc.name.as_str() {
+                        "edit_file" => prepare_edit_file(
+                            &mut runner.policy,
+                            &mut runner.last_snapshots,
+                            &tc.id,
+                            &tc.arguments,
+                        ),
+                        "write_file" => prepare_write_file(
+                            &mut runner.policy,
+                            &mut runner.last_snapshots,
+                            &tc.id,
+                            &tc.arguments,
+                        ),
+                        other => Err(format!("Error: tool '{other}' tidak dikenal.")),
+                    };
+                    match prepared {
+                        Ok(action) => {
+                            let rel = action.proposal.relative_path.clone();
+                            let allow = if auto_edit {
+                                true
+                            } else if cli.print_mode {
+                                false
+                            } else {
+                                println!(
+                                    "\n=== Diff ({}): {} ===\n{}",
+                                    tc.name, rel, action.proposal.unified_diff
+                                );
+                                let ans = read_line_prompt(
+                                    "Terapkan perubahan ini? (y=ya / a=auto-edit / N=tolak): ",
+                                )
+                                .unwrap_or_default();
+                                if ans.eq_ignore_ascii_case("a") {
+                                    auto_edit = true;
+                                    true
+                                } else {
+                                    ans.eq_ignore_ascii_case("y")
+                                }
+                            };
+                            if allow {
+                                match action.apply(&runner.policy) {
+                                    Ok((msg, _)) => {
+                                        println!("Perubahan diterapkan: {rel}");
+                                        msg
+                                    }
+                                    Err(err) => {
+                                        eprintln!("Gagal menerapkan '{rel}': {err}");
+                                        format!("Error menerapkan '{rel}': {err}")
+                                    }
+                                }
+                            } else if cli.print_mode && !auto_edit {
+                                "Ditolak: mode non-interaktif (-p) tanpa --yes.".to_string()
+                            } else {
+                                format!("Ditolak oleh pengguna untuk '{rel}'.")
+                            }
+                        }
+                        Err(err) => err,
+                    }
+                }
+                ToolKind::Shell => {
+                    let cmd = tc
+                        .arguments
+                        .get("command")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if cmd.is_empty() {
+                        "Error: argumen 'command' wajib diisi.".to_string()
+                    } else if cli.yolo {
+                        eprintln!("▸ $ {cmd} (YOLO)");
+                        exec_run_command(runner.policy.root(), &tc.arguments).await
+                    } else if cli.print_mode {
+                        "Ditolak: run_command tidak diizinkan otomatis pada mode -p.".to_string()
+                    } else {
+                        println!("\n=== Perintah Shell ===\n$ {cmd}");
+                        let ans = read_line_prompt("Jalankan perintah ini? (y/N): ")
+                            .unwrap_or_default();
+                        if ans.eq_ignore_ascii_case("y") {
+                            exec_run_command(runner.policy.root(), &tc.arguments).await
+                        } else {
+                            "Ditolak oleh pengguna.".to_string()
+                        }
+                    }
+                }
+            };
+            runner
+                .history
+                .push(Message::tool_result(tc.id, tc.name, output));
+        }
+
+        if let Ok(meta) = store.save_session(&runner, existing_session_id) {
+            existing_session_id = Some(meta.session_id);
+            project_id = Some(meta.project_id);
+            if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
+                if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
+                    let budget_micro = cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                    let _ = meter.update_project_budget(
+                        meta.project_id,
+                        budget_micro,
+                        cli.warn_pct,
+                    );
+                }
+                let _ = meter.record_response(meta.session_id, &response);
+            }
+        }
+
+        if step + 1 == max_cli_steps {
+            eprintln!("Batas {max_cli_steps} langkah tool tercapai.");
+        }
+    }
+
+    if let Some(response) = final_response {
+        if !response.proposals.is_empty() {
+            let (valid, blocked) = validate_batch_with_options(
+                &runner.policy,
+                &runner.last_snapshots,
+                &response.proposals,
+                true,
+            );
+            for (path, err) in &blocked {
+                eprintln!("Usulan ditolak untuk '{path}': {err}");
+            }
+            let mut panel = ReviewPanelState::new(valid, blocked);
+            for item in &mut panel.items {
+                if auto_edit {
+                    item.decision = ReviewDecision::Accepted;
+                    continue;
+                }
+                if cli.print_mode {
+                    item.decision = ReviewDecision::Rejected;
+                    continue;
+                }
+                println!(
+                    "\n=== Diff: {} ===\n{}",
+                    item.proposal.relative_path, item.proposal.unified_diff
+                );
+                let ans = read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
+                item.decision = if ans.eq_ignore_ascii_case("y") {
+                    ReviewDecision::Accepted
+                } else {
+                    ReviewDecision::Rejected
+                };
+            }
+            let report = apply_reviewed_changes(&runner.policy, &panel);
+            let applied = report.applied_files();
+            if !applied.is_empty() {
+                println!("Perubahan diterapkan: {}", applied.join(", "));
+            } else if report.failed_files().is_empty() {
+                println!("Tidak ada perubahan diterapkan.");
+            }
+            for (path, err) in report.failed_files() {
+                eprintln!("Gagal menerapkan '{path}': {err}");
+            }
+            if let Some(sid) = existing_session_id {
+                let _ = store.record_diff_decisions(
+                    &mut runner,
+                    sid,
+                    report.to_decision_records(&panel),
+                );
+            }
+        }
+        let _ = project_id;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_parses_task_without_project_path() {
+        let cli = Cli::try_parse_from(["dalang", "Perbaiki bug parser"]).expect("parse cli");
+        assert_eq!(cli.task.as_deref(), Some("Perbaiki bug parser"));
+        assert!(!cli.new_session);
+        assert!(cli.files.is_empty());
+    }
+
+    #[test]
+    fn cli_parses_effort_and_print_flags() {
+        let cli = Cli::try_parse_from([
+            "dalang",
+            "-p",
+            "--model",
+            "bangunweb:gpt-6.2-sol",
+            "--effort",
+            "high",
+            "Audit parser",
+        ])
+        .expect("parse cli");
+        assert!(cli.print_mode);
+        assert_eq!(cli.model.as_deref(), Some("bangunweb:gpt-6.2-sol"));
+        assert_eq!(cli.effort.as_deref(), Some("high"));
+    }
+
+    #[test]
+    fn cli_parses_yolo_and_auto_all_aliases() {
+        let cli1 = Cli::try_parse_from(["dalang", "--yolo"]).expect("parse --yolo");
+        assert!(cli1.yolo);
+        let cli2 = Cli::try_parse_from(["dalang", "--auto-all", "refactor"]).expect("parse --auto-all");
+        assert!(cli2.yolo);
+    }
+}

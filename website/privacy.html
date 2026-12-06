@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kebijakan Privasi — Dalang Harness</title>
+  <link rel="icon" type="image/jpeg" href="assets/logo.jpeg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="stage-bg" aria-hidden="true">
+    <div class="blencong-glow"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <img src="assets/logo.jpeg" alt="Logo Gunungan Dalang" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">DALANG</span>
+          <span class="brand-sub">Privacy Policy</span>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="/">Beranda</a>
+        <a href="/plugins">Plugins</a>
+        <a href="/terms">Ketentuan Layanan</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="section">
+    <div class="container" style="max-width: 780px;">
+      <span class="eyebrow">Kebijakan Privasi · Privacy Policy</span>
+      <h1 class="dir-title" style="margin-bottom: 12px;">Kebijakan Privasi Dalang Harness</h1>
+      <p class="dir-lead" style="margin-bottom: 28px;">Terakhir diperbarui: 6 Desember 2026</p>
+
+      <div class="card" style="display:flex;flex-direction:column;gap:18px;">
+        <div>
+          <h3>1. Data yang Kami Kumpulkan</h3>
+          <p><strong>Website Dalang (dalangharness.web.id):</strong> Saat Anda mendaftar atau masuk dengan email maupun Google, kami menyimpan nama tampilan, alamat email terverifikasi, hash kata sandi (menggunakan <code>scrypt</code> untuk akun email), ID profil Google (jika masuk dengan Google), serta daftar plugin/ekstensi di workspace Anda.</p>
+          <p><strong>Verifikasi OTP Email:</strong> Setiap pendaftaran dan login email mengirim kode OTP 6 digit melalui layanan <strong>Resend</strong>. Kode OTP disimpan hanya dalam bentuk hash kriptografis (HMAC-SHA256) dengan masa berlaku 10 menit dan batas 5 kali percobaan gagal (cooldown keamanan 24 jam).</p>
+          <p><strong>Dalang CLI / TUI Lokal:</strong> Seluruh riwayat sesi, izin file, dan token OAuth 2.0 (<code>~/.dalang/oauth_tokens.json</code>) disimpan secara lokal di perangkat Anda sendiri dan tidak dikirim ke server Dalang.</p>
+        </div>
+        <div>
+          <h3>2. Penggunaan Data Google OAuth (Limited Use)</h3>
+          <p>Jika Anda menghubungkan akun Google Workspace melalui OAuth 2.0 + PKCE di Dalang CLI/TUI, token akses hanya dipakai untuk memenuhi permintaan eksplisit Anda (misalnya membaca Drive, Gmail, atau Calendar dalam mode read-only sesuai scope yang Anda setujui). Dalang tidak menjual data pengguna, tidak menggunakannya untuk iklan, dan tidak menggunakannya untuk melatih model AI.</p>
+        </div>
+        <div>
+          <h3>3. Penyimpanan &amp; Keamanan</h3>
+          <p>Sesi web menggunakan cookie <code>HttpOnly</code> dan database SQLite terisolasi. Di perangkat lokal, kredensial dan token OAuth disimpan terpisah dengan izin file ketat (<code>0600</code> di Unix) serta dihapus otomatis dari environment proses anak.</p>
+        </div>
+        <div>
+          <h3>4. Penghapusan Data &amp; Pencabutan Akses</h3>
+          <p>Anda dapat mencabut koneksi OAuth kapan saja melalui pintasan <code>Ctrl+X</code> di TUI Dalang atau melalui halaman keamanan akun Google Anda, serta menghapus plugin atau keluar dari akun web kapan saja.</p>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.jpeg" alt="Gunungan Dalang" class="footer-logo" />
+        <span><strong>Dalang Harness</strong></span>
+      </div>
+      <div class="footer-meta">
+        <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

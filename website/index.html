@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dalang — Satu Dalang, Semua Model</title>
+  <meta name="description" content="CLI & TUI multi-provider AI coding harness berbasis Rust untuk bekerja langsung di folder proyek lokal dengan kontrol konteks eksplisit, persetujuan diff atomik, dan pemantauan biaya." />
+  <link rel="icon" type="image/jpeg" href="assets/logo.jpeg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="stage-bg" aria-hidden="true">
+    <div class="blencong-glow"></div>
+    <div class="grid-overlay"></div>
+  </div>
+
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a href="#top" class="brand">
+        <img src="assets/logo.jpeg" alt="Logo Gunungan Dalang" class="brand-logo" />
+        <div class="brand-text">
+          <span class="brand-name">DALANG</span>
+          <span class="brand-sub">v0.1.0 · Rust Harness</span>
+        </div>
+      </a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="/plugins">Plugins</a>
+        <a href="#fitur">Fitur</a>
+        <a href="#keamanan">Keamanan</a>
+        <a href="#perintah">Perintah</a>
+        <a href="#mulai">Mulai</a>
+      </nav>
+      <div class="nav-actions" id="nav-auth-slot">
+        <button type="button" class="btn btn-ghost btn-sm" data-open-auth="login">Masuk</button>
+        <button type="button" class="btn btn-primary btn-sm" data-open-auth="register">Daftar</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy reveal">
+          <div class="pill">
+            <span class="pill-dot"></span>
+            Rust CLI &amp; TUI · Multi-Provider AI Harness
+          </div>
+          <h1 class="hero-title">
+            Satu Dalang,<br />
+            <span class="accent-gradient">semua model.</span>
+          </h1>
+          <p class="hero-lead">
+            Kendalikan OpenAI-compatible dan Anthropic dalam satu sesi terminal. Pilih file konteks secara eksplisit, tinjau diff per file dengan cek hash SHA-256, dan lacak biaya proyek tanpa keluar dari folder kerja Anda.
+          </p>
+
+          <div class="install-box">
+            <code class="install-cmd" id="install-cmd">cargo install --path .</code>
+            <button type="button" class="copy-btn" data-copy-target="install-cmd" aria-label="Salin perintah instalasi">
+              Salin
+            </button>
+          </div>
+
+          <div class="hero-actions">
+            <a href="/plugins" class="btn btn-primary">Jelajahi Plugins</a>
+            <a href="#mulai" class="btn btn-ghost">Mulai Cepat</a>
+            <a href="#perintah" class="btn btn-ghost">Pintasan TUI</a>
+          </div>
+
+          <dl class="hero-stats">
+            <div>
+              <dt>Penyedia</dt>
+              <dd>OpenAI + Anthropic</dd>
+            </div>
+            <div>
+              <dt>Penyimpanan</dt>
+              <dd>SQLite WAL Lokal</dd>
+            </div>
+            <div>
+              <dt>Persetujuan</dt>
+              <dd>Atomik + SHA-256</dd>
+            </div>
+          </dl>
+        </div>
+
+        <!-- INTERACTIVE TUI SIMULATOR -->
+        <div class="tui-shell reveal" style="--delay: 120ms">
+          <div class="tui-chrome">
+            <div class="tui-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="tui-title">dalang — D:\proyek-api · openai:gpt-4o-mini</div>
+            <div class="tui-badge">WAL · USD 0.14 / 1.00</div>
+          </div>
+
+          <div class="tui-tabs" role="tablist" aria-label="Simulasi TUI Dalang">
+            <button class="tui-tab is-active" role="tab" aria-selected="true" data-sim="chat">Chat &amp; Switch</button>
+            <button class="tui-tab" role="tab" aria-selected="false" data-sim="files">F2 /files</button>
+            <button class="tui-tab" role="tab" aria-selected="false" data-sim="review">F3 /review</button>
+            <button class="tui-tab" role="tab" aria-selected="false" data-sim="provider">F5 /provider</button>
+            <button class="tui-tab" role="tab" aria-selected="false" data-sim="market">F7 /market</button>
+          </div>
+
+          <div class="tui-screen">
+            <!-- Panel: Chat & Switch -->
+            <div class="sim-panel is-active" data-sim-panel="chat">
+              <div class="sim-log">
+                <div class="sim-msg sim-user">
+                  <span class="sim-tag tag-user">USER</span>
+                  <span>@src/auth.rs perbaiki validasi token kedaluwarsa tanpa mengubah signature publik.</span>
+                </div>
+                <div class="sim-msg sim-tool">
+                  <span class="sim-tag tag-tool">READ</span>
+                  <span>read_file("src/auth.rs") · sha256: 8f31c9a2… (diizinkan eksplisit)</span>
+                </div>
+                <div class="sim-msg sim-ai">
+                  <span class="sim-tag tag-ai" id="sim-model-tag">openai:gpt-4o-mini</span>
+                  <span id="sim-ai-text">Ditemukan perbandingan `exp &lt;= now` yang memakai detik lokal bukan UTC. Usulan diff siap ditinjau di `F3 /review`.</span>
+                </div>
+              </div>
+              <div class="sim-switch-bar">
+                <span>Ganti model di tengah sesi:</span>
+                <div class="sim-model-pills">
+                  <button type="button" class="model-chip is-active" data-model="openai:gpt-4o-mini" data-reply="Ditemukan perbandingan `exp &lt;= now` yang memakai detik lokal bukan UTC. Usulan diff siap ditinjau di `F3 /review`.">openai:gpt-4o-mini</button>
+                  <button type="button" class="model-chip" data-model="anthropic:claude-sonnet-4" data-reply="[Riwayat utuh diteruskan ke Anthropic] Setuju dengan diagnosis di atas. Saya menambahkan pengecekan clock-skew 30s pada `verify_jwt()` di `F3 /review`.">anthropic:claude-sonnet-4</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel: F2 /files -->
+            <div class="sim-panel" data-sim-panel="files">
+              <div class="sim-split">
+                <div class="sim-list">
+                  <div class="sim-pane-title">Konteks File (.gitignore-aware)</div>
+                  <div class="sim-file is-granted">[x] src/auth.rs</div>
+                  <div class="sim-file is-granted">[x] src/main.rs</div>
+                  <div class="sim-file">[ ] Cargo.toml</div>
+                  <div class="sim-file sim-blocked">[!] .env (diblokir otomatis)</div>
+                  <div class="sim-file sim-blocked">[!] .git/config (diblokir)</div>
+                </div>
+                <div class="sim-preview">
+                  <div class="sim-pane-title">Pratinjau Payload</div>
+                  <p>Root: <code>/workspace/proyek-api</code></p>
+                  <p>Model: <code>openai:gpt-4o-mini</code></p>
+                  <p>Terpilih: <strong>2 file</strong> (6.4 KB)</p>
+                  <p class="sim-muted">Symlink keluar root ditolak otomatis.</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- Panel: F3 /review -->
+            <div class="sim-panel" data-sim-panel="review">
+              <div class="sim-review-bar">
+                <span>Usulan: <code>src/auth.rs</code></span>
+                <div class="sim-review-actions">
+                  <button type="button" class="rev-btn rev-accept is-selected" id="sim-accept-btn">[a] Terima</button>
+                  <button type="button" class="rev-btn rev-reject" id="sim-reject-btn">[r] Tolak</button>
+                </div>
+              </div>
+              <pre class="sim-diff"><code>--- a/src/auth.rs
++++ b/src/auth.rs
+@@ -42,7 +42,7 @@ pub fn verify_jwt(claims: &amp;Claims) -&gt; bool {
+-    claims.exp &gt; local_now_secs()
++    claims.exp &gt; utc_now_secs().saturating_sub(30)
+ }</code></pre>
+              <div class="sim-review-status" id="sim-review-status">
+                Status: <strong>[TERIMA]</strong> — Siap diterapkan atomik via NamedTempFile (SHA-256 diverifikasi, bisa di-<code>/undo</code>).
+              </div>
+            </div>
+
+            <!-- Panel: F5 /provider -->
+            <div class="sim-panel" data-sim-panel="provider">
+              <div class="sim-pane-title">Konfigurasi Penyedia &amp; Reasoning Effort</div>
+              <div class="sim-kv"><span>Provider</span><code>openai / custom / anthropic</code></div>
+              <div class="sim-kv"><span>Base URL</span><code>https://api.openai.com/v1</code></div>
+              <div class="sim-kv"><span>API Key</span><code>•••••••••••••• (hanya di ~/.dalang/.env)</code></div>
+              <div class="sim-kv"><span>Effort</span><code>low | medium | high | xhigh | max</code></div>
+              <p class="sim-muted" style="margin-top: 10px;">Kredensial tidak pernah ditulis ke <code>providers.json</code> ataupun <code>state.db</code>.</p>
+            </div>
+
+            <!-- Panel: F7 /market -->
+            <div class="sim-panel" data-sim-panel="market">
+              <div class="sim-pane-title">Extensions Hub · MCP, Plugins &amp; Skills (OAuth 2.0 + PKCE)</div>
+              <div class="sim-ext-row"><span>[✓] github [OAuth ✓]</span><code>mcp__github__search_code</code></div>
+              <div class="sim-ext-row"><span>[✓] google-workspace [OAuth ✓]</span><code>mcp__google_workspace</code></div>
+              <div class="sim-ext-row"><span>[✓] figma · linear · vercel</span><code>Ctrl+L Login · Ctrl+X Putus</code></div>
+              <div class="sim-ext-row"><span>[✓] skill: google-workspace-oauth</span><code>~/.dalang/skills/</code></div>
+              <p class="sim-muted" style="margin-top: 10px;">Login browser PKCE S256 &amp; auto-refresh token tersimpan aman di <code>~/.dalang/oauth_tokens.json</code>.</p>
+            </div>
+          </div>
+
+          <div class="tui-footer">
+            <span>F2 Files · F3 Review · F4 Budget · F5 Provider · F6 Models · F7 Market · F10 Sessions</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES BENTO -->
+    <section id="fitur" class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">Arsitektur &amp; Kemampuan</span>
+          <h2>Dirancang untuk kendali developer di terminal</h2>
+          <p>Setiap alur dari membaca kode, mengganti model, hingga menulis diff ke disk berada di bawah pengawasan Anda.</p>
+        </div>
+
+        <div class="bento-grid">
+          <article class="card card-wide reveal">
+            <div class="card-icon">⇄</div>
+            <h3>Multi-Provider dalam Satu Sesi</h3>
+            <p>Mulai analisis dengan model cepat OpenAI-compatible, lalu lanjutkan dengan Anthropic Claude di tengah percakapan tanpa mengulang konteks. Sebelum berpindah, Dalang menampilkan ringkasan karakter, batas kapasitas tujuan, dan peringatan privasi.</p>
+            <div class="card-meta">
+              <span>Kontrak Netral Penyedia</span>
+              <span>SSE Streaming</span>
+              <span>Reasoning Effort</span>
+            </div>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon">◈</div>
+            <h3>Konteks File Eksplisit</h3>
+            <p>Pemindaian workspace menghormati <code>.gitignore</code>, melewati <code>target</code>, <code>node_modules</code>, dan <code>.env*</code>, serta memvalidasi path kanonis dan menolak symlink yang keluar root.</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon">±</div>
+            <h3>Persetujuan Diff Atomik &amp; /undo</h3>
+            <p>Setiap usulan <code>edit_file</code> dan <code>write_file</code> terikat ke hash SHA-256 snapshot awal. Perubahan ditulis melalui <code>NamedTempFile</code> dan dapat dibatalkan bersih dengan <code>/undo</code>.</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon">⌘</div>
+            <h3>Native Workspace &amp; Git Tools</h3>
+            <p>Tool read-only (<code>list_files</code>, <code>read_file</code>, <code>search_files</code>, <code>git_status</code>, <code>git_diff</code>) berjalan otomatis; aksi tulis &amp; <code>run_command</code> selalu meminta izin eksplisit.</p>
+          </article>
+
+          <article class="card reveal">
+            <div class="card-icon">⬡</div>
+            <h3>Integrasi MCP, Plugins, Skills &amp; OAuth</h3>
+            <p>Server MCP stdio/HTTP otomatis diekspor sebagai tool native (<code>mcp__&lt;server&gt;__&lt;tool&gt;</code>), lengkap dengan <code>SKILL.md</code> lokal/global dan login <strong>OAuth 2.0 + PKCE</strong> (<code>Ctrl+L</code>) untuk GitHub, Google Workspace, Figma, Linear, Vercel, dan lainnya.</p>
+          </article>
+
+          <article class="card card-wide reveal">
+            <div class="card-icon">Rp</div>
+            <h3>Memori Proyek SQLite WAL &amp; Meter Anggaran</h3>
+            <p>Riwayat sesi, izin baca file, dan pengeluaran token disimpan lokal di <code>.dalang/state.db</code> per root proyek. Request ID dideduplikasi, biaya tak diketahui ditandai jujur sebagai tidak lengkap, dan ambang peringatan anggaran muncul sebelum permintaan berikutnya.</p>
+            <div class="card-meta">
+              <span>Isolasi Per Proyek</span>
+              <span>Deduplikasi request_ref</span>
+              <span>Peringatan Ambang %</span>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECURITY -->
+    <section id="keamanan" class="section section-alt">
+      <div class="container">
+        <div class="security-wrap reveal">
+          <div class="security-intro">
+            <span class="eyebrow">Keamanan &amp; Integritas</span>
+            <h2>Kendali penuh,<br />tanpa kejutan.</h2>
+            <p>Dalang tidak pernah diam-diam mengirim seluruh repositori, memangkas riwayat tanpa memberi tahu, atau menimpa file yang berubah di disk.</p>
+          </div>
+          <ul class="security-list">
+            <li>
+              <strong>Two-Stage Shell Guard</strong>
+              <span>Perintah destruktif seperti <code>rm -rf /</code>, <code>curl | sh</code>, atau <code>Remove-Item -Recurse C:\*</code> diblokir sebelum proses spawn.</span>
+            </li>
+            <li>
+              <strong>Scrubbing Kredensial Otomatis</strong>
+              <span>Variabel API key dihapus dari environment child process <code>run_command</code>, <code>git</code>, dan server MCP stdio yang tidak memerlukannya.</span>
+            </li>
+            <li>
+              <strong>Deteksi Konflik SHA-256</strong>
+              <span>Jika file diedit secara eksternal setelah diff dibuat, penerapan dibatalkan dan konflik dilaporkan eksplisit.</span>
+            </li>
+            <li>
+              <strong>Isolasi Secret &amp; Token OAuth (0600)</strong>
+              <span>Kunci API di <code>~/.dalang/.env</code> dan token OAuth di <code>~/.dalang/oauth_tokens.json</code> disimpan dengan izin ketat <code>0600</code>, terpisah dari <code>providers.json</code>, <code>mcp.json</code>, atau SQLite.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMMAND REFERENCE -->
+    <section id="perintah" class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">Referensi Cepat</span>
+          <h2>CLI &amp; Pintasan TUI</h2>
+          <p>Gunakan mode interaktif TUI penuh atau jalankan satu tugas cepat langsung dari baris perintah.</p>
+        </div>
+
+        <div class="cmd-tabs reveal">
+          <button type="button" class="cmd-tab is-active" data-cmd-tab="cli">CLI Flags &amp; Contoh</button>
+          <button type="button" class="cmd-tab" data-cmd-tab="tui">Pintasan &amp; Slash Commands (TUI)</button>
+        </div>
+
+        <div class="cmd-panel is-active reveal" data-cmd-panel="cli">
+          <div class="cmd-grid">
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c1">dalang</code>
+                <button type="button" class="copy-btn" data-copy-target="c1">Salin</button>
+              </div>
+              <p>Buka TUI interaktif dan lanjutkan sesi terakhir proyek aktif.</p>
+            </div>
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c2">dalang "jelaskan alur autentikasi proyek ini"</code>
+                <button type="button" class="copy-btn" data-copy-target="c2">Salin</button>
+              </div>
+              <p>Jalankan satu tugas langsung lewat CLI pada direktori proyek saat ini.</p>
+            </div>
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c3">dalang -p -m openai:gpt-4o-mini "ringkas README"</code>
+                <button type="button" class="copy-btn" data-copy-target="c3">Salin</button>
+              </div>
+              <p>Mode non-interaktif (<code>--print</code>) untuk skrip dan pipeline.</p>
+            </div>
+            <div class="cmd-card">
+              <div class="cmd-top">
+                <code id="c4">dalang --yolo --new-session</code>
+                <button type="button" class="copy-btn" data-copy-target="c4">Salin</button>
+              </div>
+              <p>Mulai sesi baru dalam mode full-auto untuk edit, shell aman, dan MCP.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="cmd-panel reveal" data-cmd-panel="tui">
+          <div class="shortcut-grid">
+            <div class="shortcut-item"><kbd>F2</kbd><span><code>/files</code> — Pilih file konteks &amp; pratinjau payload</span></div>
+            <div class="shortcut-item"><kbd>F3</kbd><span><code>/review</code> — Tinjau dan terapkan diff per file</span></div>
+            <div class="shortcut-item"><kbd>F4</kbd><span><code>/budget &lt;usd&gt; &lt;warn%&gt;</code> — Atur anggaran proyek</span></div>
+            <div class="shortcut-item"><kbd>F5</kbd><span><code>/provider</code> — Konfigurasi penyedia AI</span></div>
+            <div class="shortcut-item"><kbd>F6</kbd><span><code>/models</code> — Pilih model &amp; level reasoning effort</span></div>
+            <div class="shortcut-item"><kbd>F7–F9</kbd><span><code>/market</code>, <code>/plugins</code>, <code>/skills</code> — Kelola ekstensi &amp; OAuth (<code>Ctrl+L</code>/<code>Ctrl+X</code>)</span></div>
+            <div class="shortcut-item"><kbd>F10</kbd><span><code>/sessions</code> — Lanjutkan atau kelola riwayat sesi</span></div>
+            <div class="shortcut-item"><kbd>Slash</kbd><span><code>/oauth</code> · <code>/undo</code> · <code>/compact</code> · <code>/doctor</code> · <code>/auto</code> · <code>/new</code></span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUICKSTART -->
+    <section id="mulai" class="section section-alt">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">Instalasi</span>
+          <h2>Siap dipakai dalam tiga langkah</h2>
+          <p>Kompilasi langsung dengan Rust toolchain standar tanpa ketergantungan layanan eksternal.</p>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-card reveal">
+            <span class="step-num">01</span>
+            <h3>Pasang Binary</h3>
+            <p>Install executable <code>dalang</code> langsung dari repositori lokal.</p>
+            <div class="mini-code">
+              <code id="s1">cargo install --path .</code>
+              <button type="button" class="copy-btn" data-copy-target="s1">Salin</button>
+            </div>
+          </div>
+
+          <div class="step-card reveal" style="--delay: 80ms">
+            <span class="step-num">02</span>
+            <h3>Atur API Key</h3>
+            <p>Set environment variable atau isi langsung di TUI via <code>F5 /provider</code>.</p>
+            <div class="mini-code">
+              <code id="s2">export OPENAI_API_KEY="sk-..."</code>
+              <button type="button" class="copy-btn" data-copy-target="s2">Salin</button>
+            </div>
+          </div>
+
+          <div class="step-card reveal" style="--delay: 160ms">
+            <span class="step-num">03</span>
+            <h3>Jalankan di Proyek</h3>
+            <p>Masuk ke folder proyek mana pun dan jalankan perintah <code>dalang</code>.</p>
+            <div class="mini-code">
+              <code id="s3">cd proyek-anda &amp;&amp; dalang</code>
+              <button type="button" class="copy-btn" data-copy-target="s3">Salin</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/logo.jpeg" alt="Gunungan Dalang" class="footer-logo" />
+        <span><strong>Dalang</strong> — Satu Dalang, semua model.</span>
+      </div>
+      <div class="footer-meta">
+        <span>Rust · Ratatui · Tokio · SQLite WAL</span>
+        <span class="footer-legal">
+          <a href="/privacy">Kebijakan Privasi</a> · <a href="/terms">Ketentuan Layanan</a>
+        </span>
+      </div>
+    </div>
+  </footer>
+
+  <script src="auth.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

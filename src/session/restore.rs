@@ -1,0 +1,574 @@
+use std::fs;
+use std::path::Path;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::context::policy::{ContextPolicy, PolicyError};
+use crate::display_root;
+use crate::provider::{
+    ConversationHistory, DiffDecisionRecord, FileProposal, Message, ModelRef, ProviderError, Role,
+    ToolCall,
+};
+use crate::session::run::SessionRunner;
+
+const MIGRATION_001_SESSIONS: &str = include_str!("../../migrations/001_sessions.sql");
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("Kesalahan database lokal: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("Kesalahan serialisasi pesan: {0}")]
+    Serde(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Policy(#[from] PolicyError),
+
+    #[error(transparent)]
+    Provider(#[from] ProviderError),
+
+    #[error("Kesalahan I/O database: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedSessionMeta {
+    pub project_id: i64,
+    pub session_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub id: i64,
+    pub updated_at: String,
+    pub message_count: usize,
+    pub preview: String,
+}
+
+#[derive(Debug)]
+pub struct RestoredSession {
+    pub project_id: i64,
+    pub session_id: i64,
+    pub runner: SessionRunner,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct MessageContentJson {
+    text: String,
+    #[serde(default)]
+    context_paths: Vec<String>,
+    #[serde(default)]
+    proposals: Vec<FileProposal>,
+    #[serde(default)]
+    decisions: Vec<DiffDecisionRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_name: Option<String>,
+}
+
+/// Local SQLite store for project-scoped sessions, model preferences, and read grants.
+pub struct SessionStore {
+    conn: Connection,
+}
+
+impl SessionStore {
+    pub fn open(db_path: &Path) -> Result<Self, StoreError> {
+        if let Some(parent) = db_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(db_path)?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self, StoreError> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self, StoreError> {
+        conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             CREATE TABLE IF NOT EXISTS _dalang_migrations (
+                 name TEXT PRIMARY KEY,
+                 applied_at TEXT NOT NULL
+             );",
+        )?;
+        let store = Self { conn };
+        store.apply_migration("001_sessions", MIGRATION_001_SESSIONS)?;
+        Ok(store)
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// Idempotently applies a named SQL migration script inside an IMMEDIATE transaction.
+    pub fn apply_migration(&self, name: &str, sql: &str) -> Result<(), StoreError> {
+        self.conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let res = (|| -> Result<(), StoreError> {
+            let already: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT name FROM _dalang_migrations WHERE name = ?1",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if already.is_some() {
+                return Ok(());
+            }
+            self.conn.execute_batch(sql)?;
+            self.conn.execute(
+                "INSERT INTO _dalang_migrations (name, applied_at) VALUES (?1, datetime('now'))",
+                params![name],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Saves the project's canonical root, active model preference, read grants, session, and messages.
+    pub fn save_session(
+        &mut self,
+        runner: &SessionRunner,
+        existing_session_id: Option<i64>,
+    ) -> Result<SavedSessionMeta, StoreError> {
+        let root_key = display_root(runner.policy.root());
+        let model_id = runner.active_model.as_id();
+        let grants = runner.policy.granted_paths();
+
+        let tx = self.conn.transaction()?;
+
+        tx.execute(
+            "INSERT INTO project (root, model_ref) VALUES (?1, ?2)
+             ON CONFLICT(root) DO UPDATE SET model_ref = excluded.model_ref",
+            params![root_key, model_id],
+        )?;
+
+        let project_id: i64 = tx.query_row(
+            "SELECT id FROM project WHERE root = ?1",
+            params![root_key],
+            |row| row.get(0),
+        )?;
+
+        tx.execute(
+            "DELETE FROM file_grant WHERE project_id = ?1",
+            params![project_id],
+        )?;
+        for rel in grants {
+            tx.execute(
+                "INSERT INTO file_grant (project_id, relative_path) VALUES (?1, ?2)",
+                params![project_id, rel],
+            )?;
+        }
+
+        let session_id = match existing_session_id {
+            Some(sid) => {
+                let updated = tx.execute(
+                    "UPDATE session SET updated_at = datetime('now') WHERE id = ?1 AND project_id = ?2",
+                    params![sid, project_id],
+                )?;
+                if updated > 0 {
+                    sid
+                } else {
+                    tx.execute(
+                        "INSERT INTO session (project_id, updated_at) VALUES (?1, datetime('now'))",
+                        params![project_id],
+                    )?;
+                    tx.last_insert_rowid()
+                }
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO session (project_id, updated_at) VALUES (?1, datetime('now'))",
+                    params![project_id],
+                )?;
+                tx.last_insert_rowid()
+            }
+        };
+
+        tx.execute(
+            "DELETE FROM message WHERE session_id = ?1",
+            params![session_id],
+        )?;
+        for msg in runner.history.messages() {
+            let content = MessageContentJson {
+                text: msg.text.clone(),
+                context_paths: msg.context_paths.clone(),
+                proposals: msg.proposals.clone(),
+                decisions: msg.decisions.clone(),
+                tool_calls: msg.tool_calls.clone(),
+                tool_call_id: msg.tool_call_id.clone(),
+                tool_name: msg.tool_name.clone(),
+            };
+            let content_json = serde_json::to_string(&content)?;
+            tx.execute(
+                "INSERT INTO message (session_id, role, content_json, model_ref) VALUES (?1, ?2, ?3, ?4)",
+                params![session_id, msg.role.as_str(), content_json, msg.model_ref],
+            )?;
+        }
+
+        tx.commit()?;
+        Ok(SavedSessionMeta {
+            project_id,
+            session_id,
+        })
+    }
+
+    /// Attaches diff review decisions to the latest assistant message and persists them.
+    pub fn record_diff_decisions(
+        &mut self,
+        runner: &mut SessionRunner,
+        session_id: i64,
+        decisions: Vec<DiffDecisionRecord>,
+    ) -> Result<SavedSessionMeta, StoreError> {
+        if let Some(last_assistant) = runner
+            .history
+            .messages_mut()
+            .iter_mut()
+            .rev()
+            .find(|m| m.role == Role::Assistant)
+        {
+            last_assistant.decisions = decisions;
+        }
+        self.save_session(runner, Some(session_id))
+    }
+
+    /// Restores the latest session, last model, and validated read grants for `project_root`.
+    /// Old proposals stored in history are never automatically applied on restore.
+    pub fn restore_latest(
+        &self,
+        project_root: &Path,
+    ) -> Result<Option<RestoredSession>, StoreError> {
+        let policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+        let latest_id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT s.id FROM session s
+                 INNER JOIN project p ON p.id = s.project_id
+                 WHERE p.root = ?1
+                 ORDER BY s.updated_at DESC, s.id DESC LIMIT 1",
+                params![root_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match latest_id {
+            Some(sid) => self.restore_by_id(project_root, sid),
+            None => Ok(None),
+        }
+    }
+
+    /// Restores a specific session by ID for `project_root` (enforcing project isolation).
+    pub fn restore_by_id(
+        &self,
+        project_root: &Path,
+        session_id: i64,
+    ) -> Result<Option<RestoredSession>, StoreError> {
+        let mut policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+
+        let project_row: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, model_ref FROM project WHERE root = ?1",
+                params![root_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+
+        let Some((project_id, model_ref_str)) = project_row else {
+            return Ok(None);
+        };
+
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM session WHERE id = ?1 AND project_id = ?2",
+                params![session_id, project_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(None);
+        }
+
+        let model_ref = ModelRef::parse(&model_ref_str)?;
+
+        let mut grant_stmt = self.conn.prepare(
+            "SELECT relative_path FROM file_grant WHERE project_id = ?1 ORDER BY relative_path ASC",
+        )?;
+        let grant_rows = grant_stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
+        for row in grant_rows {
+            let rel = row?;
+            let _ = policy.grant_file(Path::new(&rel));
+        }
+
+        let mut msg_stmt = self.conn.prepare(
+            "SELECT role, content_json, model_ref FROM message WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let msg_rows = msg_stmt.query_map(params![session_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+            ))
+        })?;
+
+        let mut messages = Vec::new();
+        for row in msg_rows {
+            let (role_str, content_json, model_ref) = row?;
+            let role = Role::parse(&role_str)?;
+            let parsed: MessageContentJson = serde_json::from_str(&content_json)?;
+            messages.push(Message {
+                role,
+                text: parsed.text,
+                context_paths: parsed.context_paths,
+                proposals: parsed.proposals,
+                decisions: parsed.decisions,
+                model_ref,
+                tool_calls: parsed.tool_calls,
+                tool_call_id: parsed.tool_call_id,
+                tool_name: parsed.tool_name,
+                thinking_blocks: Vec::new(),
+            });
+        }
+
+        let mut runner = SessionRunner::new(model_ref, policy);
+        runner.history = ConversationHistory::from_messages(messages);
+
+        Ok(Some(RestoredSession {
+            project_id,
+            session_id,
+            runner,
+        }))
+    }
+
+    /// Lists all saved sessions for `project_root`, newest first.
+    pub fn list_sessions(&self, project_root: &Path) -> Result<Vec<SessionSummary>, StoreError> {
+        let policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+        let mut stmt = self.conn.prepare(
+            "SELECT s.id, s.updated_at,
+                    (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id) AS msg_cnt,
+                    (SELECT m.content_json FROM message m WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_msg
+             FROM session s
+             INNER JOIN project p ON p.id = s.project_id
+             WHERE p.root = ?1
+             ORDER BY s.updated_at DESC, s.id DESC",
+        )?;
+        let rows = stmt.query_map(params![root_key], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, Option<String>>(3)?,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, updated_at, cnt, first_json) = row?;
+            let preview = first_json
+                .and_then(|j| serde_json::from_str::<MessageContentJson>(&j).ok())
+                .map(|c| {
+                    c.text
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(72)
+                        .collect::<String>()
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "(sesi kosong)".into());
+            out.push(SessionSummary {
+                id,
+                updated_at,
+                message_count: cnt.max(0) as usize,
+                preview,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn delete_session(
+        &mut self,
+        project_root: &Path,
+        session_id: i64,
+    ) -> Result<bool, StoreError> {
+        let policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+        let tx = self.conn.transaction()?;
+        let project_id: Option<i64> = tx
+            .query_row(
+                "SELECT s.project_id
+                 FROM session s
+                 INNER JOIN project p ON p.id = s.project_id
+                 WHERE s.id = ?1 AND p.root = ?2",
+                params![session_id, root_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(pid) = project_id else {
+            return Ok(false);
+        };
+
+        let has_archive: Option<String> = tx
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'project_archived_usage'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if has_archive.is_some() {
+            tx.execute(
+                "INSERT INTO project_archived_usage
+                    (project_id, archived_known_micro_usd, archived_events, archived_unknown_events, archived_input_tokens, archived_output_tokens)
+                 SELECT
+                    ?1,
+                    COALESCE(SUM(estimated_micro_usd), 0),
+                    COUNT(id),
+                    COALESCE(SUM(CASE WHEN estimated_micro_usd IS NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0)
+                 FROM usage_event
+                 WHERE session_id = ?2
+                 ON CONFLICT(project_id) DO UPDATE SET
+                    archived_known_micro_usd = project_archived_usage.archived_known_micro_usd + excluded.archived_known_micro_usd,
+                    archived_events = project_archived_usage.archived_events + excluded.archived_events,
+                    archived_unknown_events = project_archived_usage.archived_unknown_events + excluded.archived_unknown_events,
+                    archived_input_tokens = project_archived_usage.archived_input_tokens + excluded.archived_input_tokens,
+                    archived_output_tokens = project_archived_usage.archived_output_tokens + excluded.archived_output_tokens",
+                params![pid, session_id],
+            )?;
+        }
+
+        let deleted = tx.execute(
+            "DELETE FROM session WHERE id = ?1 AND project_id = ?2",
+            params![session_id, pid],
+        )?;
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
+    /// Retains the newest `keep_latest` sessions for `project_root` and deletes older ones.
+    pub fn prune_old_sessions(
+        &mut self,
+        project_root: &Path,
+        keep_latest: usize,
+    ) -> Result<usize, StoreError> {
+        let sessions = self.list_sessions(project_root)?;
+        if sessions.len() <= keep_latest {
+            return Ok(0);
+        }
+        let mut removed = 0;
+        for old in &sessions[keep_latest..] {
+            if self.delete_session(project_root, old.id)? {
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_and_restores_session_for_project_root() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("main.rs"), "fn main() {}\n").unwrap();
+
+        let mut policy = ContextPolicy::new(dir.path()).unwrap();
+        policy.grant_file(Path::new("main.rs")).unwrap();
+
+        let mut runner = SessionRunner::new(ModelRef::new("anthropic", "claude-3-5-sonnet"), policy);
+        runner
+            .history
+            .push_user("Rapikan main.rs", vec!["main.rs".into()]);
+        runner.history.push_assistant(
+            "Siap dirapikan",
+            vec![],
+            "anthropic:claude-3-5-sonnet",
+        );
+
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let meta = store.save_session(&runner, None).unwrap();
+
+        let restored = store
+            .restore_latest(dir.path())
+            .unwrap()
+            .expect("restored session");
+        assert_eq!(restored.session_id, meta.session_id);
+        assert_eq!(
+            restored.runner.active_model.as_id(),
+            "anthropic:claude-3-5-sonnet"
+        );
+        assert_eq!(restored.runner.policy.granted_paths(), vec!["main.rs"]);
+        assert_eq!(restored.runner.history.len(), 2);
+    }
+
+    #[test]
+    fn lists_restores_by_id_and_prunes_old_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+
+        for i in 1..=3 {
+            let policy = ContextPolicy::new(dir.path()).unwrap();
+            let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+            runner.history.push_user(format!("Sesi ke-{i}"), vec![]);
+            store.save_session(&runner, None).unwrap();
+        }
+
+        let list = store.list_sessions(dir.path()).unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].preview, "Sesi ke-3");
+
+        let first = store
+            .restore_by_id(dir.path(), list[2].id)
+            .unwrap()
+            .expect("restored first session");
+        assert_eq!(first.runner.history.messages()[0].text, "Sesi ke-1");
+
+        let pruned = store.prune_old_sessions(dir.path(), 1).unwrap();
+        assert_eq!(pruned, 2);
+        assert_eq!(store.list_sessions(dir.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn enables_wal_mode_and_busy_timeout_on_disk_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("wal_test.db");
+        let store = SessionStore::open(&db_path).unwrap();
+        let mode: String = store
+            .conn()
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        let timeout: i64 = store
+            .conn()
+            .query_row("PRAGMA busy_timeout;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        assert_eq!(timeout, 5000);
+    }
+}

@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Self-check tests for Dalang Web API (OTP 5x/24h lockout, Google OAuth, plugins)."""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+import server as api
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _request(
+    base_url: str,
+    method: str,
+    path: str,
+    body: dict | None = None,
+    cookie: str | None = None,
+) -> tuple[int, dict, dict]:
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json"} if data is not None else {}
+    if cookie:
+        headers["Cookie"] = cookie
+    req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
+    try:
+        with _OPENER.open(req, timeout=5) as resp:
+            raw = resp.read().decode("utf-8")
+            return resp.status, json.loads(raw) if raw else {}, dict(resp.headers)
+    except urllib.error.HTTPError as err:
+        raw = err.read().decode("utf-8")
+        parsed = {}
+        if raw.startswith("{"):
+            parsed = json.loads(raw)
+        return err.code, parsed, dict(err.headers)
+
+
+def _extract_sid(headers: dict) -> str:
+    sc = headers.get("Set-Cookie") or headers.get("set-cookie")
+    assert sc and "dalang_sid=" in sc, f"Missing session cookie: {headers}"
+    return sc.split(";", 1)[0]
+
+
+def main() -> None:
+    sent_otps: list[tuple[str, str, str]] = []
+    api.GOOGLE_CLIENT_ID = "test-google-cid"
+    api.GOOGLE_CLIENT_SECRET = "test-google-secret"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        db_path = os.path.join(tmp, "test.db")
+        api.init_db(db_path)
+
+        class TestHandler(api.DalangAPIHandler):
+            @staticmethod
+            def otp_sender(to_email: str, code: str, purpose: str, display_name: str) -> None:
+                sent_otps.append((to_email, code, purpose))
+
+            @staticmethod
+            def google_exchanger(code: str, verifier: str, redirect_uri: str) -> dict:
+                assert code == "g_code_ok" and len(verifier) > 20
+                return {
+                    "sub": "google-sub-999",
+                    "email": "googleuser@example.com",
+                    "email_verified": True,
+                    "name": "Google Dev",
+                }
+
+        TestHandler.db_path = db_path
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), TestHandler)
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+
+        try:
+            # 1. Register triggers OTP (no session yet)
+            st, body, hdrs = _request(
+                base,
+                "POST",
+                "/api/auth/register",
+                {"name": "Nuel", "email": "nuel@example.com", "password": "Password123!"},
+            )
+            assert st == 200 and body["otp_required"] is True and body["attempts_remaining"] == 5
+            assert "Set-Cookie" not in hdrs
+            cid = body["challenge_id"]
+            assert len(sent_otps) == 1 and sent_otps[-1][0] == "nuel@example.com"
+            otp_code = sent_otps[-1][1]
+
+            # 2. Wrong OTP decrements attempts, right OTP creates account + session
+            st, body, _ = _request(base, "POST", "/api/auth/verify-otp", {"challenge_id": cid, "code": "000000"})
+            if otp_code != "000000":
+                assert st == 400 and body["attempts_remaining"] == 4
+
+            st, body, hdrs = _request(base, "POST", "/api/auth/verify-otp", {"challenge_id": cid, "code": otp_code})
+            assert st == 201 and body["user"]["email"] == "nuel@example.com"
+            sid = _extract_sid(hdrs)
+
+            # 3. Login also requires OTP
+            st, body, _ = _request(
+                base, "POST", "/api/auth/login", {"email": "nuel@example.com", "password": "Password123!"}
+            )
+            assert st == 200 and body["otp_required"] is True
+            login_cid = body["challenge_id"]
+            login_code = sent_otps[-1][1]
+
+            # 4. 5 wrong OTP attempts trigger 24-hour lockout
+            wrong = "999999" if login_code != "999999" else "888888"
+            for attempt in range(1, 5):
+                st, body, _ = _request(
+                    base, "POST", "/api/auth/verify-otp", {"challenge_id": login_cid, "code": wrong}
+                )
+                assert st == 400 and body["attempts_remaining"] == 5 - attempt
+
+            st, body, _ = _request(
+                base, "POST", "/api/auth/verify-otp", {"challenge_id": login_cid, "code": wrong}
+            )
+            assert st == 429 and body["attempts_remaining"] == 0
+            assert body["locked_until"] >= int(time.time()) + 86300
+
+            # Subsequent login attempt for locked email is blocked with 429
+            st, body, _ = _request(
+                base, "POST", "/api/auth/login", {"email": "nuel@example.com", "password": "Password123!"}
+            )
+            assert st == 429 and body["attempts_remaining"] == 0
+
+            # 5. Google OAuth start -> callback -> logged-in session
+            st, _, hdrs = _request(base, "GET", "/api/auth/google/start?next=/plugins")
+            assert st == 302
+            loc = hdrs["Location"]
+            parsed_loc = urllib.parse.urlparse(loc)
+            state_val = urllib.parse.parse_qs(parsed_loc.query)["state"][0]
+            assert "accounts.google.com" in loc
+
+            st, _, hdrs = _request(base, "GET", f"/api/auth/google/callback?code=g_code_ok&state={state_val}")
+            assert st == 302 and hdrs["Location"] == "/plugins"
+            g_sid = _extract_sid(hdrs)
+
+            st, me, _ = _request(base, "GET", "/api/auth/me", cookie=g_sid)
+            assert st == 200 and me["user"]["email"] == "googleuser@example.com"
+
+            # 6. Existing session still works for plugin install + CLI Bearer token sync
+            st, res, _ = _request(
+                base, "POST", "/api/plugins/install", {"plugin_id": "github-workflow"}, cookie=sid
+            )
+            assert st == 200 and res["installed"] is True
+
+            st, cli_tok_res, _ = _request(base, "POST", "/api/auth/cli-token", {}, cookie=sid)
+            assert st == 200 and cli_tok_res["token"]
+            req = urllib.request.Request(
+                f"{base}/api/plugins/export",
+                headers={"Authorization": f"Bearer {cli_tok_res['token']}"},
+                method="GET",
+            )
+            with _OPENER.open(req, timeout=5) as resp:
+                exp = json.loads(resp.read().decode("utf-8"))
+                assert resp.status == 200 and len(exp["plugins"]) == 1
+
+            # 7. Forgot password + reset password OTP + profile update + account delete
+            st, body, _ = _request(base, "POST", "/api/auth/forgot-password", {"email": "googleuser@example.com"})
+            assert st == 200 and body["otp_required"] is True
+            reset_cid = body["challenge_id"]
+            reset_code = sent_otps[-1][1]
+
+            st, body, hdrs = _request(
+                base,
+                "POST",
+                "/api/auth/reset-password",
+                {"challenge_id": reset_cid, "code": reset_code, "new_password": "NewPassword789!"},
+            )
+            assert st == 200 and body["user"]["email"] == "googleuser@example.com"
+            new_sid = _extract_sid(hdrs)
+
+            st, body, _ = _request(
+                base, "POST", "/api/auth/profile", {"name": "Google Dev Updated"}, cookie=new_sid
+            )
+            assert st == 200 and body["user"]["name"] == "Google Dev Updated"
+
+            st, body, _ = _request(
+                base,
+                "DELETE",
+                "/api/auth/account",
+                {"confirm_email": "googleuser@example.com"},
+                cookie=new_sid,
+            )
+            assert st == 200 and body["deleted"] is True
+
+            st, me, _ = _request(base, "GET", "/api/auth/me", cookie=new_sid)
+            assert st == 200 and me["user"] is None
+
+            print("ALL_AUTH_OTP_GOOGLE_TESTS_PASSED")
+        finally:
+            httpd.shutdown()
+
+
+if __name__ == "__main__":
+    main()

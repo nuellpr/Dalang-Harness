@@ -1,0 +1,1110 @@
+pub mod mcp;
+pub mod oauth;
+pub mod plugins;
+pub mod skills;
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
+
+static SESSION_SECRET_OVERLAY: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+
+fn secret_overlay() -> &'static RwLock<HashMap<String, String>> {
+    SESSION_SECRET_OVERLAY.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+/// Resolves an environment secret from process env or the in-memory session overlay
+/// (avoids calling `std::env::set_var` in a multi-threaded async runtime).
+pub fn resolve_secret_env(key: &str) -> Option<String> {
+    if let Ok(v) = std::env::var(key) {
+        if !v.trim().is_empty() {
+            return Some(v);
+        }
+    }
+    secret_overlay()
+        .read()
+        .ok()
+        .and_then(|map| map.get(key).cloned())
+        .filter(|v| !v.trim().is_empty())
+}
+
+pub(crate) fn set_secret_overlay(key: &str, value: &str) {
+    if key.is_empty()
+        || value.is_empty()
+        || key.contains(['=', '\0', '\r', '\n'])
+        || value.contains(['\0', '\r', '\n'])
+    {
+        return;
+    }
+    if let Ok(mut map) = secret_overlay().write() {
+        map.insert(key.to_string(), value.to_string());
+    }
+}
+
+use crate::extensions::mcp::{
+    featured_mcp_marketplace, McpMarketplaceEntry, McpServerConfig, McpToolInfo,
+};
+use crate::extensions::oauth::{
+    resolve_valid_oauth_token_from, OAuthTokenRecord, OAuthTokenStore,
+};
+use crate::extensions::plugins::{
+    discover_installed_plugins, featured_plugin_catalog, install_plugin, uninstall_plugin,
+    InstalledPlugin, PluginManifest,
+};
+use crate::extensions::skills::{
+    discover_skills, starter_skill_templates, write_skill_file, SkillEntry, SkillOrigin,
+};
+
+/// Resolves an active OAuth access token from `~/.dalang/oauth_tokens.json` (auto-refreshing if needed).
+pub async fn resolve_oauth_access_token(provider_id: &str) -> Option<String> {
+    let dir = ExtensionManager::default_config_dir()?;
+    resolve_valid_oauth_token_from(&dir, provider_id).await
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct ExtensionEnableState {
+    #[serde(default)]
+    enabled_skills: BTreeSet<String>,
+    #[serde(default)]
+    enabled_plugins: BTreeSet<String>,
+}
+
+/// Coordinates installed MCP servers, Plugins, and Skills under `~/.dalang/` and the active project.
+/// Secrets are written exclusively to `~/.dalang/.env` + process env, never to JSON configs or project DB.
+#[derive(Debug, Clone)]
+pub struct ExtensionManager {
+    config_dir: PathBuf,
+    project_root: Option<PathBuf>,
+    extra_skill_roots: Vec<PathBuf>,
+    pub mcp_servers: Vec<McpServerConfig>,
+    pub plugins: Vec<InstalledPlugin>,
+    pub skills: Vec<SkillEntry>,
+    enabled_skills: BTreeSet<String>,
+    enabled_plugins: BTreeSet<String>,
+    oauth_store: OAuthTokenStore,
+}
+
+impl ExtensionManager {
+    pub fn default_config_dir() -> Option<PathBuf> {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .map(|h| PathBuf::from(h).join(".dalang"))
+    }
+
+    pub fn load_default(project_root: Option<&Path>) -> Self {
+        let config_dir = Self::default_config_dir().unwrap_or_default();
+        let mut extra_skill_roots = Vec::new();
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+            extra_skill_roots.push(PathBuf::from(home).join(".agents").join("skills"));
+        }
+        Self::load_from(
+            config_dir,
+            project_root.map(Path::to_path_buf),
+            extra_skill_roots,
+        )
+    }
+
+    pub fn load_from(
+        config_dir: PathBuf,
+        project_root: Option<PathBuf>,
+        extra_skill_roots: Vec<PathBuf>,
+    ) -> Self {
+        let mcp_path = config_dir.join("mcp.json");
+        let mcp_servers: Vec<McpServerConfig> = match fs::read_to_string(&mcp_path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let _ = fs::copy(&mcp_path, config_dir.join("mcp.json.corrupt.bak"));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+
+        let state_path = config_dir.join("extensions_state.json");
+        let state: ExtensionEnableState = match fs::read_to_string(&state_path) {
+            Ok(raw) => match serde_json::from_str(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => {
+                    let _ = fs::copy(&state_path, config_dir.join("extensions_state.json.corrupt.bak"));
+                    ExtensionEnableState::default()
+                }
+            },
+            Err(_) => ExtensionEnableState::default(),
+        };
+
+        let oauth_store = OAuthTokenStore::load_from(config_dir.clone());
+        let mut mgr = Self {
+            config_dir,
+            project_root,
+            extra_skill_roots,
+            mcp_servers,
+            plugins: Vec::new(),
+            skills: Vec::new(),
+            enabled_skills: state.enabled_skills,
+            enabled_plugins: state.enabled_plugins,
+            oauth_store,
+        };
+        mgr.reload_plugins_and_skills();
+        mgr
+    }
+
+    pub fn reload_plugins_and_skills(&mut self) {
+        let mut installed = Vec::new();
+        if !self.config_dir.as_os_str().is_empty() {
+            installed = discover_installed_plugins(&self.config_dir.join("plugins"));
+        }
+        if let Some(root) = &self.project_root {
+            for p in discover_installed_plugins(&root.join(".dalang").join("plugins")) {
+                if !installed.iter().any(|x| x.manifest.id == p.manifest.id) {
+                    installed.push(p);
+                }
+            }
+        }
+        for p in &mut installed {
+            p.enabled = self.enabled_plugins.contains(&p.manifest.id);
+        }
+        self.plugins = installed;
+
+        let global_dir = if self.config_dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(self.config_dir.as_path())
+        };
+        let mut discovered = discover_skills(
+            self.project_root.as_deref(),
+            global_dir,
+            &self.extra_skill_roots,
+        );
+        // Also surface skills contributed by enabled plugins.
+        for plugin in &self.plugins {
+            if !plugin.enabled {
+                continue;
+            }
+            for bs in &plugin.manifest.skills {
+                let id = format!("{}:{}", plugin.manifest.id, bs.id);
+                if !discovered.iter().any(|s| s.id == id) {
+                    discovered.push(SkillEntry {
+                        id,
+                        name: bs.name.clone(),
+                        description: bs.description.clone(),
+                        path: plugin.path.clone(),
+                        instructions: bs.instructions.clone(),
+                        origin: SkillOrigin::Plugin(plugin.manifest.id.clone()),
+                        enabled: true,
+                        oauth: plugin.manifest.oauth.clone(),
+                    });
+                }
+            }
+        }
+        for s in &mut discovered {
+            if !matches!(s.origin, SkillOrigin::Plugin(_)) {
+                s.enabled = self.enabled_skills.contains(&s.id);
+            }
+        }
+        self.skills = discovered;
+    }
+
+    pub fn featured_marketplace(&self) -> Vec<McpMarketplaceEntry> {
+        featured_mcp_marketplace()
+    }
+
+    pub fn plugin_catalog(&self) -> Vec<PluginManifest> {
+        featured_plugin_catalog()
+    }
+
+    pub fn is_oauth_connected(&self, provider_id: &str) -> bool {
+        self.oauth_store.is_connected(provider_id)
+    }
+
+    pub fn connected_oauth_count(&self) -> usize {
+        self.oauth_store.connected_count()
+    }
+
+    pub fn save_oauth_token(&mut self, token: OAuthTokenRecord) -> std::io::Result<()> {
+        self.oauth_store.upsert(token)
+    }
+
+    pub fn disconnect_oauth(&mut self, provider_id: &str) -> std::io::Result<bool> {
+        self.oauth_store.remove(provider_id)
+    }
+
+    pub fn reload_oauth_store(&mut self) {
+        self.oauth_store = OAuthTokenStore::load_from(self.config_dir.clone());
+    }
+
+    pub fn is_mcp_installed(&self, id: &str) -> bool {
+        self.mcp_servers.iter().any(|s| s.id == id)
+            || self
+                .plugins
+                .iter()
+                .any(|p| p.enabled && p.manifest.mcp_servers.iter().any(|m| m.id == id))
+    }
+
+    /// Returns all installed standalone MCP servers plus MCP servers bundled in enabled plugins.
+    pub fn effective_mcp_servers(&self) -> Vec<McpServerConfig> {
+        let mut list = self.mcp_servers.clone();
+        for p in &self.plugins {
+            if !p.enabled {
+                continue;
+            }
+            for m in &p.manifest.mcp_servers {
+                if !list.iter().any(|existing| existing.id == m.id) {
+                    list.push(m.clone());
+                }
+            }
+        }
+        list
+    }
+
+    /// Exports enabled MCP servers' discovered tools as native function-calling definitions.
+    pub fn native_mcp_tool_definitions(&self) -> Vec<crate::provider::ToolDefinition> {
+        let mut defs = Vec::new();
+        let mut used_names = HashSet::new();
+        for srv in self.effective_mcp_servers() {
+            if !srv.enabled {
+                continue;
+            }
+            for tool in &srv.discovered_tools {
+                let name = unique_native_mcp_tool_name(&srv.id, &tool.name, &mut used_names);
+                let desc = match tool.description.as_deref() {
+                    Some(d) if !d.trim().is_empty() => format!("[MCP: {}] {}", srv.name, d.trim()),
+                    _ => format!("[MCP: {}] Tool {}", srv.name, tool.name),
+                };
+                let parameters = tool.input_schema.clone().unwrap_or_else(|| {
+                    serde_json::json!({
+                        "type": "object",
+                        "additionalProperties": true
+                    })
+                });
+                defs.push(crate::provider::ToolDefinition {
+                    name,
+                    description: desc,
+                    parameters,
+                });
+            }
+        }
+        defs
+    }
+
+    /// Resolves a native `mcp__<server>__<tool>` name back to its enabled MCP server and original tool name.
+    pub fn resolve_native_mcp_tool(&self, native_name: &str) -> Option<(McpServerConfig, String)> {
+        if !native_name.starts_with("mcp__") {
+            return None;
+        }
+        let mut used_names = HashSet::new();
+        for srv in self.effective_mcp_servers() {
+            if !srv.enabled {
+                continue;
+            }
+            for tool in &srv.discovered_tools {
+                let candidate = unique_native_mcp_tool_name(&srv.id, &tool.name, &mut used_names);
+                if candidate == native_name {
+                    let orig = tool.name.clone();
+                    return Some((srv, orig));
+                }
+            }
+        }
+        None
+    }
+
+    pub fn install_mcp_from_market(
+        &mut self,
+        entry: &McpMarketplaceEntry,
+        secret_env_pairs: &[(String, String)],
+    ) -> &McpServerConfig {
+        let cfg = entry.to_server_config();
+        self.add_custom_mcp(cfg, secret_env_pairs);
+        self.mcp_servers
+            .iter()
+            .find(|s| s.id == entry.id)
+            .expect("just installed")
+    }
+
+    pub fn add_custom_mcp(
+        &mut self,
+        cfg: McpServerConfig,
+        secret_env_pairs: &[(String, String)],
+    ) {
+        self.write_secret_envs(secret_env_pairs);
+        if let Some(existing) = self.mcp_servers.iter_mut().find(|s| s.id == cfg.id) {
+            *existing = cfg;
+        } else {
+            self.mcp_servers.push(cfg);
+        }
+        let _ = self.save_mcp_json();
+    }
+
+    pub fn toggle_mcp(&mut self, id: &str) -> Option<bool> {
+        let srv = self.mcp_servers.iter_mut().find(|s| s.id == id)?;
+        srv.enabled = !srv.enabled;
+        let now = srv.enabled;
+        let _ = self.save_mcp_json();
+        Some(now)
+    }
+
+    pub fn remove_mcp(&mut self, id: &str) -> bool {
+        let before = self.mcp_servers.len();
+        self.mcp_servers.retain(|s| s.id != id);
+        if self.mcp_servers.len() != before {
+            let _ = self.save_mcp_json();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn update_mcp_tools(&mut self, id: &str, tools: Vec<McpToolInfo>) {
+        if let Some(srv) = self.mcp_servers.iter_mut().find(|s| s.id == id) {
+            srv.discovered_tools = tools;
+            let _ = self.save_mcp_json();
+        } else if let Some(mut srv) = self.effective_mcp_servers().into_iter().find(|s| s.id == id) {
+            srv.discovered_tools = tools;
+            self.mcp_servers.push(srv);
+            let _ = self.save_mcp_json();
+        }
+    }
+
+    pub fn install_catalog_plugin(&mut self, plugin_id: &str) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Direktori konfigurasi tidak tersedia (HOME/USERPROFILE kosong)",
+            ));
+        }
+        let catalog = featured_plugin_catalog();
+        let manifest = catalog
+            .into_iter()
+            .find(|p| p.id == plugin_id)
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "Plugin tidak ditemukan di katalog")
+            })?;
+        let plugins_dir = self.config_dir.join("plugins");
+        install_plugin(&plugins_dir, &manifest)?;
+        self.enabled_plugins.insert(manifest.id);
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Ok(())
+    }
+
+    pub fn toggle_plugin(&mut self, plugin_id: &str) -> Option<bool> {
+        let bundled_mcp_ids: Vec<String> = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id)?
+            .manifest
+            .mcp_servers
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        let now_enabled = if self.enabled_plugins.contains(plugin_id) {
+            self.enabled_plugins.remove(plugin_id);
+            false
+        } else {
+            self.enabled_plugins.insert(plugin_id.to_string());
+            true
+        };
+        if !bundled_mcp_ids.is_empty() {
+            let mut changed = false;
+            for srv in &mut self.mcp_servers {
+                if bundled_mcp_ids.contains(&srv.id) {
+                    srv.enabled = now_enabled;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = self.save_mcp_json();
+            }
+        }
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Some(now_enabled)
+    }
+
+    pub fn uninstall_plugin(&mut self, plugin_id: &str) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Direktori konfigurasi tidak tersedia (HOME/USERPROFILE kosong)",
+            ));
+        }
+        let bundled_mcp_ids: Vec<String> = self
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == plugin_id)
+            .map(|p| p.manifest.mcp_servers.iter().map(|m| m.id.clone()).collect())
+            .unwrap_or_default();
+        let plugins_dir = self.config_dir.join("plugins");
+        uninstall_plugin(&plugins_dir, plugin_id)?;
+        self.enabled_plugins.remove(plugin_id);
+        if !bundled_mcp_ids.is_empty() {
+            let before = self.mcp_servers.len();
+            self.mcp_servers.retain(|s| !bundled_mcp_ids.contains(&s.id));
+            if self.mcp_servers.len() != before {
+                let _ = self.save_mcp_json();
+            }
+        }
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Ok(())
+    }
+
+    pub fn toggle_skill(&mut self, skill_id: &str) -> Option<bool> {
+        let skill = self.skills.iter().find(|s| s.id == skill_id)?;
+        if matches!(skill.origin, SkillOrigin::Plugin(_)) {
+            return Some(true);
+        }
+        let now = if self.enabled_skills.contains(skill_id) {
+            self.enabled_skills.remove(skill_id);
+            false
+        } else {
+            self.enabled_skills.insert(skill_id.to_string());
+            true
+        };
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Some(now)
+    }
+
+    pub fn enable_skill_by_name(&mut self, id_or_name: &str) -> bool {
+        let q = id_or_name.trim().to_ascii_lowercase();
+        let found_id = self
+            .skills
+            .iter()
+            .find(|s| s.id == q || s.name.to_ascii_lowercase() == q)
+            .map(|s| s.id.clone());
+        if let Some(id) = found_id {
+            self.enabled_skills.insert(id);
+            let _ = self.save_enable_state();
+            self.reload_plugins_and_skills();
+            return true;
+        }
+        false
+    }
+
+    pub fn install_starter_skill(&mut self, slug: &str) -> std::io::Result<bool> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Direktori konfigurasi tidak tersedia (HOME/USERPROFILE kosong)",
+            ));
+        }
+        let Some((id, desc, body)) = starter_skill_templates()
+            .into_iter()
+            .find(|(s, _, _)| *s == slug)
+        else {
+            return Ok(false);
+        };
+        write_skill_file(&self.config_dir.join("skills"), id, id, desc, body)?;
+        self.enabled_skills.insert(id.to_string());
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Ok(true)
+    }
+
+    pub fn create_skill(
+        &mut self,
+        slug: &str,
+        description: &str,
+        instructions: &str,
+    ) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Direktori konfigurasi tidak tersedia (HOME/USERPROFILE kosong)",
+            ));
+        }
+        let path = write_skill_file(
+            &self.config_dir.join("skills"),
+            slug,
+            slug,
+            description,
+            instructions,
+        )?;
+        if let Some(dir_name) = path
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        {
+            self.enabled_skills.insert(dir_name);
+        }
+        let _ = self.save_enable_state();
+        self.reload_plugins_and_skills();
+        Ok(())
+    }
+
+    /// Returns `(active_mcp_count, active_plugin_count, active_skill_count)`.
+    pub fn active_counts(&self) -> (usize, usize, usize) {
+        let mcp = self
+            .effective_mcp_servers()
+            .into_iter()
+            .filter(|m| m.enabled)
+            .count();
+        let plugins = self.plugins.iter().filter(|p| p.enabled).count();
+        let skills = self.skills.iter().filter(|s| s.enabled).count();
+        (mcp, plugins, skills)
+    }
+
+    /// Builds a transparent system preamble from enabled Skills, Plugins, and MCP manifests.
+    /// Returns `None` when nothing is enabled (zero token overhead when idle).
+    /// When enabled skills collectively exceed a safe prompt budget, automatically falls back
+    /// to a compact catalog summary so enabling many global skills never overflows model context.
+    pub fn build_system_preamble(&self) -> Option<String> {
+        const MAX_SKILLS_PREAMBLE_CHARS: usize = 16_000;
+        const MAX_SINGLE_SKILL_CHARS: usize = 4_000;
+
+        let active_skills: Vec<&SkillEntry> = self.skills.iter().filter(|s| s.enabled).collect();
+        let active_mcps: Vec<McpServerConfig> = self
+            .effective_mcp_servers()
+            .into_iter()
+            .filter(|m| m.enabled)
+            .collect();
+
+        if active_skills.is_empty() && active_mcps.is_empty() {
+            return None;
+        }
+
+        let mut sections = Vec::new();
+        if !active_skills.is_empty() {
+            let total_chars: usize = active_skills.iter().map(|s| s.instructions.len()).sum();
+            let fits_full = total_chars <= MAX_SKILLS_PREAMBLE_CHARS
+                && active_skills
+                    .iter()
+                    .all(|s| s.instructions.len() <= MAX_SINGLE_SKILL_CHARS);
+
+            let mut block = String::new();
+            if fits_full {
+                block.push_str("Skill aktif yang harus diikuti pada sesi ini:\n");
+                for s in active_skills {
+                    let s_name: String = s.name.chars().take(120).collect();
+                    block.push_str(&format!(
+                        "\n### Skill: {} ({})\n{}\n",
+                        s_name,
+                        s.origin.label(),
+                        s.instructions
+                    ));
+                }
+            } else {
+                block.push_str(
+                    "Ringkasan skill aktif (mode ringkas otomatis agar tidak melebihi batas konteks; pilih lebih sedikit skill lewat /skills untuk menyuntikkan instruksi penuh):\n",
+                );
+                for s in active_skills {
+                    let s_name: String = s.name.chars().take(120).collect();
+                    let desc: String = s.description.chars().take(200).collect();
+                    let line = format!("- {} ({}): {}\n", s_name, s.origin.label(), desc);
+                    if block.len() + line.len() > MAX_SKILLS_PREAMBLE_CHARS {
+                        block.push_str("- ... (skill lainnya diringkas untuk menjaga batas konteks)\n");
+                        break;
+                    }
+                    block.push_str(&line);
+                }
+            }
+            sections.push(block);
+        }
+
+        if !active_mcps.is_empty() {
+            const MAX_MCP_PREAMBLE_CHARS: usize = 4_000;
+            let mut block = String::from(
+                "Server MCP aktif pada sesi ini (setiap pemanggilan tool WAJIB disetujui pengguna terlebih dahulu):\n",
+            );
+            for m in active_mcps {
+                let m_name: String = m.name.chars().take(80).collect();
+                let m_desc: String = m.description.chars().take(200).collect();
+                let mut entry = format!("- {} (server_id: {}): {}\n", m_name, m.id, m_desc);
+                if !m.discovered_tools.is_empty() {
+                    let tool_names: Vec<&str> = m
+                        .discovered_tools
+                        .iter()
+                        .take(12)
+                        .map(|t| t.name.as_str())
+                        .collect();
+                    entry.push_str(&format!("  Tools: {}\n", tool_names.join(", ")));
+                }
+                if block.len() + entry.len() > MAX_MCP_PREAMBLE_CHARS {
+                    block.push_str("- ... (server MCP lainnya diringkas untuk menjaga batas konteks)\n");
+                    break;
+                }
+                block.push_str(&entry);
+            }
+            block.push_str(
+                "Untuk meminta pemanggilan tool MCP, balas dengan blok:\n\
+                 ```dalang-mcp\n\
+                 {\"server_id\":\"<id>\",\"tool_name\":\"<nama_tool>\",\"arguments\":{}}\n\
+                 ```\n",
+            );
+            sections.push(block);
+        }
+
+        Some(sections.join("\n"))
+    }
+
+    fn write_secret_envs(&self, pairs: &[(String, String)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let env_path = self.config_dir.join(".env");
+        for (k, v) in pairs {
+            let key = k.trim();
+            let val = v.trim();
+            if key.is_empty()
+                || val.is_empty()
+                || key.contains(['=', '\0', '\r', '\n'])
+                || val.contains(['\0', '\r', '\n'])
+            {
+                continue;
+            }
+            if let Ok(mut map) = secret_overlay().write() {
+                map.insert(key.to_string(), val.to_string());
+            }
+            if !self.config_dir.as_os_str().is_empty() {
+                let _ = upsert_env_entry(&env_path, key, val);
+            }
+        }
+    }
+
+    fn save_mcp_json(&self) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.config_dir)?;
+        let json = serde_json::to_string_pretty(&self.mcp_servers)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        atomic_write_file(&self.config_dir.join("mcp.json"), json.as_bytes(), false)
+    }
+
+    fn save_enable_state(&self) -> std::io::Result<()> {
+        if self.config_dir.as_os_str().is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.config_dir)?;
+        let state = ExtensionEnableState {
+            enabled_skills: self.enabled_skills.clone(),
+            enabled_plugins: self.enabled_plugins.clone(),
+        };
+        let json = serde_json::to_string_pretty(&state)
+            .map_err(|e| std::io::Error::other(e.to_string()))?;
+        atomic_write_file(
+            &self.config_dir.join("extensions_state.json"),
+            json.as_bytes(),
+            false,
+        )
+    }
+}
+
+pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8], secret_mode: bool) -> std::io::Result<()> {
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path tidak memiliki parent")
+    })?;
+    fs::create_dir_all(parent)?;
+    let mut temp = NamedTempFile::new_in(parent)?;
+    #[cfg(unix)]
+    if secret_mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = temp
+            .as_file()
+            .set_permissions(fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = secret_mode;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn sanitize_tool_ident(raw: &str) -> String {
+    let out: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if out.is_empty() {
+        "tool".to_string()
+    } else {
+        out
+    }
+}
+
+fn native_mcp_tool_name(server_id: &str, tool_name: &str) -> String {
+    let full = format!(
+        "mcp__{}__{}",
+        sanitize_tool_ident(server_id),
+        sanitize_tool_ident(tool_name)
+    );
+    full.chars().take(64).collect()
+}
+
+fn unique_native_mcp_tool_name(
+    server_id: &str,
+    tool_name: &str,
+    used: &mut HashSet<String>,
+) -> String {
+    let base = native_mcp_tool_name(server_id, tool_name);
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(server_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(tool_name.as_bytes());
+    let digest = hasher.finalize();
+    let suffix = format!("{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2]);
+    let prefix: String = base.chars().take(64 - 7).collect();
+    let candidate = format!("{prefix}_{suffix}");
+    used.insert(candidate.clone());
+    candidate
+}
+
+pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::io::Result<()> {
+    if key.is_empty()
+        || key.contains(['=', '\0', '\r', '\n'])
+        || value.contains(['\0', '\r', '\n'])
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Key atau value .env mengandung karakter terlarang",
+        ));
+    }
+    if let Some(parent) = env_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let existing = fs::read_to_string(env_path).unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    let mut replaced = false;
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if let Some((k, _)) = trimmed.split_once('=') {
+            if k.trim() == key {
+                lines.push(format!("{key}={value}"));
+                replaced = true;
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+    if !replaced {
+        lines.push(format!("{key}={value}"));
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    atomic_write_file(env_path, out.as_bytes(), true)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebSyncConfig {
+    pub base_url: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WebSyncSummary {
+    pub account: String,
+    pub installed_plugins: Vec<String>,
+    pub installed_mcps: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+pub fn save_web_sync_config(config_dir: &Path, cfg: &WebSyncConfig) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(cfg)
+        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let protected = oauth::protect_secret_bytes(json.as_bytes())?;
+    atomic_write_file(&config_dir.join("web_sync.json"), &protected, true)
+}
+
+pub fn load_web_sync_config(config_dir: &Path) -> Option<WebSyncConfig> {
+    let raw = fs::read(config_dir.join("web_sync.json")).ok()?;
+    let plain = oauth::unprotect_secret_bytes(&raw).ok()?;
+    serde_json::from_slice(&plain).ok()
+}
+
+fn validate_web_sync_base_url(base_url: &str) -> Result<String, String> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let ok_https = trimmed.starts_with("https://") && trimmed.len() > "https://".len();
+    let ok_loopback = trimmed.starts_with("http://127.0.0.1")
+        || trimmed.starts_with("http://localhost");
+    if !(ok_https || ok_loopback) {
+        return Err("URL web Dalang harus menggunakan HTTPS (atau localhost untuk pengujian).".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns the account email.
+pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, String> {
+    let base = validate_web_sync_base_url(base_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Gagal inisialisasi HTTP client: {e}"))?;
+    let resp = client
+        .get(format!("{base}/api/auth/me"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Gagal terhubung ke {base}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Server menolak autentikasi (HTTP {}).", resp.status().as_u16()));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Respons /api/auth/me tidak valid: {e}"))?;
+    body.get("user")
+        .and_then(|u| u.get("email"))
+        .and_then(|e| e.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Token tidak valid atau sesi sudah kedaluwarsa.".into())
+}
+
+/// Pulls active plugins from `{base_url}/api/plugins/export` and installs matching catalog items locally.
+pub async fn sync_plugins_from_web(
+    mgr: &mut ExtensionManager,
+    base_url: &str,
+    token: &str,
+) -> Result<WebSyncSummary, String> {
+    #[derive(Deserialize)]
+    struct ExportedPlugin {
+        id: String,
+        kind: String,
+    }
+    #[derive(Deserialize)]
+    struct ExportPayload {
+        account: String,
+        #[serde(default)]
+        plugins: Vec<ExportedPlugin>,
+    }
+
+    let base = validate_web_sync_base_url(base_url)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Gagal inisialisasi HTTP client: {e}"))?;
+    let resp = client
+        .get(format!("{base}/api/plugins/export"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+        .map_err(|e| format!("Gagal mengambil daftar plugin dari {base}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Sinkronisasi ditolak (HTTP {}). Jalankan `dalang --login-web` ulang.",
+            resp.status().as_u16()
+        ));
+    }
+    let payload: ExportPayload = resp
+        .json()
+        .await
+        .map_err(|e| format!("Format respons sinkronisasi tidak valid: {e}"))?;
+
+    let mut summary = WebSyncSummary {
+        account: payload.account,
+        ..Default::default()
+    };
+    let catalog_plugins = mgr.plugin_catalog();
+    let market_mcps = mgr.featured_marketplace();
+
+    for item in payload.plugins {
+        if item.kind == "plugin" {
+            if catalog_plugins.iter().any(|p| p.id == item.id) {
+                if mgr.plugins.iter().any(|p| p.manifest.id == item.id) {
+                    summary.skipped.push(item.id);
+                } else if mgr.install_catalog_plugin(&item.id).is_ok() {
+                    summary.installed_plugins.push(item.id);
+                } else {
+                    summary.skipped.push(item.id);
+                }
+            } else {
+                summary.skipped.push(item.id);
+            }
+        } else if item.kind == "mcp" {
+            let clean_id = item.id.strip_prefix("mcp-").unwrap_or(&item.id);
+            if let Some(entry) = market_mcps.iter().find(|e| e.id == clean_id) {
+                if mgr.is_mcp_installed(&entry.id) {
+                    summary.skipped.push(entry.id.clone());
+                } else {
+                    mgr.install_mcp_from_market(entry, &[]);
+                    summary.installed_mcps.push(entry.id.clone());
+                }
+            } else {
+                summary.skipped.push(item.id);
+            }
+        } else if item.kind == "skill" {
+            let slug = item.id.strip_prefix("skill-").unwrap_or(&item.id);
+            if mgr.install_starter_skill(slug).unwrap_or(false) {
+                summary.installed_plugins.push(format!("skill:{slug}"));
+            } else {
+                summary.skipped.push(item.id);
+            }
+        } else {
+            summary.skipped.push(item.id);
+        }
+    }
+    Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compacts_oversized_skill_set_to_prevent_context_overflow() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        let huge_body = "Instruksi sangat panjang ".repeat(1000);
+        for i in 0..5 {
+            mgr.create_skill(
+                &format!("big-skill-{i}"),
+                &format!("Deskripsi ringkas skill {i}"),
+                &huge_body,
+            )
+            .unwrap();
+        }
+        let preamble = mgr.build_system_preamble().expect("preamble");
+        assert!(
+            preamble.len() <= 17_000,
+            "oversized skills must compact safely, got {} chars",
+            preamble.len()
+        );
+        assert!(preamble.contains("mode ringkas otomatis"));
+        assert!(preamble.contains("Deskripsi ringkas skill 0"));
+    }
+
+    #[test]
+    fn mcp_install_keeps_secrets_out_of_mcp_json_and_builds_preamble() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        assert!(mgr.build_system_preamble().is_none());
+
+        let github = mgr
+            .featured_marketplace()
+            .into_iter()
+            .find(|e| e.id == "github")
+            .unwrap();
+        mgr.install_mcp_from_market(
+            &github,
+            &[(
+                "GITHUB_PERSONAL_ACCESS_TOKEN".into(),
+                "ghp_secret_never_in_json".into(),
+            )],
+        );
+
+        let mcp_raw = fs::read_to_string(cfg_dir.path().join("mcp.json")).unwrap();
+        assert!(!mcp_raw.contains("ghp_secret_never_in_json"));
+        let env_raw = fs::read_to_string(cfg_dir.path().join(".env")).unwrap();
+        assert!(env_raw.contains("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_secret_never_in_json"));
+
+        mgr.install_catalog_plugin("security-hardening").unwrap();
+        mgr.create_skill("my-lint", "Cek lint", "Selalu jalankan clippy.").unwrap();
+
+        let (mcps, plugins, skills) = mgr.active_counts();
+        assert_eq!(mcps, 1);
+        assert_eq!(plugins, 1);
+        assert_eq!(skills, 2); // 1 from plugin + 1 custom skill
+
+        let preamble = mgr.build_system_preamble().expect("preamble");
+        assert!(preamble.contains("GitHub Official"));
+        assert!(preamble.contains("Selalu jalankan clippy."));
+        assert!(preamble.contains("OWASP Guard"));
+    }
+
+    #[test]
+    fn exposes_and_resolves_native_mcp_tool_definitions() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        let github = mgr
+            .featured_marketplace()
+            .into_iter()
+            .find(|e| e.id == "github")
+            .unwrap();
+        mgr.install_mcp_from_market(&github, &[]);
+        mgr.update_mcp_tools(
+            "github",
+            vec![crate::extensions::mcp::McpToolInfo {
+                name: "search.code".into(),
+                description: Some("Search code across GitHub".into()),
+                input_schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": { "q": { "type": "string" } },
+                    "required": ["q"]
+                })),
+            }],
+        );
+
+        let defs = mgr.native_mcp_tool_definitions();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0].name, "mcp__github__search_code");
+        assert!(defs[0].description.contains("[MCP: GitHub Official]"));
+        assert_eq!(defs[0].parameters["required"][0], "q");
+
+        let (srv, orig) = mgr
+            .resolve_native_mcp_tool("mcp__github__search_code")
+            .expect("should resolve native MCP tool");
+        assert_eq!(srv.id, "github");
+        assert_eq!(orig, "search.code");
+        assert!(mgr.resolve_native_mcp_tool("read_file").is_none());
+    }
+
+    #[test]
+    fn update_mcp_tools_persists_plugin_bundled_mcp() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        mgr.install_catalog_plugin("docs-research").unwrap();
+        mgr.update_mcp_tools(
+            "context7",
+            vec![crate::extensions::mcp::McpToolInfo {
+                name: "resolve-library-id".into(),
+                description: Some("Resolve library".into()),
+                input_schema: None,
+            }],
+        );
+
+        let defs = mgr.native_mcp_tool_definitions();
+        assert!(defs.iter().any(|d| d.name == "mcp__context7__resolve-library-id"));
+        let reloaded = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        assert!(reloaded
+            .native_mcp_tool_definitions()
+            .iter()
+            .any(|d| d.name == "mcp__context7__resolve-library-id"));
+    }
+
+    #[tokio::test]
+    async fn syncs_plugins_and_mcps_from_web_export_api() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/plugins/export"))
+            .and(header("authorization", "Bearer tok_cli_123"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "schema": "dalang.workspace.plugins.v1",
+                "account": "dev@dalangharness.web.id",
+                "plugins": [
+                    { "id": "github-workflow", "kind": "plugin" },
+                    { "id": "mcp-context7", "kind": "mcp" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        let summary = sync_plugins_from_web(&mut mgr, &server.uri(), "tok_cli_123")
+            .await
+            .unwrap();
+        assert_eq!(summary.account, "dev@dalangharness.web.id");
+        assert_eq!(summary.installed_plugins, vec!["github-workflow"]);
+        assert_eq!(summary.installed_mcps, vec!["context7"]);
+        assert!(mgr.is_mcp_installed("context7"));
+    }
+}

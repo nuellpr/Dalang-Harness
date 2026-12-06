@@ -1,0 +1,22 @@
+[Unit]
+Description=Dalang Web API (Auth & Plugin Directory)
+After=network.target
+
+[Service]
+Type=simple
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/dalang-web
+Environment=DALANG_API_HOST=127.0.0.1
+Environment=DALANG_API_PORT=8787
+Environment=DALANG_API_DB=/var/lib/dalang-web/dalang_web.db
+Environment=DALANG_PUBLIC_URL=https://dalangharness.web.id
+EnvironmentFile=-/etc/dalang-web/api.env
+ExecStart=/usr/bin/python3 /opt/dalang-web/server.py
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
