@@ -429,7 +429,11 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "uvx".into(),
-                args: vec!["mcp-server-sqlite".into()],
+                args: vec![
+                    "mcp-server-sqlite".into(),
+                    "--db-path".into(),
+                    ".dalang/state.db".into(),
+                ],
             },
             required_env: vec![],
             oauth: None,

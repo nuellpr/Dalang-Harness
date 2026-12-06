@@ -74,6 +74,25 @@ struct ExtensionEnableState {
     enabled_plugins: BTreeSet<String>,
 }
 
+fn backfill_curated_mcp_defaults(
+    server: &mut McpServerConfig,
+    marketplace: &[crate::extensions::mcp::McpMarketplaceEntry],
+) {
+    if server.oauth.is_none() {
+        if let Some(entry) = marketplace.iter().find(|m| m.id == server.id) {
+            server.oauth = entry.oauth.clone();
+        }
+    }
+    if server.id == "sqlite" {
+        if let crate::extensions::mcp::McpTransport::Stdio { args, .. } = &mut server.transport {
+            if args.len() == 1 && args[0] == "mcp-server-sqlite" {
+                args.push("--db-path".into());
+                args.push(".dalang/state.db".into());
+            }
+        }
+    }
+}
+
 /// Coordinates installed MCP servers, Plugins, and Skills under `~/.dalang/` and the active project.
 /// Secrets are written exclusively to `~/.dalang/.env` + process env, never to JSON configs or project DB.
 #[derive(Debug, Clone)]
@@ -127,11 +146,7 @@ impl ExtensionManager {
         };
         let marketplace = featured_mcp_marketplace();
         for server in &mut mcp_servers {
-            if server.oauth.is_none() {
-                if let Some(entry) = marketplace.iter().find(|m| m.id == server.id) {
-                    server.oauth = entry.oauth.clone();
-                }
-            }
+            backfill_curated_mcp_defaults(server, &marketplace);
         }
 
         let state_path = config_dir.join("extensions_state.json");
@@ -184,11 +199,7 @@ impl ExtensionManager {
                 }
             }
             for server in &mut p.manifest.mcp_servers {
-                if server.oauth.is_none() {
-                    if let Some(entry) = mcp_marketplace.iter().find(|m| m.id == server.id) {
-                        server.oauth = entry.oauth.clone();
-                    }
-                }
+                backfill_curated_mcp_defaults(server, &mcp_marketplace);
             }
         }
         self.plugins = installed;
@@ -1255,6 +1266,33 @@ mod tests {
         assert_eq!(
             vercel.oauth.as_ref().map(|o| o.provider_id.as_str()),
             Some("vercel")
+        );
+
+        let mut legacy_sqlite = McpServerConfig {
+            id: "sqlite".into(),
+            name: "SQLite".into(),
+            description: "desc".into(),
+            category: "Data".into(),
+            transport: crate::extensions::mcp::McpTransport::Stdio {
+                command: "uvx".into(),
+                args: vec!["mcp-server-sqlite".into()],
+            },
+            required_env: vec![],
+            oauth: None,
+            enabled: true,
+            discovered_tools: vec![],
+        };
+        backfill_curated_mcp_defaults(&mut legacy_sqlite, &featured_mcp_marketplace());
+        assert_eq!(
+            legacy_sqlite.transport,
+            crate::extensions::mcp::McpTransport::Stdio {
+                command: "uvx".into(),
+                args: vec![
+                    "mcp-server-sqlite".into(),
+                    "--db-path".into(),
+                    ".dalang/state.db".into(),
+                ],
+            }
         );
     }
 
