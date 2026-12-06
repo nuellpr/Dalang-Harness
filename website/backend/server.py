@@ -479,6 +479,7 @@ def send_otp_email_via_resend(to_email: str, code: str, purpose: str, display_na
     action_label = {
         "register": "Pendaftaran Akun",
         "login": "Masuk ke Akun",
+        "google": "Masuk dengan Google",
         "reset": "Reset Kata Sandi",
     }.get(purpose, "Verifikasi Akun")
     greeting = f"Halo {html.escape(display_name)}," if display_name else "Halo,"
@@ -1082,11 +1083,12 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 user_row = conn.execute(
-                    "SELECT id FROM users WHERE google_sub = ? OR email = ?",
+                    "SELECT id, name FROM users WHERE google_sub = ? OR email = ?",
                     (sub, email),
                 ).fetchone()
                 if user_row:
                     user_id = int(user_row["id"])
+                    user_name = str(user_row["name"] or name)
                     conn.execute(
                         "UPDATE users SET google_sub = ?, email_verified = 1 WHERE id = ?",
                         (sub, user_id),
@@ -1097,10 +1099,85 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         (name, email, sub, now),
                     )
                     user_id = int(cur.lastrowid)
+                    user_name = name
 
-                token = self._create_session(conn, user_id)
+                failed, locked_until = self._get_lockout_state(conn, email, now)
+                if locked_until > now:
+                    conn.commit()
+                    sep = "&" if "?" in next_path else "?"
+                    self._send_redirect(f"{next_path}{sep}auth_error=otp_locked")
+                    return
+
+                otp_code = f"{secrets.randbelow(1_000_000):06d}"
+                challenge_id = secrets.token_urlsafe(24)
+                try:
+                    self.otp_sender(email, otp_code, "google", user_name)
+                except Exception as exc:
+                    print(f"[dalang-api] google otp send error: {exc}")
+                    conn.commit()
+                    sep = "&" if "?" in next_path else "?"
+                    self._send_redirect(f"{next_path}{sep}auth_error=otp_send_failed")
+                    return
+
+                conn.execute(
+                    "DELETE FROM otp_challenges WHERE expires_at <= ? OR (email = ? AND purpose = 'google')",
+                    (now, email),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO otp_challenges(
+                        id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at
+                    ) VALUES (?, 'google', ?, ?, NULL, ?, ?, 0, ?, ?, ?)
+                    """,
+                    (
+                        challenge_id,
+                        email,
+                        user_name,
+                        user_id,
+                        _hash_otp(challenge_id, otp_code),
+                        now,
+                        now + OTP_TTL_SECS,
+                        now,
+                    ),
+                )
                 conn.commit()
-                self._send_redirect(next_path, extra_headers=[self._cookie_header(token, SESSION_TTL_SECS)])
+                sep = "&" if "?" in next_path else "?"
+                self._send_redirect(f"{next_path}{sep}otp_challenge={urllib.parse.quote(challenge_id)}")
+                return
+
+            if path == "/api/auth/otp-challenge":
+                cid = (qs.get("id") or [""])[0].strip()
+                now = int(time.time())
+                ch = conn.execute(
+                    "SELECT id, purpose, email, last_sent_at, expires_at FROM otp_challenges WHERE id = ?",
+                    (cid,),
+                ).fetchone()
+                if not ch or int(ch["expires_at"]) <= now:
+                    self._send_json(404, {"error": "Sesi OTP tidak ditemukan atau sudah kedaluwarsa."})
+                    return
+                failed, locked_until = self._get_lockout_state(conn, ch["email"], now)
+                if locked_until > now:
+                    rem = locked_until - now
+                    self._send_json(
+                        429,
+                        {
+                            "error": f"Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal. Coba lagi dalam {_format_duration_id(rem)}.",
+                            "locked_until": locked_until,
+                            "attempts_remaining": 0,
+                        },
+                    )
+                    return
+                resend_wait = max(0, OTP_RESEND_COOLDOWN_SECS - (now - int(ch["last_sent_at"])))
+                self._send_json(
+                    200,
+                    {
+                        "challenge_id": ch["id"],
+                        "email": ch["email"],
+                        "purpose": ch["purpose"],
+                        "attempts_remaining": max(1, OTP_MAX_ATTEMPTS - failed),
+                        "resend_cooldown": resend_wait,
+                    },
+                )
                 return
 
             user = self._current_user(conn)

@@ -136,7 +136,7 @@ def main() -> None:
             )
             assert st == 429 and body["attempts_remaining"] == 0
 
-            # 5. Google OAuth start -> callback -> logged-in session
+            # 5. Google OAuth start -> callback -> requires OTP -> verify OTP -> logged-in session
             st, _, hdrs = _request(base, "GET", "/api/auth/google/start?next=/plugins")
             assert st == 302
             loc = hdrs["Location"]
@@ -145,7 +145,19 @@ def main() -> None:
             assert "accounts.google.com" in loc
 
             st, _, hdrs = _request(base, "GET", f"/api/auth/google/callback?code=g_code_ok&state={state_val}")
-            assert st == 302 and hdrs["Location"] == "/plugins"
+            assert st == 302 and hdrs["Location"].startswith("/plugins?otp_challenge=")
+            assert "Set-Cookie" not in hdrs
+            g_cid = urllib.parse.parse_qs(urllib.parse.urlparse(hdrs["Location"]).query)["otp_challenge"][0]
+            assert sent_otps[-1][0] == "googleuser@example.com" and sent_otps[-1][2] == "google"
+            g_otp_code = sent_otps[-1][1]
+
+            st, ch_info, _ = _request(base, "GET", f"/api/auth/otp-challenge?id={g_cid}")
+            assert st == 200 and ch_info["email"] == "googleuser@example.com" and ch_info["purpose"] == "google"
+
+            st, body, hdrs = _request(
+                base, "POST", "/api/auth/verify-otp", {"challenge_id": g_cid, "code": g_otp_code}
+            )
+            assert st == 200 and body["user"]["email"] == "googleuser@example.com"
             g_sid = _extract_sid(hdrs)
 
             st, me, _ = _request(base, "GET", "/api/auth/me", cookie=g_sid)

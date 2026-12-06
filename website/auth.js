@@ -23,6 +23,8 @@
       'Gagal menukar token Google. Pastikan Authorized Redirect URI di Google Cloud menyertakan https://dalangharness.web.id/api/auth/google/callback.',
     google_email_unverified: 'Email akun Google Anda belum terverifikasi.',
     access_denied: 'Login Google dibatalkan.',
+    otp_locked: 'Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal.',
+    otp_send_failed: 'Gagal mengirim kode OTP ke email Google Anda. Silakan coba lagi.',
   };
 
   function escapeHtml(str) {
@@ -733,8 +735,47 @@
     renderNavAuth();
     window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
 
-    // Surface Google OAuth redirect error if present
+    // Resume OTP verification modal after Google OAuth redirect
     const params = new URLSearchParams(window.location.search);
+    const otpCid = params.get('otp_challenge');
+    if (otpCid) {
+      params.delete('otp_challenge');
+      const cleanUrl = window.location.pathname + (params.toString() ? `?${params.toString()}` : '');
+      window.history.replaceState({}, '', cleanUrl);
+      try {
+        const chRes = await fetch(`/api/auth/otp-challenge?id=${encodeURIComponent(otpCid)}`, {
+          credentials: 'same-origin',
+        });
+        const chData = await chRes.json().catch(() => ({}));
+        if (chRes.ok && chData.challenge_id) {
+          ensureAuthModal();
+          setMode('login');
+          state.challengeId = chData.challenge_id;
+          state.challengeEmail = chData.email || '';
+          state.challengePurpose = chData.purpose || 'google';
+          state.attemptsRemaining = chData.attempts_remaining ?? 5;
+          document.getElementById('otp-modal-sub').innerHTML =
+            `Login Google berhasil. Masukkan kode OTP 6 digit yang dikirim ke <strong>${escapeHtml(
+              state.challengeEmail
+            )}</strong> (cek Inbox/Spam).`;
+          document.getElementById('otp-attempts-label').textContent =
+            `Sisa percobaan: ${state.attemptsRemaining} / 5`;
+          const otpErr = document.getElementById('otp-error');
+          otpErr.hidden = true;
+          otpErr.textContent = '';
+          startResendTimer(chData.resend_cooldown ?? 45);
+          document.getElementById('auth-modal').hidden = false;
+          showStep('otp');
+        } else {
+          openAuthModal('login', null, chData.error || 'Sesi OTP Google sudah berakhir.');
+        }
+      } catch {
+        openAuthModal('login', null, 'Gagal memuat sesi verifikasi OTP Google.');
+      }
+      return state.user;
+    }
+
+    // Surface Google OAuth redirect error if present
     const authErr = params.get('auth_error');
     if (authErr) {
       const msg = AUTH_ERROR_MESSAGES[authErr] || `Autentikasi Google gagal (${authErr}).`;
