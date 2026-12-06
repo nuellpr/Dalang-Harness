@@ -13,9 +13,10 @@ use dalang::session::restore::SessionStore;
 use dalang::session::run::{cancel_pair, SessionRunner};
 use dalang::session::switch::{apply_model_switch, prepare_model_switch};
 use dalang::tools::{
-    build_agent_system_prompt, builtin_tool_definitions, classify_tool, exec_git_diff,
-    exec_git_status, exec_list_files, exec_read_file, exec_run_command, exec_search_files,
-    prepare_edit_file, prepare_write_file, resolve_at_file_mentions, ToolKind,
+    build_agent_system_prompt_for_mode, builtin_tool_definitions_for_mode, classify_tool,
+    exec_git_diff, exec_git_status, exec_list_files, exec_read_file, exec_run_command,
+    exec_search_files, prepare_edit_file, prepare_write_file, resolve_at_file_mentions, AgentMode,
+    ToolKind,
 };
 use dalang::ui::app::run_interactive_tui;
 use dalang::ui::budget::evaluate_budget_view;
@@ -80,6 +81,10 @@ pub struct Cli {
     /// Mode full-auto: otomatis setujui edit, perintah shell aman, tool MCP, dan lanjut langkah tanpa tekan y/Enter
     #[arg(long = "yolo", alias = "auto-all", alias = "full-auto")]
     pub yolo: bool,
+
+    /// Mulai dalam mode PLAN (read-only: hanya analisis, arsitektur, & review tanpa edit/shell)
+    #[arg(long = "plan")]
+    pub plan_mode: bool,
 
     /// Simpan token login dari website Dalang (https://dalangharness.web.id/plugins -> Ekspor Config)
     #[arg(long = "login-web")]
@@ -391,8 +396,13 @@ async fn async_main(cli: Cli, root: PathBuf) {
             std::process::exit(1);
         }
     }
+    let active_mode = if cli.plan_mode {
+        AgentMode::Plan
+    } else {
+        AgentMode::Build
+    };
     let mut preamble_parts = vec![
-        build_agent_system_prompt(&runner.policy),
+        build_agent_system_prompt_for_mode(&runner.policy, active_mode),
         SessionRunner::default_proposal_guidance().to_string(),
     ];
     if let Some(ext) = extensions.build_system_preamble() {
@@ -437,6 +447,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 project_id,
                 cli.auto_edit || cli.yolo,
                 cli.yolo,
+                cli.plan_mode,
             )
             .await
             {
@@ -542,8 +553,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
         .push_user(task.clone(), runner.policy.granted_paths());
 
     let mut auto_edit = cli.auto_edit || cli.yolo;
-    let mut tools = builtin_tool_definitions();
-    tools.extend(extensions.native_mcp_tool_definitions());
+    let mut tools = builtin_tool_definitions_for_mode(active_mode);
+    if active_mode == AgentMode::Build {
+        tools.extend(extensions.native_mcp_tool_definitions());
+    }
     let mut final_response = None;
     let max_cli_steps: usize = if cli.yolo { 48 } else { 12 };
 
@@ -623,6 +636,17 @@ async fn async_main(cli: Cli, root: PathBuf) {
         ));
 
         for tc in response.native_tool_calls.clone() {
+            if active_mode == AgentMode::Plan
+                && (extensions.resolve_native_mcp_tool(&tc.name).is_some()
+                    || !matches!(classify_tool(&tc.name), ToolKind::ReadOnly))
+            {
+                runner.history.push(Message::tool_result(
+                    tc.id,
+                    tc.name,
+                    "Diblokir (Mode PLAN read-only): jalankan ulang tanpa --plan untuk menerapkan perubahan.",
+                ));
+                continue;
+            }
             if let Some((srv, orig_tool)) = extensions.resolve_native_mcp_tool(&tc.name) {
                 let output = if cli.yolo {
                     eprintln!("▸ MCP {}.{} (YOLO)", srv.id, orig_tool);
@@ -873,5 +897,8 @@ mod tests {
         assert!(cli1.yolo);
         let cli2 = Cli::try_parse_from(["dalang", "--auto-all", "refactor"]).expect("parse --auto-all");
         assert!(cli2.yolo);
+        let cli3 = Cli::try_parse_from(["dalang", "--plan", "audit arsitektur"]).expect("parse --plan");
+        assert!(cli3.plan_mode);
+        assert_eq!(cli3.task.as_deref(), Some("audit arsitektur"));
     }
 }

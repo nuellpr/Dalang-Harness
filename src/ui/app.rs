@@ -34,10 +34,10 @@ use crate::session::restore::{SessionStore, SessionSummary};
 use crate::session::run::{cancel_pair, CancelHandle, SessionError, SessionRunner};
 use crate::session::switch::{apply_model_switch, prepare_model_switch, SwitchConfirmation};
 use crate::tools::{
-    assess_shell_command, build_agent_system_prompt, builtin_tool_definitions, classify_tool,
-    exec_git_diff, exec_git_status, exec_list_files, exec_read_file, exec_run_command,
-    exec_search_files, prepare_edit_file, prepare_write_file, resolve_at_file_mentions,
-    CommandSafetyVerdict, PendingWriteAction, ToolKind,
+    assess_shell_command, build_agent_system_prompt_for_mode, builtin_tool_definitions_for_mode,
+    classify_tool, exec_git_diff, exec_git_status, exec_list_files, exec_read_file,
+    exec_run_command, exec_search_files, prepare_edit_file, prepare_write_file,
+    resolve_at_file_mentions, AgentMode, CommandSafetyVerdict, PendingWriteAction, ToolKind,
 };
 use crate::ui::budget::{evaluate_budget_view, render_budget_panel, BudgetAlertLevel, BudgetView};
 use crate::ui::context::{
@@ -58,7 +58,9 @@ const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "�
 const MAX_AGENT_STEPS: usize = 12;
 const MAX_YOLO_STEPS: usize = 48;
 
-const SLASH_COMMANDS: [(&str, &str); 23] = [
+const SLASH_COMMANDS: [(&str, &str); 25] = [
+    ("/plan", "Beralih ke mode PLAN (read-only: analisis & arsitektur; atau tekan Tab)"),
+    ("/build", "Kembali ke mode BUILD (akses penuh edit, shell, & MCP; atau tekan Tab)"),
     ("/provider", "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)"),
     ("/models", "Pilih model & effort sesungguhnya dari provider aktif (F6)"),
     ("/effort ", "Atur level reasoning effort: auto|low|medium|high|xhigh|max"),
@@ -183,6 +185,7 @@ struct AppState {
     mcp_call_running: bool,
     auto_approve_edits: bool,
     auto_approve_all: bool,
+    agent_mode: AgentMode,
     workspace_file_count: usize,
     agent_step_count: usize,
     pending_tool_queue: VecDeque<ToolCall>,
@@ -294,6 +297,7 @@ impl AppState {
         project_id: Option<i64>,
         auto_approve_edits: bool,
         auto_approve_all: bool,
+        plan_mode: bool,
     ) -> Self {
         if runner.active_effort.is_none() {
             runner.active_effort = registry.saved_effort(&runner.active_model);
@@ -351,6 +355,11 @@ impl AppState {
             mcp_call_running: false,
             auto_approve_edits: auto_approve_edits || auto_approve_all,
             auto_approve_all,
+            agent_mode: if plan_mode {
+                AgentMode::Plan
+            } else {
+                AgentMode::Build
+            },
             workspace_file_count: 0,
             agent_step_count: 0,
             pending_tool_queue: VecDeque::new(),
@@ -406,7 +415,10 @@ impl AppState {
     fn sync_preamble(&mut self) {
         self.workspace_file_count = self.runner.policy.discover_project_files().len();
         let mut parts = Vec::new();
-        parts.push(build_agent_system_prompt(&self.runner.policy));
+        parts.push(build_agent_system_prompt_for_mode(
+            &self.runner.policy,
+            self.agent_mode,
+        ));
         parts.push(SessionRunner::default_proposal_guidance().to_string());
         if let Some(ext) = self.extensions.build_system_preamble() {
             parts.push(ext);
@@ -667,8 +679,10 @@ impl AppState {
         let mut cloned_runner = self.runner.clone();
         let tx = self.result_tx.clone();
         let dtx = self.delta_tx.clone();
-        let mut tools = builtin_tool_definitions();
-        tools.extend(self.extensions.native_mcp_tool_definitions());
+        let mut tools = builtin_tool_definitions_for_mode(self.agent_mode);
+        if self.agent_mode == AgentMode::Build {
+            tools.extend(self.extensions.native_mcp_tool_definitions());
+        }
 
         tokio::spawn(async move {
             let result = cloned_runner
@@ -680,6 +694,17 @@ impl AppState {
 
     fn process_next_queued_tool(&mut self) {
         while let Some(tc) = self.pending_tool_queue.pop_front() {
+            if self.agent_mode == AgentMode::Plan
+                && (self.extensions.resolve_native_mcp_tool(&tc.name).is_some()
+                    || !matches!(classify_tool(&tc.name), ToolKind::ReadOnly))
+            {
+                self.runner.history.push(crate::provider::Message::tool_result(
+                    tc.id,
+                    tc.name,
+                    "Diblokir (Mode PLAN read-only): tekan Tab atau ketik /build untuk beralih ke mode BUILD.",
+                ));
+                continue;
+            }
             if let Some((srv, orig_tool)) = self.extensions.resolve_native_mcp_tool(&tc.name) {
                 let server_id = srv.id.clone();
                 if self.auto_approve_all {
@@ -1340,6 +1365,21 @@ impl AppState {
                 "Auto-edit NONAKTIF (semua perubahan file meminta konfirmasi diff)."
                     .into()
             };
+            return;
+        }
+        if raw == "/plan" {
+            self.agent_mode = AgentMode::Plan;
+            self.sync_preamble();
+            self.status_notice =
+                "Mode PLAN AKTIF (read-only: hanya list/read/search/git status/diff; tekan Tab atau /build untuk edit)."
+                    .into();
+            return;
+        }
+        if raw == "/build" {
+            self.agent_mode = AgentMode::Build;
+            self.sync_preamble();
+            self.status_notice =
+                "Mode BUILD AKTIF (akses edit file, shell, & MCP dengan persetujuan).".into();
             return;
         }
         if raw == "/yolo" || raw == "/auto all" {
@@ -2120,6 +2160,13 @@ impl AppState {
                         if let Some((cmd, _)) = self.matching_slash_commands().first() {
                             self.input = (*cmd).to_string();
                             self.input_cursor = self.input.chars().count();
+                        } else {
+                            self.agent_mode = self.agent_mode.toggle();
+                            self.sync_preamble();
+                            self.status_notice = match self.agent_mode {
+                                AgentMode::Plan => "Beralih ke mode PLAN (read-only — tekan Tab untuk kembali ke BUILD).".into(),
+                                AgentMode::Build => "Beralih ke mode BUILD (akses penuh dengan persetujuan diff/shell).".into(),
+                            };
                         }
                     }
                     KeyCode::Left => {
@@ -2405,6 +2452,24 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             format!("  ·  {granted_count} pinned"),
             Style::default().fg(SLATE_BASE),
         ));
+    }
+    match state.agent_mode {
+        AgentMode::Build => {
+            model_spans.push(Span::styled(
+                "  ·  [BUILD]",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        AgentMode::Plan => {
+            model_spans.push(Span::styled(
+                "  ·  [PLAN · READ-ONLY]",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
     }
     if state.auto_approve_all {
         model_spans.push(Span::styled(
@@ -3004,6 +3069,7 @@ pub async fn run_interactive_tui(
     project_id: Option<i64>,
     auto_approve_edits: bool,
     auto_approve_all: bool,
+    plan_mode: bool,
 ) -> io::Result<()> {
     let prev_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -3029,6 +3095,7 @@ pub async fn run_interactive_tui(
         project_id,
         auto_approve_edits,
         auto_approve_all,
+        plan_mode,
     );
 
     let loop_res: io::Result<()> = loop {
@@ -3068,7 +3135,7 @@ mod tests {
         let store = SessionStore::open_in_memory().unwrap();
         let registry = ProviderRegistry::load_from(dir.path().to_path_buf());
         let extensions = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
-        let mut state = AppState::new(runner, store, registry, extensions, None, None, false, false);
+        let mut state = AppState::new(runner, store, registry, extensions, None, None, false, false, false);
         state.input = "halo\u{00A0}dunia".to_string();
         state.input_cursor = state.input.chars().count();
         state.delete_word_before_cursor();

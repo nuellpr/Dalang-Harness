@@ -168,6 +168,31 @@ pub fn assess_shell_command(command: &str) -> CommandSafetyVerdict {
     CommandSafetyVerdict::Allow
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentMode {
+    /// Full coding access (read, edit, write, shell, MCP).
+    #[default]
+    Build,
+    /// Strict read-only planning & architecture mode (blocks edit, write, shell, MCP mutations).
+    Plan,
+}
+
+impl AgentMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            AgentMode::Build => "BUILD",
+            AgentMode::Plan => "PLAN (READ-ONLY)",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            AgentMode::Build => AgentMode::Plan,
+            AgentMode::Plan => AgentMode::Build,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolKind {
     ReadOnly,
@@ -321,8 +346,64 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     ]
 }
 
+pub fn builtin_tool_definitions_for_mode(mode: AgentMode) -> Vec<ToolDefinition> {
+    let all = builtin_tool_definitions();
+    match mode {
+        AgentMode::Build => all,
+        AgentMode::Plan => all
+            .into_iter()
+            .filter(|t| matches!(classify_tool(&t.name), ToolKind::ReadOnly))
+            .collect(),
+    }
+}
+
+/// Loads project-level agent instructions from `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, or `.dalang/AGENTS.md`
+/// inside the canonical project root (skipping symlinks escaping root and capping size safely).
+pub fn load_project_instructions(root: &Path) -> Option<String> {
+    const CANDIDATES: [&str; 4] = ["DALANG.md", "AGENTS.md", "CLAUDE.md", ".dalang/AGENTS.md"];
+    const MAX_PER_FILE_CHARS: usize = 12_000;
+    let canon_root = fs::canonicalize(root).ok()?;
+    let mut sections = Vec::new();
+    for rel in CANDIDATES {
+        let candidate = canon_root.join(rel);
+        let Ok(canon_file) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&canon_file) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let body: String = if trimmed.chars().count() > MAX_PER_FILE_CHARS {
+            let mut s: String = trimmed.chars().take(MAX_PER_FILE_CHARS).collect();
+            s.push_str("\n... [dipotong karena melebihi batas 12.000 karakter]");
+            s
+        } else {
+            trimmed.to_string()
+        };
+        sections.push(format!("--- {rel} ---\n{body}"));
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "=== INSTRUKSI PROYEK (AUTO-LOADED) ===\n{}\n=== AKHIR INSTRUKSI PROYEK ===",
+        sections.join("\n\n")
+    ))
+}
+
 /// System prompt giving the model immediate workspace awareness and instructing proactive tool use.
 pub fn build_agent_system_prompt(policy: &ContextPolicy) -> String {
+    build_agent_system_prompt_for_mode(policy, AgentMode::Build)
+}
+
+/// Mode-aware system prompt (`Build` full access vs `Plan` strict read-only).
+pub fn build_agent_system_prompt_for_mode(policy: &ContextPolicy, mode: AgentMode) -> String {
     let root_str = display_root(policy.root());
     let all = policy.discover_project_files();
     let total = all.len();
@@ -340,17 +421,35 @@ pub fn build_agent_system_prompt(policy: &ContextPolicy) -> String {
         lines.join("\n")
     };
 
-    format!(
+    let mode_rules = match mode {
+        AgentMode::Build => {
+            "Mode aktif: BUILD (akses penuh dengan persetujuan diff/shell).\n\
+             1. Kamu memiliki akses tool native (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`, `edit_file`, `write_file`, `run_command`).\n\
+             2. DILARANG KERAS mengklaim tidak punya akses ke folder proyek atau meminta pengguna menyalin struktur folder, README, atau isi file secara manual — langsung panggil `list_files`, `read_file`, atau `search_files` untuk memeriksa proyek.\n\
+             3. Sebelum mengedit file dengan `edit_file` atau `write_file`, baca file tersebut terlebih dahulu dengan `read_file` agar konteks akurat.\n\
+             4. Jawab ringkas dalam bahasa pengguna, sebutkan path file nyata yang kamu baca atau ubah."
+        }
+        AgentMode::Plan => {
+            "Mode aktif: PLAN (READ-ONLY — gaya OpenCode/Claude Plan Mode).\n\
+             1. Kamu HANYA memiliki tool read-only (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`). DILARANG mengedit file, membuat file, atau menjalankan perintah shell.\n\
+             2. Selidiki kode secara menyeluruh menggunakan tool read-only, lalu susun rencana implementasi, audit arsitektur, atau rekomendasi langkah demi langkah yang jelas dan terstruktur.\n\
+             3. Jika pengguna meminta perubahan langsung, jelaskan rencana perubahannya dan ingatkan bahwa mereka dapat menekan `Tab` atau mengetik `/build` untuk beralih ke mode BUILD."
+        }
+    };
+
+    let mut prompt = format!(
         "Kamu adalah Dalang, asisten coding agentic yang SUDAH TERHUBUNG LANGSUNG ke workspace proyek lokal.\n\
          Root proyek: {root_str}\n\
          Total file terdeteksi: {total}\n\
          Daftar file terdeteksi saat ini:\n{preview_list}\n\n\
          Aturan kerja:\n\
-         1. Kamu memiliki akses tool native (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`, `edit_file`, `write_file`, `run_command`).\n\
-         2. DILARANG KERAS mengklaim tidak punya akses ke folder proyek atau meminta pengguna menyalin struktur folder, README, atau isi file secara manual — langsung panggil `list_files`, `read_file`, atau `search_files` untuk memeriksa proyek.\n\
-         3. Sebelum mengedit file dengan `edit_file` atau `write_file`, baca file tersebut terlebih dahulu dengan `read_file` agar konteks akurat.\n\
-         4. Jawab ringkas dalam bahasa pengguna, sebutkan path file nyata yang kamu baca atau ubah."
-    )
+         {mode_rules}"
+    );
+    if let Some(proj_instructions) = load_project_instructions(policy.root()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&proj_instructions);
+    }
+    prompt
 }
 
 /// Resolves `@path/to/file` mentions in user prompts and auto-grants existing files inside root.
@@ -1321,6 +1420,36 @@ mod tests {
         assert!(out.contains("SCRUBBED"));
         assert!(!out.contains("re_test_leak_guard"));
         assert!(!out.contains("sec_client_leak_guard"));
+    }
+
+    #[test]
+    fn plan_mode_exposes_only_readonly_tools_and_loads_agents_md() {
+        let plan_tools = builtin_tool_definitions_for_mode(AgentMode::Plan);
+        let names: Vec<&str> = plan_tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(names.contains(&"list_files"));
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"search_files"));
+        assert!(names.contains(&"git_status"));
+        assert!(names.contains(&"git_diff"));
+        assert!(!names.contains(&"edit_file"));
+        assert!(!names.contains(&"write_file"));
+        assert!(!names.contains(&"run_command"));
+
+        let build_tools = builtin_tool_definitions_for_mode(AgentMode::Build);
+        assert_eq!(build_tools.len(), 8);
+
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("AGENTS.md"), "Selalu jalankan cargo test.").unwrap();
+        fs::write(dir.path().join("CLAUDE.md"), "Gunakan style idiomatik.").unwrap();
+        let loaded = load_project_instructions(dir.path()).expect("should load instructions");
+        assert!(loaded.contains("--- AGENTS.md ---"));
+        assert!(loaded.contains("Selalu jalankan cargo test."));
+        assert!(loaded.contains("--- CLAUDE.md ---"));
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let prompt = build_agent_system_prompt_for_mode(&policy, AgentMode::Plan);
+        assert!(prompt.contains("Mode aktif: PLAN (READ-ONLY"));
+        assert!(prompt.contains("Selalu jalankan cargo test."));
     }
 
     #[test]
