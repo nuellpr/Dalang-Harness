@@ -434,12 +434,16 @@ pub struct DiscoveredOAuthMetadata {
     pub token_endpoint: Option<String>,
     #[serde(default)]
     pub registration_endpoint: Option<String>,
+    #[serde(default)]
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProtectedResourceMetadata {
     #[serde(default)]
     authorization_servers: Vec<String>,
+    #[serde(default)]
+    resource: Option<String>,
 }
 
 fn origin_of_url(raw: &str) -> Option<String> {
@@ -509,6 +513,7 @@ pub async fn discover_oauth_metadata(resource_url: &str) -> Result<DiscoveredOAu
         .ok_or_else(|| format!("URL OAuth tidak valid: {resource_url}"))?;
 
     let mut auth_server_base = origin.clone();
+    let mut discovered_resource: Option<String> = None;
     let prm_url = format!("{origin}/.well-known/oauth-protected-resource");
     if let Ok(resp) = client.get(&prm_url).send().await {
         if resp.status().is_success() {
@@ -516,6 +521,11 @@ pub async fn discover_oauth_metadata(resource_url: &str) -> Result<DiscoveredOAu
                 if let Some(first) = prm.authorization_servers.first() {
                     if let Ok(valid_base) = validate_oauth_url(first, "authorization_server") {
                         auth_server_base = valid_base.trim_end_matches('/').to_string();
+                    }
+                }
+                if let Some(res) = prm.resource {
+                    if let Ok(valid_res) = validate_oauth_url(&res, "resource") {
+                        discovered_resource = Some(valid_res);
                     }
                 }
             }
@@ -547,6 +557,7 @@ pub async fn discover_oauth_metadata(resource_url: &str) -> Result<DiscoveredOAu
     if let Some(ref ep) = meta.registration_endpoint {
         meta.registration_endpoint = Some(validate_oauth_url(ep, "registration_endpoint")?);
     }
+    meta.resource = discovered_resource;
     Ok(meta)
 }
 
@@ -690,9 +701,20 @@ pub async fn run_oauth_pkce_flow(
     resource_url: Option<&str>,
     open_browser: bool,
 ) -> Result<OAuthTokenRecord, String> {
+    run_oauth_pkce_flow_with_hook(cfg, resource_url, open_browser, None).await
+}
+
+async fn run_oauth_pkce_flow_with_hook(
+    cfg: &OAuthConfig,
+    resource_url: Option<&str>,
+    open_browser: bool,
+    on_auth_url: Option<tokio::sync::oneshot::Sender<String>>,
+) -> Result<OAuthTokenRecord, String> {
     let mut authorize_url = cfg.authorize_url.clone();
     let mut token_url = cfg.token_url.clone();
     let mut registration_endpoint: Option<String> = None;
+    let mut oauth_resource: Option<String> =
+        resource_url.and_then(|u| validate_oauth_url(u, "resource").ok());
 
     if (authorize_url.is_none() || token_url.is_none()) && resource_url.is_some() {
         if let Some(res_url) = resource_url {
@@ -702,6 +724,9 @@ pub async fn run_oauth_pkce_flow(
             }
             if token_url.is_none() {
                 token_url = meta.token_endpoint;
+            }
+            if let Some(res) = meta.resource {
+                oauth_resource = Some(res);
             }
             registration_endpoint = meta.registration_endpoint;
         }
@@ -767,10 +792,16 @@ pub async fn run_oauth_pkce_flow(
     if !scope_str.is_empty() {
         full_auth_url.push_str(&format!("&scope={}", percent_encode(&scope_str)));
     }
+    if let Some(ref res) = oauth_resource {
+        full_auth_url.push_str(&format!("&resource={}", percent_encode(res)));
+    }
     if authorize_url.contains("accounts.google.com") && !full_auth_url.contains("access_type=") {
         full_auth_url.push_str("&access_type=offline&prompt=consent");
     }
 
+    if let Some(tx) = on_auth_url {
+        let _ = tx.send(full_auth_url.clone());
+    }
     if open_browser {
         open_system_browser(&full_auth_url)?;
     }
@@ -848,6 +879,9 @@ pub async fn run_oauth_pkce_flow(
     ];
     if let Some(secret) = client_secret.as_deref() {
         token_form.push(("client_secret", secret));
+    }
+    if let Some(ref res) = oauth_resource {
+        token_form.push(("resource", res.as_str()));
     }
     let resp = client
         .post(&token_url)
@@ -1147,5 +1181,115 @@ mod tests {
             escape_html("<script>alert(\"x\" & 'y')</script>"),
             "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
         );
+    }
+
+    #[tokio::test]
+    async fn runs_full_pkce_loopback_flow_with_dcr_and_rfc8707_resource() {
+        use wiremock::matchers::body_string_contains;
+
+        let server = MockServer::start().await;
+        let expected_resource = format!("{}/", server.uri());
+
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-protected-resource"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "resource": expected_resource,
+                "authorization_servers": [server.uri()]
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "authorization_endpoint": format!("{}/authorize", server.uri()),
+                "token_endpoint": format!("{}/token", server.uri()),
+                "registration_endpoint": format!("{}/register", server.uri())
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/register"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+                "client_id": "dcr_loopback_cid"
+            })))
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains("grant_type=authorization_code"))
+            .and(body_string_contains("client_id=dcr_loopback_cid"))
+            .and(body_string_contains("code=auth_code_99"))
+            .and(body_string_contains("code_verifier="))
+            .and(body_string_contains("resource="))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "tok_e2e_ok",
+                "refresh_token": "ref_e2e",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "scope": "openid"
+            })))
+            .mount(&server)
+            .await;
+
+        let cfg = OAuthConfig {
+            provider_id: "loopback-test".into(),
+            authorize_url: None,
+            token_url: None,
+            client_id: None,
+            scopes: vec!["openid".into()],
+            env_token_var: None,
+        };
+        let (url_tx, url_rx) = tokio::sync::oneshot::channel();
+        let res_uri = server.uri();
+        let flow = tokio::spawn(async move {
+            run_oauth_pkce_flow_with_hook(&cfg, Some(&res_uri), false, Some(url_tx)).await
+        });
+
+        let auth_url = url_rx.await.unwrap();
+        let query = auth_url.split_once('?').map(|(_, q)| q).unwrap();
+        let params = parse_query_params(query);
+        assert_eq!(
+            params.get("code_challenge_method").map(String::as_str),
+            Some("S256")
+        );
+        assert_eq!(
+            params.get("resource").map(String::as_str),
+            Some(expected_resource.as_str())
+        );
+        let redirect_uri = params.get("redirect_uri").unwrap().clone();
+        let state = params.get("state").unwrap().clone();
+
+        let client = Client::new();
+        let base_cb = redirect_uri.strip_suffix("/callback").unwrap();
+        let fav_resp = client.get(format!("{base_cb}/favicon.ico")).send().await.unwrap();
+        assert_eq!(fav_resp.status().as_u16(), 404);
+
+        let cb_resp = client
+            .get(format!("{redirect_uri}?code=auth_code_99&state={state}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cb_resp.status().as_u16(), 200);
+        let cb_body = cb_resp.text().await.unwrap();
+        assert!(cb_body.contains("Autentikasi Berhasil"));
+
+        let rec = flow.await.unwrap().unwrap();
+        assert_eq!(rec.access_token, "tok_e2e_ok");
+        assert_eq!(rec.client_id.as_deref(), Some("dcr_loopback_cid"));
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_discovers_vercel_mcp_oauth_metadata() {
+        let meta = discover_oauth_metadata("https://mcp.vercel.com")
+            .await
+            .unwrap();
+        assert!(meta.authorization_endpoint.is_some());
+        assert!(meta.token_endpoint.is_some());
+        assert!(meta.registration_endpoint.is_some());
+        assert_eq!(meta.resource.as_deref(), Some("https://mcp.vercel.com/"));
     }
 }
