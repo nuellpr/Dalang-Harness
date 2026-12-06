@@ -145,9 +145,16 @@ pub fn env_var_for_provider(provider_name: &str) -> String {
     }
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct RawModelsEnvelope {
-    #[serde(default)]
     data: Vec<RawModelItem>,
 }
 
@@ -167,11 +174,11 @@ struct RawModelItem {
     architecture: Option<RawArchitecture>,
     #[serde(default)]
     capabilities: Option<RawCapabilities>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     supported_parameters: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     supported_reasoning_efforts: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     reasoning_efforts: Vec<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
@@ -191,7 +198,7 @@ struct RawModelItem {
 
 #[derive(Debug, Default, Deserialize)]
 struct RawArchitecture {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     output_modalities: Vec<String>,
 }
 
@@ -366,7 +373,11 @@ fn classify_model_effort(raw: &RawModelItem) -> EffortCapability {
         .capabilities
         .as_ref()
         .is_some_and(|c| c.reasoning == Some(true) || c.thinking == Some(true));
-    if param_supports_reasoning || cap_reasoning || raw.thinking.is_some() {
+    let explicit_thinking = raw
+        .thinking
+        .as_ref()
+        .is_some_and(|v| !matches!(v, Value::Bool(false) | Value::Null));
+    if param_supports_reasoning || cap_reasoning || explicit_thinking {
         let default_level = raw
             .default_reasoning_effort
             .as_deref()
@@ -594,7 +605,7 @@ pub async fn discover_openai_models(
             .send()
             .await
             .map_err(|e| ProviderError::Http(format!("Gagal menghubungi /v1/models: {e}")))?;
-        if retry.status().is_success() {
+        if retry.status() != reqwest::StatusCode::NOT_FOUND {
             effective_base = fallback_base;
             resp = retry;
         }
@@ -755,7 +766,7 @@ impl ProviderRegistry {
         if self.resolve_api_key(SECONDARY_PROVIDER_NAME).is_some()
             && self.resolve_api_key(PRIMARY_PROVIDER_NAME).is_none()
         {
-            return ModelRef::new(SECONDARY_PROVIDER_NAME, "claude-3-5-sonnet");
+            return ModelRef::new(SECONDARY_PROVIDER_NAME, "claude-sonnet-4-0");
         }
 
         ModelRef::new(PRIMARY_PROVIDER_NAME, "gpt-4o-mini")
@@ -823,21 +834,31 @@ impl ProviderRegistry {
         if let Some(key) = api_key.map(str::trim).filter(|k| !k.is_empty()) {
             crate::extensions::set_secret_overlay(&env_key_var, key);
             if !self.config_dir.as_os_str().is_empty() {
-                let _ = crate::extensions::upsert_env_entry(
+                crate::extensions::upsert_env_entry(
                     &self.config_dir.join(".env"),
                     &env_key_var,
                     key,
-                );
+                )
+                .map_err(|e| {
+                    ProviderError::InvalidResponse(format!(
+                        "Gagal menyimpan kredensial ke .env: {e}"
+                    ))
+                })?;
             }
         }
         if name == PRIMARY_PROVIDER_NAME {
             crate::extensions::set_secret_overlay("DALANG_OPENAI_BASE_URL", &clean_url);
             if !self.config_dir.as_os_str().is_empty() {
-                let _ = crate::extensions::upsert_env_entry(
+                crate::extensions::upsert_env_entry(
                     &self.config_dir.join(".env"),
                     "DALANG_OPENAI_BASE_URL",
                     &clean_url,
-                );
+                )
+                .map_err(|e| {
+                    ProviderError::InvalidResponse(format!(
+                        "Gagal menyimpan base URL ke .env: {e}"
+                    ))
+                })?;
             }
         }
 
@@ -855,7 +876,11 @@ impl ProviderRegistry {
             });
         }
 
-        let _ = self.save_metadata();
+        self.save_metadata().map_err(|e| {
+            ProviderError::InvalidResponse(format!(
+                "Gagal menyimpan providers.json: {e}"
+            ))
+        })?;
         Ok(self.get(&name).expect("just inserted"))
     }
 
@@ -1099,5 +1124,35 @@ mod tests {
         reg.set_default_model(&ModelRef::new("bagunweb_def_test", "gpt-6.2-astra"));
         let reloaded = ProviderRegistry::load_from(dir.path().to_path_buf());
         assert_eq!(reloaded.default_model().as_id(), "bagunweb_def_test:gpt-6.2-astra");
+    }
+
+    #[tokio::test]
+    async fn handles_null_arrays_thinking_false_and_401_v1_fallback() {
+        let parsed = parse_models_payload(
+            r#"{"data":[{"id":"gpt-plain","thinking":false,"supported_parameters":null,"supported_reasoning_efforts":null,"reasoning_efforts":null,"architecture":{"output_modalities":null}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].effort.supported_levels.is_empty());
+
+        assert!(parse_models_payload(r#"{"models":[]}"#).is_err());
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/models"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1/models"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+
+        let err = discover_openai_models(&server.uri(), "bad-key")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("401"));
     }
 }

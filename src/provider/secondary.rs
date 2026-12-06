@@ -37,7 +37,7 @@ impl fmt::Debug for SecondaryProvider {
 
 fn first_non_empty_env(vars: &[&str]) -> Option<String> {
     for var in vars {
-        if let Ok(val) = std::env::var(var) {
+        if let Some(val) = crate::extensions::resolve_secret_env(var) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -185,27 +185,50 @@ fn build_anthropic_payload(request: &ProviderRequest, stream: bool) -> Anthropic
                 });
             }
             Role::Assistant => {
+                if msg.text.is_empty() && msg.tool_calls.is_empty() && msg.thinking_blocks.is_empty() {
+                    continue;
+                }
+                let mut blocks = msg.thinking_blocks.clone();
+                if !msg.text.is_empty() {
+                    blocks.push(serde_json::json!({
+                        "type": "text",
+                        "text": msg.text,
+                    }));
+                }
+                for tc in &msg.tool_calls {
+                    blocks.push(serde_json::json!({
+                        "type": "tool_use",
+                        "id": tc.id,
+                        "name": tc.name,
+                        "input": tc.arguments,
+                    }));
+                }
+                if let Some(last) = messages.last_mut() {
+                    if last.role == "assistant" {
+                        match &mut last.content {
+                            serde_json::Value::Array(arr) => arr.extend(blocks),
+                            serde_json::Value::String(s) => {
+                                let mut merged = Vec::new();
+                                if !s.is_empty() {
+                                    merged.push(serde_json::json!({
+                                        "type": "text",
+                                        "text": s.clone(),
+                                    }));
+                                }
+                                merged.extend(blocks);
+                                last.content = serde_json::Value::Array(merged);
+                            }
+                            _ => {}
+                        }
+                        continue;
+                    }
+                }
                 if msg.tool_calls.is_empty() && msg.thinking_blocks.is_empty() {
                     messages.push(AnthropicMessage {
                         role: "assistant",
                         content: serde_json::Value::String(msg.text.clone()),
                     });
                 } else {
-                    let mut blocks = msg.thinking_blocks.clone();
-                    if !msg.text.is_empty() {
-                        blocks.push(serde_json::json!({
-                            "type": "text",
-                            "text": msg.text,
-                        }));
-                    }
-                    for tc in &msg.tool_calls {
-                        blocks.push(serde_json::json!({
-                            "type": "tool_use",
-                            "id": tc.id,
-                            "name": tc.name,
-                            "input": tc.arguments,
-                        }));
-                    }
                     messages.push(AnthropicMessage {
                         role: "assistant",
                         content: serde_json::Value::Array(blocks),
@@ -284,7 +307,8 @@ fn anthropic_thinking_for(
     effort: Option<ReasoningEffort>,
 ) -> (u32, Option<AnthropicThinking>) {
     let lower = model_name.to_ascii_lowercase();
-    if lower.starts_with("claude-3-haiku")
+    if lower.starts_with("claude-3-5-")
+        || lower.starts_with("claude-3-haiku")
         || lower.starts_with("claude-3-opus")
         || lower.starts_with("claude-2")
     {
@@ -590,9 +614,8 @@ impl ProviderAdapter for SecondaryProvider {
         let mut usage = TokenUsage::default();
         let mut tool_accums: std::collections::BTreeMap<usize, (String, String, String)> =
             std::collections::BTreeMap::new();
-        let mut thinking_accums: std::collections::BTreeMap<usize, (String, String)> =
+        let mut thinking_accums: std::collections::BTreeMap<usize, StreamThinkingBlock> =
             std::collections::BTreeMap::new();
-        let mut redacted_thinking: Vec<serde_json::Value> = Vec::new();
         let mut raw_buf: Vec<u8> = Vec::new();
         let mut line_buf = String::new();
 
@@ -615,7 +638,6 @@ impl ProviderAdapter for SecondaryProvider {
                     &mut usage,
                     &mut tool_accums,
                     &mut thinking_accums,
-                    &mut redacted_thinking,
                     &delta_tx,
                 )?;
             }
@@ -629,7 +651,6 @@ impl ProviderAdapter for SecondaryProvider {
                 &mut usage,
                 &mut tool_accums,
                 &mut thinking_accums,
-                &mut redacted_thinking,
                 &delta_tx,
             )?;
         }
@@ -659,21 +680,25 @@ impl ProviderAdapter for SecondaryProvider {
             });
         }
 
-        let mut thinking_blocks: Vec<serde_json::Value> = thinking_accums
+        let thinking_blocks: Vec<serde_json::Value> = thinking_accums
             .into_values()
-            .filter(|(t, s)| !t.is_empty() || !s.is_empty())
-            .map(|(thinking, signature)| {
-                let mut obj = serde_json::json!({
-                    "type": "thinking",
-                    "thinking": thinking,
-                });
-                if !signature.is_empty() {
-                    obj["signature"] = serde_json::Value::String(signature);
+            .filter_map(|blk| match blk {
+                StreamThinkingBlock::Thinking { thinking, signature } => {
+                    if thinking.is_empty() && signature.is_empty() {
+                        return None;
+                    }
+                    let mut obj = serde_json::json!({
+                        "type": "thinking",
+                        "thinking": thinking,
+                    });
+                    if !signature.is_empty() {
+                        obj["signature"] = serde_json::Value::String(signature);
+                    }
+                    Some(obj)
                 }
-                obj
+                StreamThinkingBlock::Redacted(v) => Some(v),
             })
             .collect();
-        thinking_blocks.extend(redacted_thinking);
 
         let proposals = extract_proposals(&full_text);
         let tool_calls = extract_mcp_tool_calls(&full_text);
@@ -691,13 +716,18 @@ impl ProviderAdapter for SecondaryProvider {
     }
 }
 
+enum StreamThinkingBlock {
+    Thinking { thinking: String, signature: String },
+    Redacted(serde_json::Value),
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_anthropic_sse_line(
     line: &str,
     full_text: &mut String,
     usage: &mut TokenUsage,
     tool_accums: &mut std::collections::BTreeMap<usize, (String, String, String)>,
-    thinking_accums: &mut std::collections::BTreeMap<usize, (String, String)>,
-    redacted_thinking: &mut Vec<serde_json::Value>,
+    thinking_accums: &mut std::collections::BTreeMap<usize, StreamThinkingBlock>,
     delta_tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), ProviderError> {
     let Some(data) = line.strip_prefix("data:") else {
@@ -752,13 +782,22 @@ fn process_anthropic_sse_line(
                     .to_string();
                 tool_accums.insert(idx, (id, name, String::new()));
             } else if block_type == Some("thinking") {
-                thinking_accums.insert(idx, (String::new(), String::new()));
+                thinking_accums.insert(
+                    idx,
+                    StreamThinkingBlock::Thinking {
+                        thinking: String::new(),
+                        signature: String::new(),
+                    },
+                );
             } else if block_type == Some("redacted_thinking") {
                 if let Some(d) = val.pointer("/content_block/data").and_then(|v| v.as_str()) {
-                    redacted_thinking.push(serde_json::json!({
-                        "type": "redacted_thinking",
-                        "data": d,
-                    }));
+                    thinking_accums.insert(
+                        idx,
+                        StreamThinkingBlock::Redacted(serde_json::json!({
+                            "type": "redacted_thinking",
+                            "data": d,
+                        })),
+                    );
                 }
             }
         }
@@ -781,15 +820,19 @@ fn process_anthropic_sse_line(
                 }
             } else if delta_type == Some("thinking_delta") {
                 if let Some(t) = val.pointer("/delta/thinking").and_then(|v| v.as_str()) {
-                    if let Some(entry) = thinking_accums.get_mut(&idx) {
-                        entry.0.push_str(t);
+                    if let Some(StreamThinkingBlock::Thinking { thinking, .. }) =
+                        thinking_accums.get_mut(&idx)
+                    {
+                        thinking.push_str(t);
                         let _ = delta_tx.send(String::new());
                     }
                 }
             } else if delta_type == Some("signature_delta") {
                 if let Some(sig) = val.pointer("/delta/signature").and_then(|v| v.as_str()) {
-                    if let Some(entry) = thinking_accums.get_mut(&idx) {
-                        entry.1.push_str(sig);
+                    if let Some(StreamThinkingBlock::Thinking { signature, .. }) =
+                        thinking_accums.get_mut(&idx)
+                    {
+                        signature.push_str(sig);
                     }
                 }
             }
@@ -828,7 +871,7 @@ mod tests {
         let adapter = SecondaryProvider::with_config("ant-secret", server.uri(), 50_000).unwrap();
         let req = ProviderRequest {
             request_ref: "req-2".into(),
-            model: ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
             history: vec![
                 Message::user("Tugas awal", vec![]),
                 Message::assistant("Jawaban pertama", vec![], "openai:gpt-4o-mini"),
@@ -868,7 +911,7 @@ mod tests {
         let adapter = SecondaryProvider::with_config("ant-key", server.uri(), 50_000).unwrap();
         let req = ProviderRequest {
             request_ref: "req-ant-stream".into(),
-            model: ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
             history: vec![Message::user("uji", vec![])],
             context_files: vec![],
             reasoning_effort: Some(ReasoningEffort::High),
@@ -921,7 +964,7 @@ mod tests {
         }];
         let req1 = ProviderRequest {
             request_ref: "req-t1".into(),
-            model: ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
             history: vec![Message::user("Cek file", vec![])],
             context_files: vec![],
             reasoning_effort: None,
@@ -937,7 +980,7 @@ mod tests {
 
         let req2 = ProviderRequest {
             request_ref: "req-t2".into(),
-            model: ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
             history: vec![
                 Message::user("Cek file", vec![]),
                 Message::assistant_with_tools("", res.native_tool_calls, vec![], "anthropic:claude-3-5-sonnet"),
@@ -1021,5 +1064,64 @@ mod tests {
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn skips_thinking_on_claude_35_preserves_redacted_order_and_merges_assistant() {
+        assert!(anthropic_thinking_for("claude-3-5-sonnet-20241022", Some(ReasoningEffort::High))
+            .1
+            .is_none());
+        assert!(anthropic_thinking_for("claude-sonnet-4-0", Some(ReasoningEffort::High))
+            .1
+            .is_some());
+
+        let server = MockServer::start().await;
+        let sse = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"enc0\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step1\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig1\"}}\n\n",
+            "data: {\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse),
+            )
+            .mount(&server)
+            .await;
+
+        let adapter = SecondaryProvider::with_config("ant-key", server.uri(), 50_000).unwrap();
+        let req = ProviderRequest {
+            request_ref: "req-ord".into(),
+            model: ModelRef::new("anthropic", "claude-3-5-sonnet-20241022"),
+            history: vec![
+                Message::user("hi", vec![]),
+                Message::assistant("a1", vec![], "anthropic:claude-3-5-sonnet-20241022"),
+                Message::assistant("a2", vec![], "anthropic:claude-3-5-sonnet-20241022"),
+                Message::user("next", vec![]),
+            ],
+            context_files: vec![],
+            reasoning_effort: Some(ReasoningEffort::High),
+            system_preamble: None,
+            tools: vec![],
+        };
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        let res = adapter.send_stream(&req, tx).await.unwrap();
+        assert_eq!(res.thinking_blocks.len(), 2);
+        assert_eq!(res.thinking_blocks[0]["type"], "redacted_thinking");
+        assert_eq!(res.thinking_blocks[1]["type"], "thinking");
+
+        let received = server.received_requests().await.unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&received[0].body).unwrap();
+        assert!(sent.get("thinking").is_none());
+        let msgs = sent["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["content"].as_array().unwrap().len(), 2);
     }
 }

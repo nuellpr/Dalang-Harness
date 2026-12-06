@@ -69,6 +69,8 @@ struct MessageContentJson {
     tool_call_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    thinking_blocks: Vec<serde_json::Value>,
 }
 
 /// Local SQLite store for project-scoped sessions, model preferences, and read grants.
@@ -218,6 +220,7 @@ impl SessionStore {
                 tool_calls: msg.tool_calls.clone(),
                 tool_call_id: msg.tool_call_id.clone(),
                 tool_name: msg.tool_name.clone(),
+                thinking_blocks: msg.thinking_blocks.clone(),
             };
             let content_json = serde_json::to_string(&content)?;
             tx.execute(
@@ -348,7 +351,7 @@ impl SessionStore {
                 tool_calls: parsed.tool_calls,
                 tool_call_id: parsed.tool_call_id,
                 tool_name: parsed.tool_name,
-                thinking_blocks: Vec::new(),
+                thinking_blocks: parsed.thinking_blocks,
             });
         }
 
@@ -570,5 +573,32 @@ mod tests {
             .unwrap();
         assert_eq!(mode.to_ascii_lowercase(), "wal");
         assert_eq!(timeout, 5000);
+    }
+
+    #[test]
+    fn persists_and_restores_thinking_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("anthropic", "claude-sonnet-4-0"), policy);
+        runner.history.push(crate::provider::Message::user("hi", vec![]));
+        runner.history.push(crate::provider::Message {
+            role: crate::provider::Role::Assistant,
+            text: "ok".into(),
+            context_paths: vec![],
+            proposals: vec![],
+            decisions: vec![],
+            model_ref: Some("anthropic:claude-sonnet-4-0".into()),
+            tool_calls: vec![],
+            tool_call_id: None,
+            tool_name: None,
+            thinking_blocks: vec![serde_json::json!({"type":"thinking","thinking":"x","signature":"s"})],
+        });
+        let meta = store.save_session(&runner, None).unwrap();
+        let restored = store
+            .restore_by_id(dir.path(), meta.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.runner.history.messages()[1].thinking_blocks.len(), 1);
     }
 }

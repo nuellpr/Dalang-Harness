@@ -51,20 +51,15 @@ pub fn prepare_model_switch(
     runner: &SessionRunner,
     target_model: ModelRef,
     target_adapter: &dyn ProviderAdapter,
-) -> SwitchConfirmation {
+) -> Result<SwitchConfirmation, crate::context::policy::PolicyError> {
     let cross_provider = runner.active_model.provider != target_model.provider;
     let preamble_chars = runner.system_preamble.as_ref().map_or(0, String::len);
-    let context_chars: usize = runner
-        .policy
-        .read_all_granted()
-        .map(|snaps| {
-            snaps
-                .iter()
-                .map(|s| s.relative_path.len() + s.content.len())
-                .sum()
-        })
-        .unwrap_or(0);
-    SwitchConfirmation {
+    let snaps = runner.policy.read_all_granted()?;
+    let context_chars: usize = snaps
+        .iter()
+        .map(|s| s.relative_path.len() + s.content.len())
+        .sum();
+    Ok(SwitchConfirmation {
         from_model: runner.active_model.clone(),
         to_model: target_model,
         cross_provider,
@@ -73,7 +68,7 @@ pub fn prepare_model_switch(
         target_max_chars: target_adapter.max_context_chars(),
         may_contain_file_excerpts: runner.history.may_contain_file_excerpts(),
         granted_files: runner.policy.granted_paths(),
-    }
+    })
 }
 
 /// Applies a prepared model switch if and only if the user explicitly confirmed it.
@@ -113,7 +108,7 @@ pub async fn switch_and_continue(
 ) -> Result<Option<ProviderResponse>, SessionError> {
     let prev_model = runner.active_model.clone();
     let prev_effort = runner.active_effort;
-    let confirmation = prepare_model_switch(runner, target_model, target_adapter);
+    let confirmation = prepare_model_switch(runner, target_model, target_adapter)?;
     if !apply_model_switch(runner, &confirmation, user_confirmed)? {
         return Ok(None);
     }
@@ -151,7 +146,8 @@ mod tests {
             &runner,
             ModelRef::new("anthropic", "claude-3-5-sonnet"),
             &secondary,
-        );
+        )
+        .unwrap();
         assert!(conf.cross_provider);
         assert!(conf.may_contain_file_excerpts);
         assert!(conf.warning_text().contains("kutipan file"));

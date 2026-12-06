@@ -112,6 +112,7 @@ enum PendingToolApproval {
 }
 
 struct ShellCallResult {
+    gen_id: u64,
     tool_call_id: String,
     output: String,
 }
@@ -134,6 +135,7 @@ struct McpProbeResult {
 }
 
 struct McpCallResult {
+    gen_id: u64,
     server_id: String,
     tool_name: String,
     native_tool_call: Option<(String, String)>,
@@ -141,6 +143,7 @@ struct McpCallResult {
 }
 
 struct ReadOnlyToolResult {
+    gen_id: u64,
     tool_call_id: String,
     tool_name: String,
     output: String,
@@ -149,6 +152,7 @@ struct ReadOnlyToolResult {
 }
 
 struct OAuthLoginResult {
+    gen_id: u64,
     label: String,
     install_mcp: Option<McpMarketplaceEntry>,
     install_plugin_id: Option<String>,
@@ -197,10 +201,12 @@ struct AppState {
     budget_view: BudgetView,
     in_flight: Option<(CancelHandle, Instant)>,
     in_flight_gen: u64,
+    session_gen: u64,
     streaming_text: String,
     discovery_in_flight: Option<CancelHandle>,
     discovery_gen: u64,
     oauth_in_flight: Option<CancelHandle>,
+    oauth_gen: u64,
     cached_payload_preview: Option<PayloadPreview>,
     tick: usize,
     delta_rx: mpsc::UnboundedReceiver<String>,
@@ -379,10 +385,12 @@ impl AppState {
             },
             in_flight: None,
             in_flight_gen: 0,
+            session_gen: 0,
             streaming_text: String::new(),
             discovery_in_flight: None,
             discovery_gen: 0,
             oauth_in_flight: None,
+            oauth_gen: 0,
             cached_payload_preview: None,
             tick: 0,
             delta_rx,
@@ -419,7 +427,9 @@ impl AppState {
             &self.runner.policy,
             self.agent_mode,
         ));
-        parts.push(SessionRunner::default_proposal_guidance().to_string());
+        if self.agent_mode == AgentMode::Build {
+            parts.push(SessionRunner::default_proposal_guidance().to_string());
+        }
         if let Some(ext) = self.extensions.build_system_preamble() {
             parts.push(ext);
         }
@@ -567,8 +577,14 @@ impl AppState {
         };
 
         if !self.runner.history.is_empty() && target != self.runner.active_model {
-            let conf = prepare_model_switch(&self.runner, target, adapter.as_ref());
-            self.pending_switch = Some((conf, effort));
+            match prepare_model_switch(&self.runner, target, adapter.as_ref()) {
+                Ok(conf) => {
+                    self.pending_switch = Some((conf, effort));
+                }
+                Err(err) => {
+                    self.status_notice = format!("Gagal membaca file konteks untuk pindah model: {err}");
+                }
+            }
             self.view = ActiveView::Chat;
         } else {
             self.runner.active_model = target.clone();
@@ -605,6 +621,10 @@ impl AppState {
             handle.cancel();
         }
         self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.readonly_tool_running = None;
+        self.shell_call_running = false;
+        self.mcp_call_running = false;
         self.streaming_text.clear();
         self.pending_tool_queue.clear();
         self.pending_tool_approval = None;
@@ -676,6 +696,10 @@ impl AppState {
         self.show_callout = false;
         self.auto_scroll = true;
 
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+        self.delta_tx = delta_tx;
+        self.delta_rx = delta_rx;
+
         let mut cloned_runner = self.runner.clone();
         let tx = self.result_tx.clone();
         let dtx = self.delta_tx.clone();
@@ -711,12 +735,14 @@ impl AppState {
                     self.mcp_call_running = true;
                     self.status_notice = format!("Menjalankan tool MCP '{server_id}.{orig_tool}' (YOLO)...");
                     let tx = self.mcp_call_tx.clone();
+                    let session_gen = self.session_gen;
                     let native_id = tc.id;
                     let native_name = tc.name;
                     let args = tc.arguments;
                     tokio::spawn(async move {
                         let result = call_mcp_tool(&srv, &orig_tool, args).await;
                         let _ = tx.send(McpCallResult {
+                            gen_id: session_gen,
                             server_id,
                             tool_name: orig_tool,
                             native_tool_call: Some((native_id, native_name)),
@@ -746,6 +772,7 @@ impl AppState {
                     let mut policy = self.runner.policy.clone();
                     let mut snapshots = self.runner.last_snapshots.clone();
                     let tx = self.readonly_tool_tx.clone();
+                    let session_gen = self.session_gen;
                     let tool_call_id = tc.id;
                     let tool_name = tc.name;
                     let args = tc.arguments;
@@ -759,6 +786,7 @@ impl AppState {
                             other => format!("Error: tool '{other}' tidak dikenal."),
                         };
                         let _ = tx.send(ReadOnlyToolResult {
+                            gen_id: session_gen,
                             tool_call_id,
                             tool_name,
                             output,
@@ -851,11 +879,13 @@ impl AppState {
                         self.status_notice = format!("Menjalankan shell (YOLO): {cmd}");
                         let root = self.runner.policy.root().to_path_buf();
                         let tx = self.shell_call_tx.clone();
+                        let session_gen = self.session_gen;
                         let tool_call_id = tc.id;
                         let args = tc.arguments;
                         tokio::spawn(async move {
                             let output = exec_run_command(&root, &args).await;
                             let _ = tx.send(ShellCallResult {
+                                gen_id: session_gen,
                                 tool_call_id,
                                 output,
                             });
@@ -903,6 +933,9 @@ impl AppState {
         }
 
         while let Ok(oauth_res) = self.oauth_rx.try_recv() {
+            if oauth_res.gen_id != self.oauth_gen {
+                continue;
+            }
             self.oauth_in_flight = None;
             self.ext_view.loading_label = None;
             match oauth_res.result {
@@ -1046,6 +1079,9 @@ impl AppState {
         }
 
         while let Ok(res) = self.readonly_tool_rx.try_recv() {
+            if res.gen_id != self.session_gen {
+                continue;
+            }
             self.readonly_tool_running = None;
             self.runner.policy = res.updated_policy;
             self.runner.last_snapshots = res.updated_snapshots;
@@ -1060,6 +1096,9 @@ impl AppState {
         }
 
         while let Ok(sh_res) = self.shell_call_rx.try_recv() {
+            if sh_res.gen_id != self.session_gen {
+                continue;
+            }
             self.shell_call_running = false;
             self.runner.history.push(crate::provider::Message::tool_result(
                 sh_res.tool_call_id,
@@ -1071,6 +1110,9 @@ impl AppState {
         }
 
         while let Ok(call_res) = self.mcp_call_rx.try_recv() {
+            if call_res.gen_id != self.session_gen {
+                continue;
+            }
             self.mcp_call_running = false;
             if let Some((tc_id, tc_name)) = call_res.native_tool_call {
                 let content = match call_res.result {
@@ -1213,78 +1255,92 @@ impl AppState {
                     self.refresh_budget();
 
                     if !resp.proposals.is_empty() {
-                        let (valid, blocked) = validate_batch_with_options(
-                            &self.runner.policy,
-                            &self.runner.last_snapshots,
-                            &resp.proposals,
-                            true,
-                        );
-                        if self.auto_approve_all && !valid.is_empty() {
-                            let mut panel = ReviewPanelState::new(valid, blocked);
-                            for item in &mut panel.items {
-                                item.decision = crate::ui::review::ReviewDecision::Accepted;
-                            }
-                            let report = apply_reviewed_changes(&self.runner.policy, &panel);
-                            let applied = report.applied_files();
-                            let undo_batch = report.undo_entries(&panel);
-                            if !undo_batch.is_empty() {
-                                self.undo_stack.push(undo_batch);
-                            }
-                            if let Some(sid) = self.session_id {
-                                let _ = self.store.record_diff_decisions(
-                                    &mut self.runner,
-                                    sid,
-                                    report.to_decision_records(&panel),
+                        if self.agent_mode == AgentMode::Plan {
+                            self.status_notice =
+                                "Mode PLAN (read-only): usulan edit file diabaikan.".into();
+                        } else {
+                            let (valid, blocked) = validate_batch_with_options(
+                                &self.runner.policy,
+                                &self.runner.last_snapshots,
+                                &resp.proposals,
+                                true,
+                            );
+                            if self.auto_approve_all && !valid.is_empty() {
+                                let mut panel = ReviewPanelState::new(valid, blocked);
+                                for item in &mut panel.items {
+                                    item.decision = crate::ui::review::ReviewDecision::Accepted;
+                                }
+                                let report = apply_reviewed_changes(&self.runner.policy, &panel);
+                                let applied = report.applied_files();
+                                let undo_batch = report.undo_entries(&panel);
+                                if !undo_batch.is_empty() {
+                                    self.undo_stack.push(undo_batch);
+                                }
+                                if let Some(sid) = self.session_id {
+                                    let _ = self.store.record_diff_decisions(
+                                        &mut self.runner,
+                                        sid,
+                                        report.to_decision_records(&panel),
+                                    );
+                                }
+                                self.status_notice = if !applied.is_empty() {
+                                    format!("YOLO menerapkan diff: {}", applied.join(", "))
+                                } else {
+                                    "Tidak ada perubahan diterapkan.".into()
+                                };
+                            } else {
+                                let valid_count = valid.len();
+                                self.review = Some(ReviewPanelState::new(valid, blocked));
+                                self.view = ActiveView::Review;
+                                self.status_notice = format!(
+                                    "{valid_count} usulan diff siap ditinjau (a: terima, r: tolak, Enter: terapkan)"
                                 );
                             }
-                            self.status_notice = if !applied.is_empty() {
-                                format!("YOLO menerapkan diff: {}", applied.join(", "))
-                            } else {
-                                "Tidak ada perubahan diterapkan.".into()
-                            };
-                        } else {
-                            let valid_count = valid.len();
-                            self.review = Some(ReviewPanelState::new(valid, blocked));
-                            self.view = ActiveView::Review;
-                            self.status_notice = format!(
-                                "{valid_count} usulan diff siap ditinjau (a: terima, r: tolak, Enter: terapkan)"
-                            );
                         }
                     } else if let Some(req) = resp.tool_calls.first().cloned() {
-                        let active_srv = self
-                            .extensions
-                            .effective_mcp_servers()
-                            .into_iter()
-                            .find(|s| s.enabled && s.id == req.server_id);
-                        if let Some(srv) = active_srv {
-                            if self.auto_approve_all {
-                                self.mcp_call_running = true;
-                                self.status_notice = format!(
-                                    "Menjalankan tool MCP '{}.{}' (YOLO)...",
-                                    req.server_id, req.tool_name
-                                );
-                                let tx = self.mcp_call_tx.clone();
-                                tokio::spawn(async move {
-                                    let result =
-                                        call_mcp_tool(&srv, &req.tool_name, req.arguments).await;
-                                    let _ = tx.send(McpCallResult {
-                                        server_id: req.server_id,
-                                        tool_name: req.tool_name,
-                                        native_tool_call: None,
-                                        result,
-                                    });
-                                });
-                            } else {
-                                self.pending_mcp_call = Some((srv, req));
-                                self.status_notice =
-                                    "Model meminta eksekusi tool MCP — tekan [y] untuk setuju atau [n] tolak."
-                                        .into();
-                            }
-                        } else {
+                        if self.agent_mode == AgentMode::Plan {
                             self.status_notice = format!(
-                                "Model meminta MCP '{}' yang tidak aktif/terpasang.",
-                                req.server_id
+                                "Mode PLAN (read-only): pemanggilan MCP '{}.{}' diblokir.",
+                                req.server_id, req.tool_name
                             );
+                        } else {
+                            let active_srv = self
+                                .extensions
+                                .effective_mcp_servers()
+                                .into_iter()
+                                .find(|s| s.enabled && s.id == req.server_id);
+                            if let Some(srv) = active_srv {
+                                if self.auto_approve_all {
+                                    self.mcp_call_running = true;
+                                    self.status_notice = format!(
+                                        "Menjalankan tool MCP '{}.{}' (YOLO)...",
+                                        req.server_id, req.tool_name
+                                    );
+                                    let tx = self.mcp_call_tx.clone();
+                                    let session_gen = self.session_gen;
+                                    tokio::spawn(async move {
+                                        let result =
+                                            call_mcp_tool(&srv, &req.tool_name, req.arguments).await;
+                                        let _ = tx.send(McpCallResult {
+                                            gen_id: session_gen,
+                                            server_id: req.server_id,
+                                            tool_name: req.tool_name,
+                                            native_tool_call: None,
+                                            result,
+                                        });
+                                    });
+                                } else {
+                                    self.pending_mcp_call = Some((srv, req));
+                                    self.status_notice =
+                                        "Model meminta eksekusi tool MCP — tekan [y] untuk setuju atau [n] tolak."
+                                            .into();
+                                }
+                            } else {
+                                self.status_notice = format!(
+                                    "Model meminta MCP '{}' yang tidak aktif/terpasang.",
+                                    req.server_id
+                                );
+                            }
                         }
                     } else {
                         self.status_notice = format!("Selesai dari {}", resp.model_ref);
@@ -1677,6 +1733,31 @@ impl AppState {
         self.start_user_task(raw);
     }
 
+    fn drain_pending_tool_queue_cancelled(&mut self) {
+        while let Some(rem) = self.pending_tool_queue.pop_front() {
+            self.runner.history.push(crate::provider::Message::tool_result(
+                rem.id,
+                rem.name,
+                "Dibatalkan oleh pengguna.",
+            ));
+        }
+    }
+
+    fn cancel_discovery_in_flight(&mut self) {
+        if let Some(handle) = self.discovery_in_flight.take() {
+            handle.cancel();
+            self.discovery_gen = self.discovery_gen.wrapping_add(1);
+        }
+    }
+
+    fn cancel_oauth_in_flight(&mut self) {
+        if let Some(handle) = self.oauth_in_flight.take() {
+            handle.cancel();
+            self.oauth_gen = self.oauth_gen.wrapping_add(1);
+            self.ext_view.loading_label = None;
+        }
+    }
+
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             if let Some((handle, _)) = self.in_flight.take() {
@@ -1686,11 +1767,14 @@ impl AppState {
                 self.pending_tool_queue.clear();
                 self.pending_tool_approval = None;
                 self.status_notice = "Permintaan dibatalkan".into();
-            } else if let Some(handle) = self.discovery_in_flight.take() {
-                handle.cancel();
-                self.discovery_gen = self.discovery_gen.wrapping_add(1);
+            } else if self.discovery_in_flight.is_some() {
+                self.cancel_discovery_in_flight();
                 self.provider_wizard
                     .set_error("Pemuatan model dibatalkan.".into());
+            } else if self.oauth_in_flight.is_some() {
+                self.cancel_oauth_in_flight();
+                self.ext_view.notice = Some("Login OAuth dibatalkan.".into());
+                self.status_notice = "Login OAuth dibatalkan.".into();
             } else if let Some(pending) = self.pending_tool_approval.take() {
                 match pending {
                     PendingToolApproval::Write(action) => {
@@ -1709,7 +1793,7 @@ impl AppState {
                         ));
                     }
                 }
-                self.pending_tool_queue.clear();
+                self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Persetujuan tool dibatalkan.".into();
             } else if let Some((_, req)) = self.pending_mcp_call.take() {
                 if let Some((tc_id, tc_name)) = self.pending_mcp_native_call.take() {
@@ -1719,7 +1803,7 @@ impl AppState {
                         "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
                     ));
                 }
-                self.pending_tool_queue.clear();
+                self.drain_pending_tool_queue_cancelled();
                 self.status_notice = format!(
                     "Pemanggilan tool MCP '{}.{}' dibatalkan.",
                     req.server_id, req.tool_name
@@ -1830,6 +1914,7 @@ impl AppState {
                         self.status_notice = format!("Menjalankan: {command}");
                         let root = self.runner.policy.root().to_path_buf();
                         let tx = self.shell_call_tx.clone();
+                        let session_gen = self.session_gen;
                         let mut args = serde_json::json!({"command": command});
                         if let Some(secs) = timeout_secs {
                             args["timeout_secs"] = serde_json::json!(secs);
@@ -1837,6 +1922,7 @@ impl AppState {
                         tokio::spawn(async move {
                             let output = exec_run_command(&root, &args).await;
                             let _ = tx.send(ShellCallResult {
+                                gen_id: session_gen,
                                 tool_call_id,
                                 output,
                             });
@@ -1876,9 +1962,11 @@ impl AppState {
                         req.server_id, req.tool_name
                     );
                     let tx = self.mcp_call_tx.clone();
+                    let session_gen = self.session_gen;
                     tokio::spawn(async move {
                         let result = call_mcp_tool(&srv, &req.tool_name, req.arguments).await;
                         let _ = tx.send(McpCallResult {
+                            gen_id: session_gen,
                             server_id: req.server_id,
                             tool_name: req.tool_name,
                             native_tool_call,
@@ -1942,21 +2030,29 @@ impl AppState {
 
         match code {
             KeyCode::F(2) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.picker = ContextPickerState::from_policy(&self.runner.policy);
                 self.refresh_payload_preview();
                 self.view = ActiveView::Files;
                 return;
             }
             KeyCode::F(3) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.view = ActiveView::Review;
                 return;
             }
             KeyCode::F(4) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.refresh_budget();
                 self.view = ActiveView::Budget;
                 return;
             }
             KeyCode::F(5) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.provider_wizard = ProviderWizardState::open_form(
                     &self.registry,
                     &self.runner.active_model.provider,
@@ -1965,28 +2061,38 @@ impl AppState {
                 return;
             }
             KeyCode::F(6) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.open_models_view();
                 return;
             }
             KeyCode::F(7) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.extensions.reload_oauth_store();
                 self.ext_view.switch_tab(ExtensionsTab::McpMarket);
                 self.view = ActiveView::Extensions;
                 return;
             }
             KeyCode::F(8) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.extensions.reload_oauth_store();
                 self.ext_view.switch_tab(ExtensionsTab::Plugins);
                 self.view = ActiveView::Extensions;
                 return;
             }
             KeyCode::F(9) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.extensions.reload_oauth_store();
                 self.ext_view.switch_tab(ExtensionsTab::Skills);
                 self.view = ActiveView::Extensions;
                 return;
             }
             KeyCode::F(10) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
                 self.open_sessions_view();
                 return;
             }
@@ -2000,9 +2106,8 @@ impl AppState {
             match action {
                 ExtensionsAction::None => {}
                 ExtensionsAction::Close => {
-                    if let Some(handle) = self.oauth_in_flight.take() {
-                        handle.cancel();
-                        self.ext_view.loading_label = None;
+                    if self.oauth_in_flight.is_some() {
+                        self.cancel_oauth_in_flight();
                         self.status_notice = "Login OAuth dibatalkan.".into();
                     }
                     self.view = ActiveView::Chat;
@@ -2040,9 +2145,9 @@ impl AppState {
                     install_mcp,
                     install_plugin_id,
                 } => {
-                    if let Some(prev) = self.oauth_in_flight.take() {
-                        prev.cancel();
-                    }
+                    self.cancel_oauth_in_flight();
+                    self.oauth_gen = self.oauth_gen.wrapping_add(1);
+                    let oauth_gen = self.oauth_gen;
                     let (handle, mut signal) = cancel_pair();
                     self.oauth_in_flight = Some(handle);
                     let tx = self.oauth_tx.clone();
@@ -2053,6 +2158,7 @@ impl AppState {
                             res = run_oauth_pkce_flow(&oauth, resource_url.as_deref(), true) => res,
                         };
                         let _ = tx.send(OAuthLoginResult {
+                            gen_id: oauth_gen,
                             label,
                             install_mcp: install_mcp.map(|b| *b),
                             install_plugin_id,
@@ -2231,7 +2337,10 @@ impl AppState {
                             self.input_cursor = self.input.chars().count();
                         }
                     }
-                    KeyCode::Char(c) => {
+                    KeyCode::Char(c)
+                        if !modifiers.contains(KeyModifiers::CONTROL)
+                            && !modifiers.contains(KeyModifiers::ALT) =>
+                    {
                         let byte_idx = char_to_byte_idx(&self.input, self.input_cursor);
                         self.input.insert(byte_idx, c);
                         self.input_cursor += 1;

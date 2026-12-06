@@ -283,6 +283,13 @@ impl ExtensionsViewState {
         if self.modal.is_some() {
             return self.handle_modal_key(code, modifiers, mgr);
         }
+        if self.loading_label.is_some() {
+            return if code == KeyCode::Esc {
+                ExtensionsAction::Close
+            } else {
+                ExtensionsAction::None
+            };
+        }
 
         if code == KeyCode::Esc {
             if !self.filter.is_empty() {
@@ -483,8 +490,12 @@ impl ExtensionsViewState {
                     }
                     return ExtensionsAction::None;
                 }
+                let oauth_connected = entry
+                    .oauth
+                    .as_ref()
+                    .is_some_and(|o| mgr.is_oauth_connected(&o.provider_id));
                 if let Some(oauth) = entry.oauth.clone() {
-                    if !mgr.is_oauth_connected(&oauth.provider_id) {
+                    if !oauth_connected {
                         let has_env = !entry.required_env.is_empty()
                             && entry
                                 .required_env
@@ -509,12 +520,16 @@ impl ExtensionsViewState {
                         }
                     }
                 }
-                let missing: Vec<String> = entry
-                    .required_env
-                    .iter()
-                    .filter(|var| crate::extensions::resolve_secret_env(var).is_none())
-                    .cloned()
-                    .collect();
+                let missing: Vec<String> = if oauth_connected {
+                    Vec::new()
+                } else {
+                    entry
+                        .required_env
+                        .iter()
+                        .filter(|var| crate::extensions::resolve_secret_env(var).is_none())
+                        .cloned()
+                        .collect()
+                };
                 if !missing.is_empty() {
                     self.modal = Some(ExtensionsModal::EnvSecretPrompt {
                         entry: Box::new(entry),
@@ -1100,9 +1115,7 @@ pub fn render_extensions_panel(
                             Style::default().fg(SLATE_LIGHT),
                         )));
                         for var in &e.required_env {
-                            let ok = std::env::var(var)
-                                .map(|v| !v.trim().is_empty())
-                                .unwrap_or(false);
+                            let ok = crate::extensions::resolve_secret_env(var).is_some();
                             lines.push(Line::from(Span::styled(
                                 format!(
                                     "  • {var} [{}]",
@@ -1437,13 +1450,6 @@ fn render_detail_box(
                 .add_modifier(Modifier::BOLD),
         )));
     }
-    if let Some(msg) = notice {
-        lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!("  {msg}"),
-            Style::default().fg(Color::Yellow),
-        )));
-    }
 
     let widget = Paragraph::new(lines)
         .wrap(Wrap { trim: false })
@@ -1588,4 +1594,25 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
                 .title(title),
         );
     frame.render_widget(widget, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loading_spinner_blocks_list_mutation_keys_except_esc() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
+        let mut state = ExtensionsViewState::open(ExtensionsTab::McpMarket);
+        state.loading_label = Some("Loading...".into());
+        assert!(matches!(
+            state.handle_key(KeyCode::Enter, KeyModifiers::NONE, &mut mgr),
+            ExtensionsAction::None
+        ));
+        assert!(matches!(
+            state.handle_key(KeyCode::Esc, KeyModifiers::NONE, &mut mgr),
+            ExtensionsAction::Close
+        ));
+    }
 }

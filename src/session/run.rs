@@ -284,11 +284,18 @@ impl SessionRunner {
         };
 
         self.history.push(user_msg);
-        self.history.push_assistant(
-            response.text.clone(),
-            response.proposals.clone(),
-            response.model_ref.clone(),
-        );
+        self.history.push(crate::provider::Message {
+            role: crate::provider::Role::Assistant,
+            text: response.text.clone(),
+            context_paths: Vec::new(),
+            proposals: response.proposals.clone(),
+            decisions: Vec::new(),
+            model_ref: Some(response.model_ref.clone()),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            tool_name: None,
+            thinking_blocks: response.thinking_blocks.clone(),
+        });
         self.last_snapshots = snapshots;
 
         Ok(response)

@@ -320,6 +320,13 @@ impl ContextPolicy {
                 continue;
             };
             let is_dir = meta.file_type().is_dir();
+            #[cfg(windows)]
+            let is_reparse_point = {
+                use std::os::windows::fs::MetadataExt;
+                (meta.file_attributes() & 0x0400) != 0
+            };
+            #[cfg(not(windows))]
+            let is_reparse_point = false;
             let rel_approx = path
                 .strip_prefix(&self.root)
                 .map(normalize_rel_path)
@@ -328,7 +335,9 @@ impl ContextPolicy {
                 continue;
             }
             if is_dir {
-                self.walk_dir(&path, gitignore, out);
+                if !is_reparse_point {
+                    self.walk_dir(&path, gitignore, out);
+                }
             } else if let Ok((_, rel)) = self.validate_candidate(&path) {
                 if !is_sensitive_rel_path(&rel) {
                     out.push(rel);

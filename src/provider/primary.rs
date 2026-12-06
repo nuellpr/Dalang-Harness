@@ -37,7 +37,7 @@ impl fmt::Debug for PrimaryProvider {
 
 fn first_non_empty_env(vars: &[&str]) -> Option<String> {
     for var in vars {
-        if let Ok(val) = std::env::var(var) {
+        if let Some(val) = crate::extensions::resolve_secret_env(var) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
                 return Some(trimmed.to_string());
@@ -154,9 +154,17 @@ struct ChatCompletionRequest<'a> {
     stream_options: Option<StreamOptions>,
 }
 
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatStreamChunk {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     choices: Vec<ChatStreamChoice>,
     #[serde(default)]
     usage: Option<OpenAiUsage>,
@@ -164,7 +172,7 @@ struct ChatStreamChunk {
 
 #[derive(Debug, Deserialize)]
 struct ChatStreamChoice {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     delta: ChatStreamDelta,
 }
 
@@ -172,7 +180,7 @@ struct ChatStreamChoice {
 struct ChatStreamDelta {
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     tool_calls: Vec<ChatStreamToolCallDelta>,
 }
 
@@ -211,7 +219,7 @@ struct ChatChoice {
 #[derive(Debug, Deserialize)]
 struct ChatChoiceMessage {
     content: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     tool_calls: Vec<OpenAiToolCallWire>,
 }
 
@@ -376,7 +384,7 @@ fn apply_stream_tool_deltas(
 
 fn extract_stream_error(payload: &str) -> Option<String> {
     let val = serde_json::from_str::<serde_json::Value>(payload).ok()?;
-    let err = val.get("error")?;
+    let err = val.get("error").filter(|v| !v.is_null())?;
     let msg = err
         .get("message")
         .and_then(|v| v.as_str())
@@ -1010,5 +1018,38 @@ mod tests {
             }],
         );
         assert!(accum.is_empty());
+    }
+
+    #[tokio::test]
+    async fn handles_null_tool_calls_and_null_error_in_sse() {
+        let server = MockServer::start().await;
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Halo \",\"tool_calls\":null}}],\"error\":null}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"dunia\",\"tool_calls\":null}}],\"error\":null}\n\n",
+            "data: [DONE]\n\n"
+        );
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(sse),
+            )
+            .mount(&server)
+            .await;
+
+        let adapter = PrimaryProvider::with_config("key", server.uri(), 50_000).unwrap();
+        let req = ProviderRequest {
+            request_ref: "r-nulls".into(),
+            model: ModelRef::new("openai", "gpt-4o-mini"),
+            history: vec![Message::user("halo", vec![])],
+            context_files: vec![],
+            reasoning_effort: None,
+            system_preamble: None,
+            tools: vec![],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let resp = adapter.send_stream(&req, tx).await.unwrap();
+        assert_eq!(resp.text, "Halo dunia");
     }
 }

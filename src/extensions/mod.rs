@@ -19,19 +19,18 @@ fn secret_overlay() -> &'static RwLock<HashMap<String, String>> {
     SESSION_SECRET_OVERLAY.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-/// Resolves an environment secret from process env or the in-memory session overlay
-/// (avoids calling `std::env::set_var` in a multi-threaded async runtime).
+/// Resolves an environment secret from the in-memory session overlay first, then process env
+/// (avoids calling `std::env::set_var` in a multi-threaded async runtime and prevents stale startup env shadowing).
 pub fn resolve_secret_env(key: &str) -> Option<String> {
-    if let Ok(v) = std::env::var(key) {
-        if !v.trim().is_empty() {
-            return Some(v);
-        }
-    }
-    secret_overlay()
+    if let Some(v) = secret_overlay()
         .read()
         .ok()
         .and_then(|map| map.get(key).cloned())
         .filter(|v| !v.trim().is_empty())
+    {
+        return Some(v);
+    }
+    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
 }
 
 pub(crate) fn set_secret_overlay(key: &str, value: &str) {
@@ -1257,5 +1256,12 @@ mod tests {
             vercel.oauth.as_ref().map(|o| o.provider_id.as_str()),
             Some("vercel")
         );
+    }
+
+    #[test]
+    fn secret_overlay_overrides_process_env() {
+        let key = "DALANG_TEST_OVERLAY_PRECEDENCE_KEY";
+        set_secret_overlay(key, "new-rotated-secret");
+        assert_eq!(resolve_secret_env(key).as_deref(), Some("new-rotated-secret"));
     }
 }

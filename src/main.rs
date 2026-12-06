@@ -401,10 +401,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
     } else {
         AgentMode::Build
     };
-    let mut preamble_parts = vec![
-        build_agent_system_prompt_for_mode(&runner.policy, active_mode),
-        SessionRunner::default_proposal_guidance().to_string(),
-    ];
+    let mut preamble_parts = vec![build_agent_system_prompt_for_mode(&runner.policy, active_mode)];
+    if active_mode == AgentMode::Build {
+        preamble_parts.push(SessionRunner::default_proposal_guidance().to_string());
+    }
     if let Some(ext) = extensions.build_system_preamble() {
         preamble_parts.push(ext);
     }
@@ -473,7 +473,13 @@ async fn async_main(cli: Cli, root: PathBuf) {
 
     if let Some(new_model) = requested_model {
         if new_model != runner.active_model && !runner.history.is_empty() {
-            let confirmation = prepare_model_switch(&runner, new_model, adapter.as_ref());
+            let confirmation = match prepare_model_switch(&runner, new_model, adapter.as_ref()) {
+                Ok(conf) => conf,
+                Err(err) => {
+                    eprintln!("Gagal membaca file konteks untuk pindah model: {err}");
+                    std::process::exit(1);
+                }
+            };
             if cli.print_mode {
                 eprintln!(
                     "Perpindahan model ({} -> {}) pada sesi dengan riwayat memerlukan konfirmasi interaktif. Gunakan --new-session atau jalankan tanpa -p.",
@@ -739,7 +745,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             if allow {
                                 match action.apply(&runner.policy) {
                                     Ok((msg, _)) => {
-                                        println!("Perubahan diterapkan: {rel}");
+                                        info_println!("Perubahan diterapkan: {rel}");
                                         msg
                                     }
                                     Err(err) => {
@@ -810,52 +816,56 @@ async fn async_main(cli: Cli, root: PathBuf) {
 
     if let Some(response) = final_response {
         if !response.proposals.is_empty() {
-            let (valid, blocked) = validate_batch_with_options(
-                &runner.policy,
-                &runner.last_snapshots,
-                &response.proposals,
-                true,
-            );
-            for (path, err) in &blocked {
-                eprintln!("Usulan ditolak untuk '{path}': {err}");
-            }
-            let mut panel = ReviewPanelState::new(valid, blocked);
-            for item in &mut panel.items {
-                if auto_edit {
-                    item.decision = ReviewDecision::Accepted;
-                    continue;
-                }
-                if cli.print_mode {
-                    item.decision = ReviewDecision::Rejected;
-                    continue;
-                }
-                println!(
-                    "\n=== Diff: {} ===\n{}",
-                    item.proposal.relative_path, item.proposal.unified_diff
+            if active_mode == AgentMode::Plan {
+                info_println!("Mode PLAN (read-only): usulan diff diabaikan.");
+            } else {
+                let (valid, blocked) = validate_batch_with_options(
+                    &runner.policy,
+                    &runner.last_snapshots,
+                    &response.proposals,
+                    true,
                 );
-                let ans = read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
-                item.decision = if ans.eq_ignore_ascii_case("y") {
-                    ReviewDecision::Accepted
-                } else {
-                    ReviewDecision::Rejected
-                };
-            }
-            let report = apply_reviewed_changes(&runner.policy, &panel);
-            let applied = report.applied_files();
-            if !applied.is_empty() {
-                println!("Perubahan diterapkan: {}", applied.join(", "));
-            } else if report.failed_files().is_empty() {
-                println!("Tidak ada perubahan diterapkan.");
-            }
-            for (path, err) in report.failed_files() {
-                eprintln!("Gagal menerapkan '{path}': {err}");
-            }
-            if let Some(sid) = existing_session_id {
-                let _ = store.record_diff_decisions(
-                    &mut runner,
-                    sid,
-                    report.to_decision_records(&panel),
-                );
+                for (path, err) in &blocked {
+                    eprintln!("Usulan ditolak untuk '{path}': {err}");
+                }
+                let mut panel = ReviewPanelState::new(valid, blocked);
+                for item in &mut panel.items {
+                    if auto_edit {
+                        item.decision = ReviewDecision::Accepted;
+                        continue;
+                    }
+                    if cli.print_mode {
+                        item.decision = ReviewDecision::Rejected;
+                        continue;
+                    }
+                    println!(
+                        "\n=== Diff: {} ===\n{}",
+                        item.proposal.relative_path, item.proposal.unified_diff
+                    );
+                    let ans = read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
+                    item.decision = if ans.eq_ignore_ascii_case("y") {
+                        ReviewDecision::Accepted
+                    } else {
+                        ReviewDecision::Rejected
+                    };
+                }
+                let report = apply_reviewed_changes(&runner.policy, &panel);
+                let applied = report.applied_files();
+                if !applied.is_empty() {
+                    info_println!("Perubahan diterapkan: {}", applied.join(", "));
+                } else if report.failed_files().is_empty() {
+                    info_println!("Tidak ada perubahan diterapkan.");
+                }
+                for (path, err) in report.failed_files() {
+                    eprintln!("Gagal menerapkan '{path}': {err}");
+                }
+                if let Some(sid) = existing_session_id {
+                    let _ = store.record_diff_decisions(
+                        &mut runner,
+                        sid,
+                        report.to_decision_records(&panel),
+                    );
+                }
             }
         }
         let _ = project_id;

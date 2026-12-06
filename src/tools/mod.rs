@@ -667,29 +667,29 @@ pub fn exec_search_files(policy: &ContextPolicy, args: &Value) -> String {
     let all: Vec<String> = policy
         .discover_project_files()
         .into_iter()
+        .filter(|rel| {
+            if !prefix.is_empty() && prefix != "." {
+                let pfx_slash = format!("{prefix}/");
+                if rel != &prefix && !rel.starts_with(&pfx_slash) {
+                    return false;
+                }
+            }
+            if let Some(glob) = file_glob {
+                let file_name = Path::new(rel)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(rel);
+                if !matches_simple_glob(glob, file_name) && !matches_simple_glob(glob, rel) {
+                    return false;
+                }
+            }
+            !is_sensitive_rel_path(rel)
+        })
         .take(2000)
         .collect();
     let mut matches = Vec::new();
     let mut hit_count = 0usize;
     for rel in all {
-        if !prefix.is_empty() && prefix != "." {
-            let pfx_slash = format!("{prefix}/");
-            if rel != prefix && !rel.starts_with(&pfx_slash) {
-                continue;
-            }
-        }
-        if let Some(glob) = file_glob {
-            let file_name = Path::new(&rel)
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&rel);
-            if !matches_simple_glob(glob, file_name) && !matches_simple_glob(glob, &rel) {
-                continue;
-            }
-        }
-        if is_sensitive_rel_path(&rel) {
-            continue;
-        }
         let Ok((canonical, _)) = policy.validate_candidate(Path::new(&rel)) else {
             continue;
         };
@@ -1033,7 +1033,7 @@ pub async fn exec_run_command(root: &Path, args: &Value) -> String {
             cmd.env_remove(&k);
         }
     }
-    cmd.current_dir(root)
+    cmd.current_dir(normalize_windows_cwd(root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1051,15 +1051,17 @@ pub async fn exec_run_command(root: &Path, args: &Value) -> String {
     let run_fut = async {
         let out_fut = async {
             let mut buf = Vec::new();
-            if let Some(out) = stdout_pipe {
-                let _ = out.take(MAX_PIPE_READ).read_to_end(&mut buf).await;
+            if let Some(mut out) = stdout_pipe {
+                let _ = (&mut out).take(MAX_PIPE_READ).read_to_end(&mut buf).await;
+                let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
             }
             buf
         };
         let err_fut = async {
             let mut buf = Vec::new();
-            if let Some(err) = stderr_pipe {
-                let _ = err.take(MAX_PIPE_READ).read_to_end(&mut buf).await;
+            if let Some(mut err) = stderr_pipe {
+                let _ = (&mut err).take(MAX_PIPE_READ).read_to_end(&mut buf).await;
+                let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
             }
             buf
         };
@@ -1120,10 +1122,25 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
     let _ = child.wait().await;
 }
 
+fn normalize_windows_cwd(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str() {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                return std::path::PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = s.strip_prefix(r"\\?\") {
+                return std::path::PathBuf::from(rest);
+            }
+        }
+    }
+    path.to_path_buf()
+}
+
 fn run_git_readonly(root: &Path, args: &[&str]) -> String {
     let mut cmd = std::process::Command::new("git");
     cmd.args(args)
-        .current_dir(root)
+        .current_dir(normalize_windows_cwd(root))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -1145,6 +1162,7 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
             let _ = p.take((MAX_COMMAND_OUTPUT_CHARS * 4) as u64).read_to_end(&mut buf);
+            let _ = std::io::copy(p, &mut std::io::sink());
         }
         buf
     });
@@ -1152,6 +1170,7 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stderr_pipe {
             let _ = p.take(64 * 1024).read_to_end(&mut buf);
+            let _ = std::io::copy(p, &mut std::io::sink());
         }
         buf
     });
@@ -1558,5 +1577,47 @@ mod tests {
             &serde_json::json!({"path": "a.txt", "start_line": u64::MAX}),
         );
         assert!(out.contains("di luar jangkauan"));
+    }
+
+    #[test]
+    fn normalize_windows_cwd_strips_verbatim_prefix() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                normalize_windows_cwd(Path::new(r"\\?\D:\Dalang Harness")),
+                std::path::PathBuf::from(r"D:\Dalang Harness")
+            );
+            assert_eq!(
+                normalize_windows_cwd(Path::new(r"\\?\UNC\server\share\proj")),
+                std::path::PathBuf::from(r"\\server\share\proj")
+            );
+        }
+        assert_eq!(
+            normalize_windows_cwd(Path::new("relative/dir")),
+            std::path::PathBuf::from("relative/dir")
+        );
+    }
+
+    #[test]
+    fn exec_search_files_filters_before_2000_cap() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir_all(root.join("aaa")).unwrap();
+        for i in 0..2050 {
+            fs::write(root.join("aaa").join(format!("f_{i:04}.txt")), "other\n").unwrap();
+        }
+        fs::create_dir_all(root.join("zzz")).unwrap();
+        fs::write(root.join("zzz").join("target.rs"), "let magic_needle = 42;\n").unwrap();
+
+        let policy = ContextPolicy::new(&root).unwrap();
+        let out = exec_search_files(
+            &policy,
+            &serde_json::json!({
+                "query": "magic_needle",
+                "path": "zzz",
+                "file_glob": "*.rs"
+            }),
+        );
+        assert!(out.contains("zzz/target.rs:1:"));
     }
 }
