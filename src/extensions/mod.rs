@@ -84,10 +84,16 @@ fn backfill_curated_mcp_defaults(
         }
     }
     if server.id == "sqlite" {
-        if let crate::extensions::mcp::McpTransport::Stdio { args, .. } = &mut server.transport {
-            if args.len() == 1 && args[0] == "mcp-server-sqlite" {
-                args.push("--db-path".into());
-                args.push(".dalang/state.db".into());
+        if let crate::extensions::mcp::McpTransport::Stdio { command, args } =
+            &mut server.transport
+        {
+            if command == "uvx" && args.first().map(String::as_str) == Some("mcp-server-sqlite") {
+                *command = "npx".into();
+                *args = vec![
+                    "-y".into(),
+                    "mcp-server-sqlite-npx".into(),
+                    ".dalang/state.db".into(),
+                ];
             }
         }
     }
@@ -1286,10 +1292,10 @@ mod tests {
         assert_eq!(
             legacy_sqlite.transport,
             crate::extensions::mcp::McpTransport::Stdio {
-                command: "uvx".into(),
+                command: "npx".into(),
                 args: vec![
-                    "mcp-server-sqlite".into(),
-                    "--db-path".into(),
+                    "-y".into(),
+                    "mcp-server-sqlite-npx".into(),
                     ".dalang/state.db".into(),
                 ],
             }

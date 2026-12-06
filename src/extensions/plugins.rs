@@ -166,10 +166,10 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
                     description: "Analisis database SQLite lokal.".into(),
                     category: "Cloud & Data".into(),
                     transport: McpTransport::Stdio {
-                        command: "uvx".into(),
+                        command: "npx".into(),
                         args: vec![
-                            "mcp-server-sqlite".into(),
-                            "--db-path".into(),
+                            "-y".into(),
+                            "mcp-server-sqlite-npx".into(),
                             ".dalang/state.db".into(),
                         ],
                     },

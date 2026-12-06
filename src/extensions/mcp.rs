@@ -428,10 +428,10 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             description: "Eksplorasi skema dan analisis tabel database SQLite lokal.".into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
-                command: "uvx".into(),
+                command: "npx".into(),
                 args: vec![
-                    "mcp-server-sqlite".into(),
-                    "--db-path".into(),
+                    "-y".into(),
+                    "mcp-server-sqlite-npx".into(),
                     ".dalang/state.db".into(),
                 ],
             },
@@ -1428,6 +1428,38 @@ async fn probe_mcp_http(
         .ok_or_else(|| "Respons tools/list tidak memuat array result.tools".into())
 }
 
+fn resolve_stdio_runtime_args(
+    args: &[String],
+    required_env: &[String],
+) -> Result<Vec<String>, String> {
+    let mut effective_args = args.to_vec();
+    if args
+        .iter()
+        .any(|a| a.contains("@modelcontextprotocol/server-postgres"))
+        && !args
+            .iter()
+            .any(|a| a.starts_with("postgres://") || a.starts_with("postgresql://"))
+    {
+        let env_var = required_env
+            .first()
+            .map(String::as_str)
+            .unwrap_or("POSTGRES_URL");
+        let url = crate::extensions::resolve_secret_env(env_var)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "MCP PostgreSQL memerlukan env {env_var} (mis. postgresql://user:pass@host:5432/db)."
+                )
+            })?;
+        if has_shell_metachars(&url) {
+            return Err(format!("Nilai {env_var} mengandung karakter tidak diizinkan."));
+        }
+        effective_args.push(url);
+    }
+    Ok(effective_args)
+}
+
 async fn probe_mcp_stdio(
     command: &str,
     args: &[String],
@@ -1435,24 +1467,25 @@ async fn probe_mcp_stdio(
     oauth: Option<&OAuthConfig>,
 ) -> Result<Vec<McpToolInfo>, String> {
     validate_stdio_command(command, args)?;
+    let effective_args = resolve_stdio_runtime_args(args, required_env)?;
     let mut cmd = {
         #[cfg(windows)]
         {
             let lower = command.to_ascii_lowercase();
             if !lower.ends_with(".exe") && !command.contains('\\') && !command.contains('/') {
                 let mut c = Command::new("cmd");
-                c.arg("/C").arg(command).args(args);
+                c.arg("/C").arg(command).args(&effective_args);
                 c
             } else {
                 let mut c = Command::new(command);
-                c.args(args);
+                c.args(&effective_args);
                 c
             }
         }
         #[cfg(not(windows))]
         {
             let mut c = Command::new(command);
-            c.args(args);
+            c.args(&effective_args);
             c
         }
     };
@@ -1737,24 +1770,25 @@ async fn call_mcp_tool_stdio(
     arguments: Value,
 ) -> Result<String, String> {
     validate_stdio_command(command, args)?;
+    let effective_args = resolve_stdio_runtime_args(args, required_env)?;
     let mut cmd = {
         #[cfg(windows)]
         {
             let lower = command.to_ascii_lowercase();
             if !lower.ends_with(".exe") && !command.contains('\\') && !command.contains('/') {
                 let mut c = Command::new("cmd");
-                c.arg("/C").arg(command).args(args);
+                c.arg("/C").arg(command).args(&effective_args);
                 c
             } else {
                 let mut c = Command::new(command);
-                c.args(args);
+                c.args(&effective_args);
                 c
             }
         }
         #[cfg(not(windows))]
         {
             let mut c = Command::new(command);
-            c.args(args);
+            c.args(&effective_args);
             c
         }
     };
@@ -2048,5 +2082,27 @@ rl.on("close",()=>process.exit(3));"#,
             .await
             .expect("stdio tool output");
         assert_eq!(out, "STDIN_KEPT_OPEN");
+    }
+
+    #[test]
+    fn resolve_stdio_runtime_args_appends_postgres_url_from_overlay() {
+        let base_args = vec!["-y".into(), "@modelcontextprotocol/server-postgres".into()];
+        let req_env = vec!["DALANG_TEST_POSTGRES_URL_ARG".into()];
+        let err = resolve_stdio_runtime_args(&base_args, &req_env).unwrap_err();
+        assert!(err.contains("DALANG_TEST_POSTGRES_URL_ARG"));
+
+        crate::extensions::set_secret_overlay(
+            "DALANG_TEST_POSTGRES_URL_ARG",
+            "postgresql://user:pass@127.0.0.1:5432/appdb",
+        );
+        let resolved = resolve_stdio_runtime_args(&base_args, &req_env).unwrap();
+        assert_eq!(
+            resolved,
+            vec![
+                "-y",
+                "@modelcontextprotocol/server-postgres",
+                "postgresql://user:pass@127.0.0.1:5432/appdb"
+            ]
+        );
     }
 }
