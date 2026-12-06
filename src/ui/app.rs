@@ -3250,4 +3250,237 @@ mod tests {
         state.delete_word_before_cursor();
         assert_eq!(state.input, "halo\u{00A0}");
     }
+
+    fn make_test_app_state(dir: &Path, plan_mode: bool) -> AppState {
+        let policy = ContextPolicy::new(dir).unwrap();
+        let runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        let store = SessionStore::open_in_memory().unwrap();
+        let registry = ProviderRegistry::load_from(dir.to_path_buf());
+        let extensions = ExtensionManager::load_from(dir.to_path_buf(), None, vec![]);
+        AppState::new(
+            runner,
+            store,
+            registry,
+            extensions,
+            None,
+            None,
+            false,
+            false,
+            plan_mode,
+        )
+    }
+
+    #[tokio::test]
+    async fn tui_f2_to_f10_shortcuts_switch_views_cancel_inflight_and_render_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+        let backend = ratatui::backend::TestBackend::new(120, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+        state.discovery_in_flight = Some(cancel_pair().0);
+        state.oauth_in_flight = Some(cancel_pair().0);
+        state.ext_view.loading_label = Some("Loading".into());
+
+        for fkey in [
+            KeyCode::F(2),
+            KeyCode::F(3),
+            KeyCode::F(4),
+            KeyCode::F(5),
+            KeyCode::F(6),
+            KeyCode::F(7),
+            KeyCode::F(8),
+            KeyCode::F(9),
+            KeyCode::F(10),
+        ] {
+            state.handle_key(fkey, KeyModifiers::NONE);
+            if fkey != KeyCode::F(6) {
+                assert!(state.discovery_in_flight.is_none());
+            }
+            assert!(state.oauth_in_flight.is_none());
+            assert!(state.ext_view.loading_label.is_none());
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+        }
+        assert!(state.discovery_gen > 0);
+        assert!(state.oauth_gen > 0);
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    }
+
+    #[test]
+    fn tui_ctrl_c_drains_pending_tool_queue_and_cancels_oauth_without_quitting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+
+        state.oauth_in_flight = Some(cancel_pair().0);
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(state.oauth_in_flight.is_none());
+        assert!(!state.should_quit);
+
+        state.pending_tool_approval = Some(PendingToolApproval::Shell {
+            tool_call_id: "tc1".into(),
+            command: "echo hi".into(),
+            timeout_secs: None,
+        });
+        state.pending_tool_queue.push_back(ToolCall {
+            id: "tc2".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a.rs"}),
+        });
+        state.pending_tool_queue.push_back(ToolCall {
+            id: "tc3".into(),
+            name: "list_files".into(),
+            arguments: serde_json::json!({}),
+        });
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(state.pending_tool_queue.is_empty());
+        assert!(!state.should_quit);
+        let tool_ids: Vec<&str> = state
+            .runner
+            .history
+            .messages()
+            .iter()
+            .filter(|m| m.role == crate::provider::Role::Tool)
+            .filter_map(|m| m.tool_call_id.as_deref())
+            .collect();
+        assert_eq!(tool_ids, vec!["tc1", "tc2", "tc3"]);
+
+        let dummy_srv = crate::extensions::mcp::McpServerConfig {
+            id: "vercel".into(),
+            name: "Vercel".into(),
+            description: String::new(),
+            category: "Dev".into(),
+            transport: crate::extensions::mcp::McpTransport::Http {
+                url: "https://mcp.vercel.com".into(),
+            },
+            required_env: vec![],
+            oauth: None,
+            enabled: true,
+            discovered_tools: vec![],
+        };
+        state.pending_mcp_call = Some((
+            dummy_srv,
+            crate::provider::McpToolCallRequest {
+                server_id: "vercel".into(),
+                tool_name: "list_teams".into(),
+                arguments: serde_json::json!({}),
+            },
+        ));
+        state.pending_mcp_native_call = Some(("m1".into(), "mcp__vercel__list_teams".into()));
+        state.pending_tool_queue.push_back(ToolCall {
+            id: "m2".into(),
+            name: "mcp__vercel__list_projects".into(),
+            arguments: serde_json::json!({}),
+        });
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(state.pending_tool_queue.is_empty());
+        assert!(!state.should_quit);
+        let tool_ids: Vec<&str> = state
+            .runner
+            .history
+            .messages()
+            .iter()
+            .filter(|m| m.role == crate::provider::Role::Tool)
+            .filter_map(|m| m.tool_call_id.as_deref())
+            .collect();
+        assert_eq!(tool_ids, vec!["tc1", "tc2", "tc3", "m1", "m2"]);
+    }
+
+    #[test]
+    fn tui_ctrl_and_alt_chars_do_not_insert_into_chat_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+        state.handle_key(KeyCode::Char('l'), KeyModifiers::CONTROL);
+        state.handle_key(KeyCode::Char('v'), KeyModifiers::CONTROL);
+        state.handle_key(KeyCode::Char('x'), KeyModifiers::ALT);
+        state.handle_key(KeyCode::Char('a'), KeyModifiers::NONE);
+        assert_eq!(state.input, "a");
+    }
+
+    #[test]
+    fn tui_plan_mode_blocks_proposals_and_fenced_mcp_and_drops_stale_gen_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), true);
+
+        state.in_flight = Some((cancel_pair().0, Instant::now()));
+        let gen_id = state.in_flight_gen;
+        let _ = state.result_tx.send(InFlightResult {
+            gen_id,
+            result: Ok(crate::provider::ProviderResponse {
+                request_ref: "r1".into(),
+                model_ref: "openai:gpt-4o-mini".into(),
+                text: "plan".into(),
+                proposals: vec![crate::provider::FileProposal {
+                    relative_path: "a.txt".into(),
+                    proposed_content: "x".into(),
+                    rationale: None,
+                }],
+                tool_calls: vec![],
+                native_tool_calls: vec![],
+                usage: crate::provider::TokenUsage::default(),
+                thinking_blocks: vec![],
+            }),
+        });
+        state.poll_async();
+        assert!(state.review.is_none());
+        assert!(state.status_notice.contains("PLAN"));
+
+        state.in_flight = Some((cancel_pair().0, Instant::now()));
+        let gen_id = state.in_flight_gen;
+        let _ = state.result_tx.send(InFlightResult {
+            gen_id,
+            result: Ok(crate::provider::ProviderResponse {
+                request_ref: "r2".into(),
+                model_ref: "openai:gpt-4o-mini".into(),
+                text: "mcp".into(),
+                proposals: vec![],
+                tool_calls: vec![crate::provider::McpToolCallRequest {
+                    server_id: "vercel".into(),
+                    tool_name: "list_teams".into(),
+                    arguments: serde_json::json!({}),
+                }],
+                native_tool_calls: vec![],
+                usage: crate::provider::TokenUsage::default(),
+                thinking_blocks: vec![],
+            }),
+        });
+        state.poll_async();
+        assert!(state.pending_mcp_call.is_none());
+        assert!(state.status_notice.contains("PLAN"));
+
+        let hist_len = state.runner.history.len();
+        state.reset_transient_session_state();
+        state.oauth_gen = 1;
+        state.ext_view.loading_label = Some("active".into());
+
+        let _ = state.readonly_tool_tx.send(ReadOnlyToolResult {
+            gen_id: 0,
+            tool_call_id: "stale_ro".into(),
+            tool_name: "read_file".into(),
+            output: "stale".into(),
+            updated_policy: state.runner.policy.clone(),
+            updated_snapshots: vec![],
+        });
+        let _ = state.shell_call_tx.send(ShellCallResult {
+            gen_id: 0,
+            tool_call_id: "stale_sh".into(),
+            output: "stale".into(),
+        });
+        let _ = state.mcp_call_tx.send(McpCallResult {
+            gen_id: 0,
+            server_id: "vercel".into(),
+            tool_name: "list_teams".into(),
+            native_tool_call: Some(("stale_mcp".into(), "mcp__vercel__list_teams".into())),
+            result: Ok("stale".into()),
+        });
+        let _ = state.oauth_tx.send(OAuthLoginResult {
+            gen_id: 0,
+            label: "Vercel".into(),
+            install_mcp: None,
+            install_plugin_id: None,
+            result: Err("Dibatalkan".into()),
+        });
+        state.poll_async();
+        assert_eq!(state.runner.history.len(), hist_len);
+        assert_eq!(state.ext_view.loading_label.as_deref(), Some("active"));
+    }
 }

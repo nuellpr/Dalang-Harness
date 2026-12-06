@@ -1615,4 +1615,27 @@ mod tests {
             ExtensionsAction::Close
         ));
     }
+
+    #[test]
+    fn oauth_connected_mcp_skips_required_env_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
+        mgr.save_oauth_token(crate::extensions::oauth::OAuthTokenRecord {
+            provider_id: "github".into(),
+            access_token: "gho_test_tok".into(),
+            refresh_token: None,
+            token_type: "Bearer".into(),
+            expires_at_epoch: None,
+            scopes: vec!["repo".into()],
+            token_url: None,
+            client_id: None,
+        })
+        .unwrap();
+
+        let mut state = ExtensionsViewState::open(ExtensionsTab::McpMarket);
+        state.filter = "github".into();
+        let action = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, &mut mgr);
+        assert!(state.modal.is_none());
+        assert!(matches!(action, ExtensionsAction::ProbeMcpServer { .. }));
+    }
 }

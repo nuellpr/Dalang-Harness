@@ -1620,4 +1620,21 @@ mod tests {
         );
         assert!(out.contains("zzz/target.rs:1:"));
     }
+
+    #[tokio::test]
+    async fn exec_run_command_drains_large_output_without_broken_pipe() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        #[cfg(windows)]
+        let cmd = "1..6000 | ForEach-Object { 'A' * 60 }";
+        #[cfg(not(windows))]
+        let cmd = "awk 'BEGIN { for (i = 0; i < 6000; i++) printf \"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\n\" }'";
+
+        let out = exec_run_command(&root, &serde_json::json!({ "command": cmd })).await;
+        assert!(
+            !out.contains("Perintah keluar dengan kode"),
+            "unexpected non-zero exit / broken pipe: {out}"
+        );
+        assert!(out.contains("output dipotong"));
+    }
 }
