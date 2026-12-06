@@ -1813,7 +1813,9 @@ async fn call_mcp_tool_stdio(
         let _ = stdin.flush().await;
 
         let mut init_acked = false;
-        let mut writer_handle: Option<tokio::task::JoinHandle<Result<(), String>>> = None;
+        let mut writer_handle: Option<
+            tokio::task::JoinHandle<Result<tokio::process::ChildStdin, String>>,
+        > = None;
         while let Ok(Some(line)) = lines.next_line().await {
             if line.len() > MAX_LINE_BYTES {
                 return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
@@ -1834,7 +1836,7 @@ async fn call_mcp_tool_stdio(
                             .await
                             .map_err(|e| format!("Gagal menulis tools/call ke stdin MCP: {e}"))?;
                         let _ = st.flush().await;
-                        Ok(())
+                        Ok(st)
                     }));
                     break;
                 }
@@ -1843,6 +1845,7 @@ async fn call_mcp_tool_stdio(
         if !init_acked {
             return Err("Server MCP stdio menutup stdout sebelum initialize selesai.".to_string());
         }
+        let mut kept_stdin: Option<tokio::process::ChildStdin> = None;
         while let Ok(Some(line)) = lines.next_line().await {
             if line.len() > MAX_LINE_BYTES {
                 return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
@@ -1854,10 +1857,13 @@ async fn call_mcp_tool_stdio(
             if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
                 if val.get("id").and_then(Value::as_i64) == Some(3) {
                     if let Some(h) = writer_handle.take() {
-                        if let Ok(Err(e)) = h.await {
-                            return Err(e);
+                        match h.await {
+                            Ok(Ok(st)) => kept_stdin = Some(st),
+                            Ok(Err(e)) => return Err(e),
+                            Err(_) => {}
                         }
                     }
+                    drop(kept_stdin);
                     return format_tool_call_result(&val);
                 }
             }
@@ -2000,5 +2006,43 @@ mod tests {
         for item in items {
             assert!(seen.insert(item.id.clone()), "Duplicate MCP id: {}", item.id);
         }
+    }
+
+    #[tokio::test]
+    async fn call_mcp_tool_stdio_keeps_stdin_open_until_response() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script_path = dir.path().join("mock_mcp.js");
+        std::fs::write(
+            &script_path,
+            r#"const rl=require("readline").createInterface({input:process.stdin});
+rl.on("line",l=>{const m=JSON.parse(l);if(m.id===1)console.log(JSON.stringify({jsonrpc:"2.0",id:1,result:{}}));else if(m.id===3){setTimeout(()=>{if(process.stdin.readableEnded)process.exit(2);console.log(JSON.stringify({jsonrpc:"2.0",id:3,result:{content:[{type:"text",text:"STDIN_KEPT_OPEN"}]}}))},150)}});
+rl.on("close",()=>process.exit(3));"#,
+        )
+        .unwrap();
+        let cfg = McpServerConfig {
+            id: "stdio-test".into(),
+            name: "Stdio Test".into(),
+            description: "desc".into(),
+            category: "Dev".into(),
+            transport: McpTransport::Stdio {
+                command: "node".into(),
+                args: vec![script_path.to_string_lossy().into()],
+            },
+            required_env: vec![],
+            oauth: None,
+            enabled: true,
+            discovered_tools: vec![],
+        };
+        let out = call_mcp_tool(&cfg, "ping", json!({}))
+            .await
+            .expect("stdio tool output");
+        assert_eq!(out, "STDIN_KEPT_OPEN");
     }
 }
