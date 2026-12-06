@@ -604,11 +604,18 @@ async fn async_main(cli: Cli, root: PathBuf) {
         }
 
         if response.native_tool_calls.is_empty() {
-            runner.history.push_assistant(
-                response.text.clone(),
-                response.proposals.clone(),
-                response.model_ref.clone(),
-            );
+            runner.history.push(Message {
+                role: dalang::provider::Role::Assistant,
+                text: response.text.clone(),
+                context_paths: Vec::new(),
+                proposals: response.proposals.clone(),
+                decisions: Vec::new(),
+                model_ref: Some(response.model_ref.clone()),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                tool_name: None,
+                thinking_blocks: response.thinking_blocks.clone(),
+            });
             if let Ok(meta) = store.save_session(&runner, existing_session_id) {
                 existing_session_id = Some(meta.session_id);
                 project_id = Some(meta.project_id);
@@ -627,6 +634,65 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     if let Ok(summary) = meter.project_summary(meta.project_id) {
                         let view = evaluate_budget_view(&summary, rec);
                         info_println!("\n{}", view.status_line());
+                    }
+                }
+            }
+            if active_mode == AgentMode::Build {
+                if let Some(req) = response.tool_calls.first().cloned() {
+                    let active_srv = extensions
+                        .effective_mcp_servers()
+                        .into_iter()
+                        .find(|s| s.enabled && s.id == req.server_id);
+                    if let Some(srv) = active_srv {
+                        let allow = if cli.yolo {
+                            true
+                        } else if cli.print_mode {
+                            false
+                        } else {
+                            let ans = read_line_prompt(&format!(
+                                "Jalankan tool MCP '{}.{}'? (y/N): ",
+                                srv.id, req.tool_name
+                            ))
+                            .unwrap_or_default();
+                            ans.eq_ignore_ascii_case("y")
+                        };
+                        if allow {
+                            eprintln!(
+                                "▸ MCP {}.{}{}",
+                                srv.id,
+                                req.tool_name,
+                                if cli.yolo { " (YOLO)" } else { "" }
+                            );
+                            match call_mcp_tool(&srv, &req.tool_name, req.arguments).await {
+                                Ok(output) => {
+                                    let snippet: String = output.chars().take(6000).collect();
+                                    runner.history.push(Message::user(
+                                        format!(
+                                            "Hasil eksekusi tool MCP `{}.{}`:\n```\n{}\n```\nLanjutkan jawaban berdasarkan hasil di atas.",
+                                            srv.id, req.tool_name, snippet
+                                        ),
+                                        vec![],
+                                    ));
+                                    continue;
+                                }
+                                Err(err) => {
+                                    eprintln!("Tool MCP '{}.{}' gagal: {err}", srv.id, req.tool_name);
+                                    runner.history.push(Message::user(
+                                        format!(
+                                            "Tool MCP `{}.{}` gagal: {err}\nJelaskan error ini secara singkat ke pengguna.",
+                                            srv.id, req.tool_name
+                                        ),
+                                        vec![],
+                                    ));
+                                    continue;
+                                }
+                            }
+                        }
+                    } else {
+                        eprintln!(
+                            "Model meminta MCP '{}' yang tidak aktif/terpasang.",
+                            req.server_id
+                        );
                     }
                 }
             }
