@@ -41,11 +41,13 @@ OTP_MAX_ATTEMPTS = 5
 OTP_LOCKOUT_SECS = 60 * 60 * 24  # 24 hours
 OTP_RESEND_COOLDOWN_SECS = 45
 OAUTH_STATE_TTL_SECS = 60 * 10  # 10 minutes
+CLI_CODE_TTL_SECS = 120
 MAX_BODY_BYTES = 64 * 1024
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 OTP_CODE_RE = re.compile(r"^\d{6}$")
+CLI_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 
 # Curated catalog mirroring Dalang's Rust extensions (plugins.rs, mcp.rs, skills.rs)
 CURATED_CATALOG: list[dict[str, Any]] = [
@@ -803,6 +805,13 @@ _RATE_BUCKETS: dict[str, list[float]] = {}
 def _check_rate_limit(key: str, limit: int = 25, window_secs: int = 60) -> bool:
     now = time.time()
     with _RATE_LOCK:
+        if len(_RATE_BUCKETS) > 1000:
+            stale = [
+                k for k, ts_list in _RATE_BUCKETS.items()
+                if not ts_list or (now - ts_list[-1] >= window_secs)
+            ]
+            for k in stale:
+                _RATE_BUCKETS.pop(k, None)
         bucket = [ts for ts in _RATE_BUCKETS.get(key, []) if now - ts < window_secs]
         if len(bucket) >= limit:
             _RATE_BUCKETS[key] = bucket
@@ -919,9 +928,11 @@ def send_otp_email_via_resend(to_email: str, code: str, purpose: str, display_na
                 raise RuntimeError(f"Resend menolak pengiriman email (HTTP {resp.status}).")
     except urllib.error.HTTPError as err:
         detail = err.read().decode("utf-8", errors="replace")[:240]
-        raise RuntimeError(f"Gagal mengirim email OTP via Resend (HTTP {err.code}): {detail}") from err
+        print(f"[dalang-api] Resend HTTP {err.code}: {detail}")
+        raise RuntimeError(f"Gagal mengirim email OTP via Resend (HTTP {err.code}).") from err
     except urllib.error.URLError as err:
-        raise RuntimeError(f"Gagal terhubung ke Resend API: {err.reason}") from err
+        print(f"[dalang-api] Resend URL error: {err.reason}")
+        raise RuntimeError("Gagal terhubung ke layanan email OTP.") from err
 
 
 def exchange_google_code(code: str, verifier: str, redirect_uri: str) -> dict[str, Any]:
@@ -1013,6 +1024,14 @@ def init_db(db_path: str = DB_PATH) -> None:
                 state_hash TEXT PRIMARY KEY,
                 verifier TEXT NOT NULL,
                 next_path TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                cli_port INTEGER,
+                cli_state TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS cli_login_codes (
+                code_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 expires_at INTEGER NOT NULL
             );
 
@@ -1048,6 +1067,11 @@ def init_db(db_path: str = DB_PATH) -> None:
         if "email_verified" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL")
+        oauth_cols = {row[1] for row in conn.execute("PRAGMA table_info(oauth_states)")}
+        if "cli_port" not in oauth_cols:
+            conn.execute("ALTER TABLE oauth_states ADD COLUMN cli_port INTEGER")
+        if "cli_state" not in oauth_cols:
+            conn.execute("ALTER TABLE oauth_states ADD COLUMN cli_state TEXT")
         conn.commit()
     finally:
         conn.close()
@@ -1073,9 +1097,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         print(f"[dalang-api] {self.client_address[0]} {self.command} {self.path} :: {format % args}")
 
     def _client_ip(self) -> str:
-        fwd = self.headers.get("X-Forwarded-For", "")
-        if fwd:
-            return fwd.split(",")[0].strip()
+        real_ip = self.headers.get("X-Real-IP", "").strip()
+        if real_ip:
+            return real_ip
         return self.client_address[0]
 
     def _is_https(self) -> bool:
@@ -1182,7 +1206,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         now = int(time.time())
         row = conn.execute(
             """
-            SELECT u.id, u.name, u.email, u.created_at
+            SELECT u.id, u.name, u.email, u.google_sub, u.created_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token_hash = ? AND s.expires_at > ?
@@ -1195,6 +1219,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
             "id": row["id"],
             "name": row["name"],
             "email": row["email"],
+            "google_linked": bool(row["google_sub"]),
             "created_at": row["created_at"],
         }
 
@@ -1406,16 +1431,37 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/auth/google/start":
                 next_path = _safe_next_path((qs.get("next") or ["/plugins"])[0])
+                cli_port_raw = (qs.get("cli_port") or [""])[0].strip()
+                cli_state_raw = (qs.get("cli_state") or [""])[0].strip()
+                cli_port: int | None = None
+                cli_state: str | None = None
+                if cli_port_raw or cli_state_raw:
+                    try:
+                        parsed_port = int(cli_port_raw)
+                    except ValueError:
+                        self._send_json(400, {"error": "Parameter login CLI tidak valid."})
+                        return
+                    if parsed_port < 1024 or parsed_port > 65535 or not CLI_STATE_RE.match(cli_state_raw):
+                        self._send_json(400, {"error": "Parameter login CLI tidak valid."})
+                        return
+                    cli_port = parsed_port
+                    cli_state = cli_state_raw
                 if not self._google_enabled():
-                    self._send_redirect(f"{next_path}?auth_error=google_not_configured")
+                    if cli_port is not None and cli_state is not None:
+                        self._send_redirect(
+                            f"http://127.0.0.1:{cli_port}/callback?error=google_not_configured&state={urllib.parse.quote(cli_state)}"
+                        )
+                        return
+                    sep = "&" if "?" in next_path else "?"
+                    self._send_redirect(f"{next_path}{sep}auth_error=google_not_configured")
                     return
                 now = int(time.time())
                 state = secrets.token_urlsafe(24)
                 verifier = secrets.token_urlsafe(48)
                 conn.execute("DELETE FROM oauth_states WHERE expires_at <= ?", (now,))
                 conn.execute(
-                    "INSERT INTO oauth_states(state_hash, verifier, next_path, expires_at) VALUES (?, ?, ?, ?)",
-                    (_hash_token(state), verifier, next_path, now + OAUTH_STATE_TTL_SECS),
+                    "INSERT INTO oauth_states(state_hash, verifier, next_path, expires_at, cli_port, cli_state) VALUES (?, ?, ?, ?, ?, ?)",
+                    (_hash_token(state), verifier, next_path, now + OAUTH_STATE_TTL_SECS, cli_port, cli_state),
                 )
                 conn.commit()
                 redirect_uri = GOOGLE_REDIRECT_URI or f"{self._public_origin()}/api/auth/google/callback"
@@ -1447,7 +1493,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
 
                 now = int(time.time())
                 row = conn.execute(
-                    "SELECT verifier, next_path, expires_at FROM oauth_states WHERE state_hash = ?",
+                    "SELECT verifier, next_path, expires_at, cli_port, cli_state FROM oauth_states WHERE state_hash = ?",
                     (_hash_token(state),),
                 ).fetchone()
                 conn.execute("DELETE FROM oauth_states WHERE state_hash = ?", (_hash_token(state),))
@@ -1457,12 +1503,24 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 next_path = _safe_next_path(row["next_path"])
+                cli_port = int(row["cli_port"]) if row["cli_port"] is not None else None
+                cli_state = str(row["cli_state"]) if row["cli_state"] else None
+
+                def _fail_google_redirect(err_code: str) -> None:
+                    if cli_port is not None and cli_state is not None:
+                        self._send_redirect(
+                            f"http://127.0.0.1:{cli_port}/callback?error={urllib.parse.quote(err_code)}&state={urllib.parse.quote(cli_state)}"
+                        )
+                    else:
+                        sep = "&" if "?" in next_path else "?"
+                        self._send_redirect(f"{next_path}{sep}auth_error={urllib.parse.quote(err_code)}")
+
                 redirect_uri = GOOGLE_REDIRECT_URI or f"{self._public_origin()}/api/auth/google/callback"
                 try:
                     profile = self.google_exchanger(code, row["verifier"], redirect_uri)
                 except Exception as exc:
                     print(f"[dalang-api] google oauth exchange error: {exc}")
-                    self._send_redirect(f"{next_path}?auth_error=google_exchange_failed")
+                    _fail_google_redirect("google_exchange_failed")
                     return
 
                 sub = str(profile.get("sub", "")).strip()
@@ -1470,7 +1528,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 email_verified = bool(profile.get("email_verified", False))
                 name = str(profile.get("name") or email.split("@")[0] or "Pengguna Google").strip()[:60]
                 if not sub or not EMAIL_RE.match(email) or not email_verified:
-                    self._send_redirect(f"{next_path}?auth_error=google_email_unverified")
+                    _fail_google_redirect("google_email_unverified")
                     return
 
                 user_row = conn.execute(
@@ -1495,8 +1553,20 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 failed, locked_until = self._get_lockout_state(conn, email, now)
                 if locked_until > now:
                     conn.commit()
-                    sep = "&" if "?" in next_path else "?"
-                    self._send_redirect(f"{next_path}{sep}auth_error=otp_locked")
+                    _fail_google_redirect("otp_locked")
+                    return
+
+                if cli_port is not None and cli_state is not None:
+                    cli_code = secrets.token_urlsafe(32)
+                    conn.execute("DELETE FROM cli_login_codes WHERE expires_at <= ?", (now,))
+                    conn.execute(
+                        "INSERT INTO cli_login_codes(code_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                        (_hash_token(cli_code), user_id, now + CLI_CODE_TTL_SECS),
+                    )
+                    conn.commit()
+                    self._send_redirect(
+                        f"http://127.0.0.1:{cli_port}/callback?code={urllib.parse.quote(cli_code)}&state={urllib.parse.quote(cli_state)}"
+                    )
                     return
 
                 otp_code = f"{secrets.randbelow(1_000_000):06d}"
@@ -1537,6 +1607,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/otp-challenge":
+                if not _check_rate_limit(f"otp_get:{self._client_ip()}", limit=30, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 cid = (qs.get("id") or [""])[0].strip()
                 now = int(time.time())
                 ch = conn.execute(
@@ -1702,6 +1775,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/verify-otp":
+                if not _check_rate_limit(f"otp_verify:{self._client_ip()}", limit=25, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 challenge_id = str(data.get("challenge_id", "")).strip()
                 code = str(data.get("code", "")).strip()
                 if not challenge_id or not OTP_CODE_RE.match(code):
@@ -1709,14 +1785,17 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 now = int(time.time())
+                conn.execute("BEGIN IMMEDIATE")
                 ch = conn.execute("SELECT * FROM otp_challenges WHERE id = ?", (challenge_id,)).fetchone()
-                if not ch:
+                if not ch or ch["purpose"] == "reset":
+                    conn.rollback()
                     self._send_json(400, {"error": "Sesi OTP tidak ditemukan atau sudah berakhir. Silakan minta kode baru."})
                     return
 
                 email = ch["email"]
                 failed, locked_until = self._get_lockout_state(conn, email, now)
                 if locked_until > now:
+                    conn.rollback()
                     rem = locked_until - now
                     self._send_json(
                         429,
@@ -1736,21 +1815,32 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
 
                 expected_hash = ch["code_hash"]
                 if not hmac.compare_digest(_hash_otp(challenge_id, code), expected_hash):
-                    new_failed = failed + 1
-                    new_locked_until = now + OTP_LOCKOUT_SECS if new_failed >= OTP_MAX_ATTEMPTS else 0
                     conn.execute(
                         """
                         INSERT INTO otp_lockouts(email, failed_attempts, locked_until, updated_at)
-                        VALUES (?, ?, ?, ?)
+                        VALUES (?, 1, 0, ?)
                         ON CONFLICT(email) DO UPDATE SET
-                            failed_attempts = excluded.failed_attempts,
-                            locked_until = excluded.locked_until,
+                            failed_attempts = CASE
+                                WHEN otp_lockouts.locked_until > ? THEN otp_lockouts.failed_attempts
+                                ELSE otp_lockouts.failed_attempts + 1
+                            END,
+                            locked_until = CASE
+                                WHEN otp_lockouts.locked_until > ? THEN otp_lockouts.locked_until
+                                WHEN otp_lockouts.failed_attempts + 1 >= ? THEN ?
+                                ELSE 0
+                            END,
                             updated_at = excluded.updated_at
                         """,
-                        (email, new_failed, new_locked_until, now),
+                        (email, now, now, now, OTP_MAX_ATTEMPTS, now + OTP_LOCKOUT_SECS),
                     )
+                    row_lock = conn.execute(
+                        "SELECT failed_attempts, locked_until FROM otp_lockouts WHERE email = ?",
+                        (email,),
+                    ).fetchone()
+                    new_failed = int(row_lock["failed_attempts"]) if row_lock else (failed + 1)
+                    new_locked_until = int(row_lock["locked_until"]) if row_lock else 0
                     conn.execute("UPDATE otp_challenges SET attempts = attempts + 1 WHERE id = ?", (challenge_id,))
-                    if new_locked_until > 0:
+                    if new_locked_until > now:
                         conn.execute("DELETE FROM otp_challenges WHERE email = ?", (email,))
                         conn.commit()
                         self._send_json(
@@ -1763,7 +1853,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         )
                         return
                     conn.commit()
-                    remaining = OTP_MAX_ATTEMPTS - new_failed
+                    remaining = max(0, OTP_MAX_ATTEMPTS - new_failed)
                     self._send_json(
                         400,
                         {
@@ -1773,13 +1863,17 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-                # OTP valid -> clear lockout & consume challenge
+                # OTP valid -> clear lockout & consume challenge atomically
+                del_cur = conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
+                if del_cur.rowcount != 1:
+                    conn.rollback()
+                    self._send_json(400, {"error": "Sesi OTP sudah digunakan."})
+                    return
                 conn.execute(
                     "INSERT INTO otp_lockouts(email, failed_attempts, locked_until, updated_at) VALUES (?, 0, 0, ?) "
                     "ON CONFLICT(email) DO UPDATE SET failed_attempts = 0, locked_until = 0, updated_at = excluded.updated_at",
                     (email, now),
                 )
-                conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
 
                 if ch["purpose"] == "register":
                     try:
@@ -1818,12 +1912,20 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/resend-otp":
+                if not _check_rate_limit(f"otp_resend:{self._client_ip()}", limit=15, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 challenge_id = str(data.get("challenge_id", "")).strip()
                 ch = conn.execute("SELECT * FROM otp_challenges WHERE id = ?", (challenge_id,)).fetchone()
                 if not ch:
                     self._send_json(400, {"error": "Sesi OTP tidak ditemukan. Ulangi proses masuk/daftar."})
                     return
                 now = int(time.time())
+                if int(ch["expires_at"]) <= now:
+                    conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
+                    conn.commit()
+                    self._send_json(400, {"error": "Sesi OTP sudah kedaluwarsa. Ulangi proses masuk/daftar."})
+                    return
                 failed, locked_until = self._get_lockout_state(conn, ch["email"], now)
                 if locked_until > now:
                     rem = locked_until - now
@@ -1896,6 +1998,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/reset-password":
+                if not _check_rate_limit(f"otp_reset:{self._client_ip()}", limit=25, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 challenge_id = str(data.get("challenge_id", "")).strip()
                 code = str(data.get("code", "")).strip()
                 new_password = str(data.get("new_password", ""))
@@ -1907,22 +2012,26 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 now = int(time.time())
+                conn.execute("BEGIN IMMEDIATE")
                 ch = conn.execute(
                     "SELECT * FROM otp_challenges WHERE id = ? AND purpose = 'reset'",
                     (challenge_id,),
                 ).fetchone()
                 if not ch:
+                    conn.rollback()
                     self._send_json(400, {"error": "Sesi reset kata sandi tidak ditemukan atau sudah berakhir."})
                     return
 
                 email = ch["email"]
-                failed, locked_until = self._get_lockout_state(conn, email, now)
+                lock_key = f"reset:{email}"
+                failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                 if locked_until > now:
+                    conn.rollback()
                     rem = locked_until - now
                     self._send_json(
                         429,
                         {
-                            "error": f"Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal. Coba lagi dalam {_format_duration_id(rem)}.",
+                            "error": f"Permintaan reset kata sandi terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal. Coba lagi dalam {_format_duration_id(rem)}.",
                             "locked_until": locked_until,
                             "attempts_remaining": 0,
                         },
@@ -1936,33 +2045,44 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 if not hmac.compare_digest(_hash_otp(challenge_id, code), ch["code_hash"]):
-                    new_failed = failed + 1
-                    new_locked_until = now + OTP_LOCKOUT_SECS if new_failed >= OTP_MAX_ATTEMPTS else 0
                     conn.execute(
                         """
                         INSERT INTO otp_lockouts(email, failed_attempts, locked_until, updated_at)
-                        VALUES (?, ?, ?, ?)
+                        VALUES (?, 1, 0, ?)
                         ON CONFLICT(email) DO UPDATE SET
-                            failed_attempts = excluded.failed_attempts,
-                            locked_until = excluded.locked_until,
+                            failed_attempts = CASE
+                                WHEN otp_lockouts.locked_until > ? THEN otp_lockouts.failed_attempts
+                                ELSE otp_lockouts.failed_attempts + 1
+                            END,
+                            locked_until = CASE
+                                WHEN otp_lockouts.locked_until > ? THEN otp_lockouts.locked_until
+                                WHEN otp_lockouts.failed_attempts + 1 >= ? THEN ?
+                                ELSE 0
+                            END,
                             updated_at = excluded.updated_at
                         """,
-                        (email, new_failed, new_locked_until, now),
+                        (lock_key, now, now, now, OTP_MAX_ATTEMPTS, now + OTP_LOCKOUT_SECS),
                     )
-                    if new_locked_until > 0:
-                        conn.execute("DELETE FROM otp_challenges WHERE email = ?", (email,))
+                    row_lock = conn.execute(
+                        "SELECT failed_attempts, locked_until FROM otp_lockouts WHERE email = ?",
+                        (lock_key,),
+                    ).fetchone()
+                    new_failed = int(row_lock["failed_attempts"]) if row_lock else (failed + 1)
+                    new_locked_until = int(row_lock["locked_until"]) if row_lock else 0
+                    if new_locked_until > now:
+                        conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
                         conn.commit()
                         self._send_json(
                             429,
                             {
-                                "error": "Kode OTP salah 5 kali. Demi keamanan, akun terkunci selama 24 jam.",
+                                "error": "Kode OTP salah 5 kali. Demi keamanan, reset kata sandi terkunci selama 24 jam.",
                                 "locked_until": new_locked_until,
                                 "attempts_remaining": 0,
                             },
                         )
                         return
                     conn.commit()
-                    remaining = OTP_MAX_ATTEMPTS - new_failed
+                    remaining = max(0, OTP_MAX_ATTEMPTS - new_failed)
                     self._send_json(
                         400,
                         {
@@ -1972,17 +2092,21 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
 
+                del_cur = conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
+                if del_cur.rowcount != 1:
+                    conn.rollback()
+                    self._send_json(400, {"error": "Sesi reset kata sandi sudah digunakan."})
+                    return
                 new_hash = _hash_password(new_password)
                 conn.execute(
                     "UPDATE users SET password_hash = ?, email_verified = 1 WHERE id = ?",
                     (new_hash, ch["user_id"]),
                 )
                 conn.execute("DELETE FROM sessions WHERE user_id = ?", (ch["user_id"],))
-                conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
                 conn.execute(
                     "INSERT INTO otp_lockouts(email, failed_attempts, locked_until, updated_at) VALUES (?, 0, 0, ?) "
                     "ON CONFLICT(email) DO UPDATE SET failed_attempts = 0, locked_until = 0, updated_at = excluded.updated_at",
-                    (email, now),
+                    (lock_key, now),
                 )
                 u = conn.execute(
                     "SELECT id, name, email, created_at FROM users WHERE id = ?",
@@ -1994,6 +2118,59 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     200,
                     {"user": {"id": u["id"], "name": u["name"], "email": u["email"], "created_at": u["created_at"]}},
                     extra_headers=[self._cookie_header(token, SESSION_TTL_SECS)],
+                )
+                return
+
+            if path == "/api/auth/cli-exchange":
+                if not _check_rate_limit(f"cli_exch:{self._client_ip()}", limit=20, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
+                code = str(data.get("code", "")).strip()
+                if not code:
+                    self._send_json(400, {"error": "Kode login CLI wajib diisi."})
+                    return
+                now = int(time.time())
+                code_hash = _hash_token(code)
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT user_id, expires_at FROM cli_login_codes WHERE code_hash = ?",
+                    (code_hash,),
+                ).fetchone()
+                if not row:
+                    conn.rollback()
+                    self._send_json(400, {"error": "Kode login CLI tidak valid atau sudah digunakan."})
+                    return
+                del_cur = conn.execute("DELETE FROM cli_login_codes WHERE code_hash = ?", (code_hash,))
+                if del_cur.rowcount != 1:
+                    conn.rollback()
+                    self._send_json(400, {"error": "Kode login CLI sudah digunakan."})
+                    return
+                if int(row["expires_at"]) <= now:
+                    conn.commit()
+                    self._send_json(400, {"error": "Kode login CLI sudah kedaluwarsa."})
+                    return
+                u = conn.execute(
+                    "SELECT id, name, email, google_sub, created_at FROM users WHERE id = ?",
+                    (row["user_id"],),
+                ).fetchone()
+                if not u or not u["google_sub"]:
+                    conn.commit()
+                    self._send_json(403, {"error": "Akun belum terhubung dengan Google."})
+                    return
+                token = self._create_session(conn, int(u["id"]))
+                conn.commit()
+                self._send_json(
+                    200,
+                    {
+                        "token": token,
+                        "user": {
+                            "id": u["id"],
+                            "name": u["name"],
+                            "email": u["email"],
+                            "google_linked": True,
+                            "created_at": u["created_at"],
+                        },
+                    },
                 )
                 return
 
@@ -2034,6 +2211,14 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                             self._send_json(401, {"error": "Kata sandi saat ini tidak cocok."})
                             return
                     conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (_hash_password(new_pw), user["id"]))
+                    cur_tok = self._session_token()
+                    if cur_tok:
+                        conn.execute(
+                            "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                            (user["id"], _hash_token(cur_tok)),
+                        )
+                    else:
+                        conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
                 conn.commit()
                 updated = conn.execute(
                     "SELECT id, name, email, created_at FROM users WHERE id = ?",
@@ -2202,6 +2387,18 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if confirm_email != user["email"].lower():
                     self._send_json(400, {"error": "Konfirmasi email tidak cocok dengan akun Anda."})
                     return
+                pw_row = conn.execute(
+                    "SELECT password_hash FROM users WHERE id = ?",
+                    (user["id"],),
+                ).fetchone()
+                if pw_row and pw_row["password_hash"]:
+                    current_pw = str(data.get("current_password", ""))
+                    if not _verify_password(current_pw, pw_row["password_hash"]):
+                        self._send_json(
+                            401,
+                            {"error": "Kata sandi saat ini wajib diisi dan cocok untuk menghapus akun."},
+                        )
+                        return
                 conn.execute("DELETE FROM otp_challenges WHERE email = ?", (user["email"],))
                 conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
                 conn.commit()

@@ -8,8 +8,7 @@ use ratatui::Frame;
 use crate::provider::registry::{normalize_provider_name, DiscoveredModel, ProviderRegistry};
 use crate::provider::{ModelRef, ReasoningEffort};
 use crate::ui::logo::{FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
-
-const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+use crate::ui::SPINNER_FRAMES;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderWizardStage {
@@ -340,7 +339,7 @@ impl ProviderWizardState {
                     typed_new_key,
                 };
             }
-            KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => match self.field_idx {
+            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => match self.field_idx {
                 0 => self.name_input.push(c),
                 1 => self.base_url_input.push(c),
                 _ => self.api_key_input.push(c),
@@ -410,7 +409,7 @@ impl ProviderWizardState {
                     };
                 }
             }
-            KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                 self.filter.push(c);
                 self.cursor = 0;
                 self.clamp_effort_for_current();

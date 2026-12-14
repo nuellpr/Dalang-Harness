@@ -1,9 +1,12 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -34,7 +37,7 @@ use crate::session::restore::{SessionStore, SessionSummary};
 use crate::session::run::{cancel_pair, CancelHandle, SessionError, SessionRunner};
 use crate::session::switch::{apply_model_switch, prepare_model_switch, SwitchConfirmation};
 use crate::tools::{
-    assess_shell_command, build_agent_system_prompt_for_mode, builtin_tool_definitions_for_mode,
+    assess_shell_command, build_agent_system_prompt_with_files, builtin_tool_definitions_for_mode,
     classify_tool, exec_git_diff, exec_git_status, exec_list_files, exec_read_file,
     exec_run_command, exec_search_files, prepare_edit_file, prepare_write_file,
     resolve_at_file_mentions, AgentMode, CommandSafetyVerdict, PendingWriteAction, ToolKind,
@@ -52,9 +55,9 @@ use crate::ui::provider::{
     render_provider_panel, ProviderAction, ProviderWizardStage, ProviderWizardState,
 };
 use crate::ui::review::{render_review_panel, ReviewPanelState};
+use crate::ui::SPINNER_FRAMES;
 use crate::usage::meter::{PricingTable, RecordedUsage, UsageMeter};
 
-const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_AGENT_STEPS: usize = 12;
 const MAX_YOLO_STEPS: usize = 48;
 
@@ -125,10 +128,12 @@ struct DiscoveryResult {
 }
 
 struct MarketSearchResult {
+    gen_id: u64,
     result: Result<Vec<McpMarketplaceEntry>, String>,
 }
 
 struct McpProbeResult {
+    gen_id: u64,
     server_id: String,
     server_name: String,
     result: Result<Vec<McpToolInfo>, String>,
@@ -144,11 +149,25 @@ struct McpCallResult {
 
 struct ReadOnlyToolResult {
     gen_id: u64,
-    tool_call_id: String,
-    tool_name: String,
-    output: String,
-    updated_policy: ContextPolicy,
-    updated_snapshots: Vec<crate::provider::ContextFileSnapshot>,
+    items: Vec<(String, String, String)>,
+    granted_paths: Vec<String>,
+    snapshots: Vec<crate::provider::ContextFileSnapshot>,
+}
+
+fn exec_readonly_tool_sync(
+    policy: &mut ContextPolicy,
+    snapshots: &mut Vec<crate::provider::ContextFileSnapshot>,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> String {
+    match tool_name {
+        "list_files" => exec_list_files(policy, args),
+        "read_file" => exec_read_file(policy, snapshots, args),
+        "search_files" => exec_search_files(policy, args),
+        "git_status" => exec_git_status(policy),
+        "git_diff" => exec_git_diff(policy, args),
+        other => format!("Error: tool '{other}' tidak dikenal."),
+    }
 }
 
 struct OAuthLoginResult {
@@ -171,6 +190,8 @@ struct AppState {
     input_cursor: usize, // character index in `input`
     input_history: Vec<String>,
     history_cursor: Option<usize>,
+    input_draft: Option<String>,
+    queued_prompts: VecDeque<String>,
     scroll: u16,
     auto_scroll: bool,
     show_callout: bool,
@@ -191,9 +212,11 @@ struct AppState {
     auto_approve_all: bool,
     agent_mode: AgentMode,
     workspace_file_count: usize,
+    workspace_files: Vec<String>,
     agent_step_count: usize,
     pending_tool_queue: VecDeque<ToolCall>,
     pending_tool_approval: Option<PendingToolApproval>,
+    tool_approval_scroll: u16,
     pending_continue_steps: bool,
     readonly_tool_running: Option<String>,
     shell_call_running: bool,
@@ -207,7 +230,10 @@ struct AppState {
     discovery_gen: u64,
     oauth_in_flight: Option<CancelHandle>,
     oauth_gen: u64,
+    market_gen: u64,
+    probe_gen: u64,
     cached_payload_preview: Option<PayloadPreview>,
+    md_cache: HashMap<u64, Vec<Line<'static>>>,
     tick: usize,
     delta_rx: mpsc::UnboundedReceiver<String>,
     delta_tx: mpsc::UnboundedSender<String>,
@@ -229,6 +255,8 @@ struct AppState {
     oauth_tx: mpsc::UnboundedSender<OAuthLoginResult>,
     web_sync_rx: mpsc::UnboundedReceiver<Result<crate::extensions::WebSyncSummary, String>>,
     web_sync_tx: mpsc::UnboundedSender<Result<crate::extensions::WebSyncSummary, String>>,
+    workspace_files_rx: mpsc::UnboundedReceiver<Vec<String>>,
+    workspace_files_tx: mpsc::UnboundedSender<Vec<String>>,
     should_quit: bool,
 }
 
@@ -322,6 +350,7 @@ impl AppState {
         let (readonly_tool_tx, readonly_tool_rx) = mpsc::unbounded_channel();
         let (oauth_tx, oauth_rx) = mpsc::unbounded_channel();
         let (web_sync_tx, web_sync_rx) = mpsc::unbounded_channel();
+        let (workspace_files_tx, workspace_files_rx) = mpsc::unbounded_channel();
         let callout_text = if runner.history.is_empty() {
             "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /provider · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
                 .to_string()
@@ -343,6 +372,8 @@ impl AppState {
             input_cursor: 0,
             input_history: Vec::new(),
             history_cursor: None,
+            input_draft: None,
+            queued_prompts: VecDeque::new(),
             scroll: 0,
             auto_scroll: true,
             show_callout: true,
@@ -367,9 +398,11 @@ impl AppState {
                 AgentMode::Build
             },
             workspace_file_count: 0,
+            workspace_files: Vec::new(),
             agent_step_count: 0,
             pending_tool_queue: VecDeque::new(),
             pending_tool_approval: None,
+            tool_approval_scroll: 0,
             pending_continue_steps: false,
             readonly_tool_running: None,
             shell_call_running: false,
@@ -391,7 +424,10 @@ impl AppState {
             discovery_gen: 0,
             oauth_in_flight: None,
             oauth_gen: 0,
+            market_gen: 0,
+            probe_gen: 0,
             cached_payload_preview: None,
+            md_cache: HashMap::new(),
             tick: 0,
             delta_rx,
             delta_tx,
@@ -413,19 +449,45 @@ impl AppState {
             oauth_tx,
             web_sync_rx,
             web_sync_tx,
+            workspace_files_rx,
+            workspace_files_tx,
             should_quit: false,
         };
+        state.refresh_workspace_files();
         state.sync_preamble();
         state.refresh_budget();
         state
     }
 
+    fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+            || self.discovery_in_flight.is_some()
+            || self.oauth_in_flight.is_some()
+            || self.shell_call_running
+            || self.readonly_tool_running.is_some()
+            || self.mcp_call_running
+            || self.ext_view.loading_label.is_some()
+    }
+
+    fn refresh_workspace_files(&self) {
+        let policy = self.runner.policy.clone();
+        let tx = self.workspace_files_tx.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::spawn_blocking(move || {
+                let files = policy.discover_project_files();
+                let _ = tx.send(files);
+            });
+        } else {
+            let _ = tx.send(policy.discover_project_files());
+        }
+    }
+
     fn sync_preamble(&mut self) {
-        self.workspace_file_count = self.runner.policy.discover_project_files().len();
         let mut parts = Vec::new();
-        parts.push(build_agent_system_prompt_for_mode(
+        parts.push(build_agent_system_prompt_with_files(
             &self.runner.policy,
             self.agent_mode,
+            &self.workspace_files,
         ));
         if self.agent_mode == AgentMode::Build {
             parts.push(SessionRunner::default_proposal_guidance().to_string());
@@ -627,6 +689,7 @@ impl AppState {
         self.mcp_call_running = false;
         self.streaming_text.clear();
         self.pending_tool_queue.clear();
+        self.queued_prompts.clear();
         self.pending_tool_approval = None;
         self.pending_mcp_call = None;
         self.pending_mcp_native_call = None;
@@ -653,15 +716,29 @@ impl AppState {
     }
 
     fn start_user_task(&mut self, task: String) {
-        if self.in_flight.is_some()
-            || self.pending_tool_approval.is_some()
+        if self.pending_tool_approval.is_some()
             || self.pending_mcp_call.is_some()
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+        {
+            self.status_notice = "Masih menunggu persetujuan/konfirmasi modal...".into();
+            return;
+        }
+        if self.in_flight.is_some()
             || self.mcp_call_running
             || self.shell_call_running
             || self.readonly_tool_running.is_some()
-            || self.pending_continue_steps
         {
-            self.status_notice = "Masih menunggu respons atau persetujuan tool...".into();
+            const MAX_QUEUED_PROMPTS: usize = 8;
+            if self.queued_prompts.len() >= MAX_QUEUED_PROMPTS {
+                self.status_notice = "Antrean prompt penuh (maks 8).".into();
+            } else {
+                self.queued_prompts.push_back(task);
+                self.status_notice = format!(
+                    "Ditambahkan ke antrean ({} prompt menunggu; berjalan otomatis setelah giliran ini).",
+                    self.queued_prompts.len()
+                );
+            }
             return;
         }
         let auto_granted = resolve_at_file_mentions(&task, &mut self.runner.policy);
@@ -673,6 +750,24 @@ impl AppState {
             self.status_notice = format!("@file ditambahkan: {}", auto_granted.join(", "));
         }
         self.dispatch_agent_step();
+    }
+
+    fn try_dequeue_next_prompt(&mut self) {
+        if self.in_flight.is_some()
+            || self.pending_tool_approval.is_some()
+            || self.pending_mcp_call.is_some()
+            || self.mcp_call_running
+            || self.shell_call_running
+            || self.readonly_tool_running.is_some()
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+            || self.review.is_some()
+        {
+            return;
+        }
+        if let Some(next_task) = self.queued_prompts.pop_front() {
+            self.start_user_task(next_task);
+        }
     }
 
     fn dispatch_agent_step(&mut self) {
@@ -687,6 +782,18 @@ impl AppState {
                 return;
             }
         };
+        let max_chars = adapter.max_context_chars().max(1);
+        let est_chars = self.runner.history.estimated_chars();
+        if est_chars.saturating_mul(100) >= max_chars.saturating_mul(82)
+            && self.runner.history.len() > 8
+        {
+            let compacted = self.runner.compact_history(6);
+            if compacted > 0 {
+                self.status_notice = format!(
+                    "Auto-compact: {compacted} pesan lama diringkas otomatis agar konteks tetap lega."
+                );
+            }
+        }
 
         self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
         let gen_id = self.in_flight_gen;
@@ -767,33 +874,90 @@ impl AppState {
             }
             match classify_tool(&tc.name) {
                 ToolKind::ReadOnly => {
-                    self.readonly_tool_running = Some(tc.name.clone());
-                    self.status_notice = format!("▸ Menjalankan {}...", tc.name);
-                    let mut policy = self.runner.policy.clone();
-                    let mut snapshots = self.runner.last_snapshots.clone();
+                    let mut batch = vec![tc];
+                    while let Some(next_tc) = self.pending_tool_queue.front() {
+                        if self.extensions.resolve_native_mcp_tool(&next_tc.name).is_none()
+                            && matches!(classify_tool(&next_tc.name), ToolKind::ReadOnly)
+                        {
+                            if let Some(popped) = self.pending_tool_queue.pop_front() {
+                                batch.push(popped);
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+
                     let tx = self.readonly_tool_tx.clone();
                     let session_gen = self.session_gen;
-                    let tool_call_id = tc.id;
-                    let tool_name = tc.name;
-                    let args = tc.arguments;
-                    tokio::task::spawn_blocking(move || {
-                        let output = match tool_name.as_str() {
-                            "list_files" => exec_list_files(&policy, &args),
-                            "read_file" => exec_read_file(&mut policy, &mut snapshots, &args),
-                            "search_files" => exec_search_files(&policy, &args),
-                            "git_status" => exec_git_status(&policy),
-                            "git_diff" => exec_git_diff(&policy, &args),
-                            other => format!("Error: tool '{other}' tidak dikenal."),
-                        };
-                        let _ = tx.send(ReadOnlyToolResult {
-                            gen_id: session_gen,
-                            tool_call_id,
-                            tool_name,
-                            output,
-                            updated_policy: policy,
-                            updated_snapshots: snapshots,
+                    if batch.len() == 1 {
+                        let single = batch.remove(0);
+                        self.readonly_tool_running = Some(single.name.clone());
+                        self.status_notice = format!("▸ Menjalankan {}...", single.name);
+                        let mut policy = self.runner.policy.clone();
+                        let mut snapshots = self.runner.last_snapshots.clone();
+                        tokio::task::spawn_blocking(move || {
+                            let output = exec_readonly_tool_sync(
+                                &mut policy,
+                                &mut snapshots,
+                                &single.name,
+                                &single.arguments,
+                            );
+                            let _ = tx.send(ReadOnlyToolResult {
+                                gen_id: session_gen,
+                                items: vec![(single.id, single.name, output)],
+                                granted_paths: policy.granted_paths(),
+                                snapshots,
+                            });
                         });
-                    });
+                    } else {
+                        let count = batch.len();
+                        let label = format!("{count} tool paralel");
+                        self.readonly_tool_running = Some(label.clone());
+                        self.status_notice = format!("▸ Menjalankan {label}...");
+                        let base_policy = self.runner.policy.clone();
+                        let base_snapshots = self.runner.last_snapshots.clone();
+                        tokio::spawn(async move {
+                            let mut handles = Vec::with_capacity(batch.len());
+                            for item in batch {
+                                let mut p = base_policy.clone();
+                                let mut s = base_snapshots.clone();
+                                handles.push(tokio::task::spawn_blocking(move || {
+                                    let output = exec_readonly_tool_sync(
+                                        &mut p,
+                                        &mut s,
+                                        &item.name,
+                                        &item.arguments,
+                                    );
+                                    (item.id, item.name, output, p.granted_paths(), s)
+                                }));
+                            }
+                            let mut items = Vec::with_capacity(handles.len());
+                            let mut granted_paths = Vec::new();
+                            let mut merged_snaps = base_snapshots;
+                            for h in handles {
+                                if let Ok((id, name, output, grants, snaps)) = h.await {
+                                    items.push((id, name, output));
+                                    granted_paths.extend(grants);
+                                    for sn in snaps {
+                                        if let Some(ex) = merged_snaps
+                                            .iter_mut()
+                                            .find(|e| e.relative_path == sn.relative_path)
+                                        {
+                                            *ex = sn;
+                                        } else {
+                                            merged_snaps.push(sn);
+                                        }
+                                    }
+                                }
+                            }
+                            let _ = tx.send(ReadOnlyToolResult {
+                                gen_id: session_gen,
+                                items,
+                                granted_paths,
+                                snapshots: merged_snaps,
+                            });
+                        });
+                    }
                     return;
                 }
                 ToolKind::Write => {
@@ -816,7 +980,7 @@ impl AppState {
                         Ok(action) => {
                             if self.auto_approve_edits {
                                 let rel = action.proposal.relative_path.clone();
-                                match action.apply(&self.runner.policy) {
+                                match action.apply(&mut self.runner.policy) {
                                     Ok((msg, undo)) => {
                                         self.push_undo_batch(vec![undo]);
                                         self.status_notice = format!("Auto-edit diterapkan: {rel}");
@@ -841,6 +1005,7 @@ impl AppState {
                                     "Menunggu persetujuan perubahan '{}' ([y] terapkan, [a] auto-edit, [n] tolak)",
                                     action.proposal.relative_path
                                 );
+                                self.tool_approval_scroll = 0;
                                 self.pending_tool_approval = Some(PendingToolApproval::Write(action));
                                 return;
                             }
@@ -895,6 +1060,7 @@ impl AppState {
                         self.status_notice =
                             "Perlu persetujuan menjalankan perintah shell ([y] jalankan, [n] tolak)"
                                 .into();
+                        self.tool_approval_scroll = 0;
                         self.pending_tool_approval = Some(PendingToolApproval::Shell {
                             tool_call_id: tc.id,
                             command: cmd,
@@ -902,6 +1068,13 @@ impl AppState {
                         });
                         return;
                     }
+                }
+                ToolKind::Unknown => {
+                    self.runner.history.push(crate::provider::Message::tool_result(
+                        tc.id,
+                        tc.name.clone(),
+                        format!("Error: tool '{}' tidak dikenal.", tc.name),
+                    ));
                 }
             }
         }
@@ -924,15 +1097,18 @@ impl AppState {
         }
     }
 
-    fn poll_async(&mut self) {
+    fn poll_async(&mut self) -> bool {
+        let mut changed = false;
         // Drain incremental streaming chunks immediately for real-time token rendering.
         while let Ok(delta) = self.delta_rx.try_recv() {
             if self.in_flight.is_some() {
                 self.streaming_text.push_str(&delta);
+                changed = true;
             }
         }
 
         while let Ok(oauth_res) = self.oauth_rx.try_recv() {
+            changed = true;
             if oauth_res.gen_id != self.oauth_gen {
                 continue;
             }
@@ -957,12 +1133,15 @@ impl AppState {
                         self.status_notice = msg;
                         self.ext_view.loading_label =
                             Some(format!("Memindai tools/list dari '{}'...", srv.name));
+                        self.probe_gen = self.probe_gen.wrapping_add(1);
+                        let gen_id = self.probe_gen;
                         let tx = self.probe_tx.clone();
                         tokio::spawn(async move {
                             let server_id = srv.id.clone();
                             let server_name = srv.name.clone();
                             let result = probe_mcp_server(&srv).await;
                             let _ = tx.send(McpProbeResult {
+                                gen_id,
                                 server_id,
                                 server_name,
                                 result,
@@ -990,6 +1169,8 @@ impl AppState {
                                 };
                                 self.ext_view.notice = Some(msg.clone());
                                 self.status_notice = msg;
+                                self.probe_gen = self.probe_gen.wrapping_add(1);
+                                let gen_id = self.probe_gen;
                                 for srv in bundled_mcps {
                                     let tx = self.probe_tx.clone();
                                     tokio::spawn(async move {
@@ -997,6 +1178,7 @@ impl AppState {
                                         let server_name = srv.name.clone();
                                         let result = probe_mcp_server(&srv).await;
                                         let _ = tx.send(McpProbeResult {
+                                            gen_id,
                                             server_id,
                                             server_name,
                                             result,
@@ -1042,7 +1224,18 @@ impl AppState {
             }
         }
 
+        while let Ok(files) = self.workspace_files_rx.try_recv() {
+            self.workspace_file_count = files.len();
+            self.workspace_files = files;
+            self.sync_preamble();
+            changed = true;
+        }
+
         while let Ok(mkt) = self.market_rx.try_recv() {
+            changed = true;
+            if mkt.gen_id != self.market_gen {
+                continue;
+            }
             self.ext_view.loading_label = None;
             match mkt.result {
                 Ok(entries) => {
@@ -1060,6 +1253,10 @@ impl AppState {
         }
 
         while let Ok(probe) = self.probe_rx.try_recv() {
+            changed = true;
+            if probe.gen_id != self.probe_gen {
+                continue;
+            }
             self.ext_view.loading_label = None;
             match probe.result {
                 Ok(tools) => {
@@ -1079,23 +1276,38 @@ impl AppState {
         }
 
         while let Ok(res) = self.readonly_tool_rx.try_recv() {
+            changed = true;
             if res.gen_id != self.session_gen {
                 continue;
             }
-            self.readonly_tool_running = None;
-            self.runner.policy = res.updated_policy;
-            self.runner.last_snapshots = res.updated_snapshots;
-            self.status_notice = format!("▸ {} selesai", res.tool_name);
-            self.runner.history.push(crate::provider::Message::tool_result(
-                res.tool_call_id,
-                res.tool_name,
-                res.output,
-            ));
+            let running_label = self.readonly_tool_running.take().unwrap_or_else(|| "tool".into());
+            for rel in res.granted_paths {
+                let _ = self.runner.policy.grant_file(Path::new(&rel));
+            }
+            for sn in res.snapshots {
+                if let Some(ex) = self
+                    .runner
+                    .last_snapshots
+                    .iter_mut()
+                    .find(|e| e.relative_path == sn.relative_path)
+                {
+                    *ex = sn;
+                } else {
+                    self.runner.last_snapshots.push(sn);
+                }
+            }
+            for (tc_id, tc_name, output) in res.items {
+                self.runner.history.push(crate::provider::Message::tool_result(
+                    tc_id, tc_name, output,
+                ));
+            }
+            self.status_notice = format!("▸ {running_label} selesai");
             self.auto_scroll = true;
             self.process_next_queued_tool();
         }
 
         while let Ok(sh_res) = self.shell_call_rx.try_recv() {
+            changed = true;
             if sh_res.gen_id != self.session_gen {
                 continue;
             }
@@ -1110,6 +1322,7 @@ impl AppState {
         }
 
         while let Ok(call_res) = self.mcp_call_rx.try_recv() {
+            changed = true;
             if call_res.gen_id != self.session_gen {
                 continue;
             }
@@ -1161,6 +1374,7 @@ impl AppState {
         }
 
         while let Ok(disc) = self.discovery_rx.try_recv() {
+            changed = true;
             if disc.gen_id != self.discovery_gen {
                 continue;
             }
@@ -1199,6 +1413,7 @@ impl AppState {
         }
 
         while let Ok(done) = self.result_rx.try_recv() {
+            changed = true;
             if done.gen_id != self.in_flight_gen {
                 continue;
             }
@@ -1208,14 +1423,14 @@ impl AppState {
                 Ok(resp) => {
                     self.auto_scroll = true;
                     if !resp.native_tool_calls.is_empty() {
-                        self.runner.history.push(
-                            crate::provider::Message::assistant_with_tools(
-                                resp.text.clone(),
-                                resp.native_tool_calls.clone(),
-                                resp.proposals.clone(),
-                                resp.model_ref.clone(),
-                            ),
+                        let mut assistant_msg = crate::provider::Message::assistant_with_tools(
+                            resp.text.clone(),
+                            resp.native_tool_calls.clone(),
+                            resp.proposals.clone(),
+                            resp.model_ref.clone(),
                         );
+                        assistant_msg.thinking_blocks = resp.thinking_blocks.clone();
+                        self.runner.history.push(assistant_msg);
                         if let Ok(meta) = self.store.save_session(&self.runner, self.session_id) {
                             self.session_id = Some(meta.session_id);
                             self.project_id = Some(meta.project_id);
@@ -1273,9 +1488,16 @@ impl AppState {
                                 let report = apply_reviewed_changes(&self.runner.policy, &panel);
                                 let applied = report.applied_files();
                                 let undo_batch = report.undo_entries(&panel);
-                                if !undo_batch.is_empty() {
-                                    self.undo_stack.push(undo_batch);
+                                for entry in &undo_batch {
+                                    if entry.was_new_file {
+                                        let _ = self
+                                            .runner
+                                            .policy
+                                            .grant_file(Path::new(&entry.relative_path));
+                                    }
                                 }
+                                self.push_undo_batch(undo_batch);
+                                self.refresh_workspace_files();
                                 if let Some(sid) = self.session_id {
                                     let _ = self.store.record_diff_decisions(
                                         &mut self.runner,
@@ -1345,12 +1567,15 @@ impl AppState {
                     } else {
                         self.status_notice = format!("Selesai dari {}", resp.model_ref);
                     }
+                    self.try_dequeue_next_prompt();
                 }
                 Err(err) => {
+                    self.queued_prompts.clear();
                     self.status_notice = format!("Dihentikan: {err}");
                 }
             }
         }
+        changed
     }
 
     fn show_doctor_report(&mut self) {
@@ -1396,6 +1621,7 @@ impl AppState {
         self.input.clear();
         self.input_cursor = 0;
         self.history_cursor = None;
+        self.input_draft = None;
         if self.input_history.last().map(String::as_str) != Some(&raw) {
             self.input_history.push(raw.clone());
             const MAX_INPUT_HISTORY: usize = 200;
@@ -1518,6 +1744,7 @@ impl AppState {
             if let Some(entries) = self.undo_stack.pop() {
                 match undo_applied_changes(&self.runner.policy, &entries) {
                     Ok(reverted) => {
+                        self.refresh_workspace_files();
                         self.status_notice = format!(
                             "Undo berhasil pada {} file: {}",
                             reverted.len(),
@@ -1578,6 +1805,7 @@ impl AppState {
             return;
         }
         if raw == "/files" {
+            self.refresh_workspace_files();
             self.picker = ContextPickerState::from_policy(&self.runner.policy);
             self.refresh_payload_preview();
             self.view = ActiveView::Files;
@@ -1758,6 +1986,22 @@ impl AppState {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) {
+        if self.view != ActiveView::Chat
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+            || self.pending_mcp_call.is_some()
+            || self.pending_tool_approval.is_some()
+        {
+            return;
+        }
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let byte_idx = char_to_byte_idx(&self.input, self.input_cursor);
+        self.input.insert_str(byte_idx, &normalized);
+        self.input_cursor += normalized.chars().count();
+        self.auto_scroll = true;
+    }
+
     fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             if let Some((handle, _)) = self.in_flight.take() {
@@ -1765,6 +2009,7 @@ impl AppState {
                 self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
                 self.streaming_text.clear();
                 self.pending_tool_queue.clear();
+                self.queued_prompts.clear();
                 self.pending_tool_approval = None;
                 self.status_notice = "Permintaan dibatalkan".into();
             } else if self.discovery_in_flight.is_some() {
@@ -1813,6 +2058,16 @@ impl AppState {
                 self.status_notice = "Dihentikan setelah batas langkah tool.".into();
             } else if self.pending_switch.take().is_some() {
                 self.status_notice = "Perpindahan model dibatalkan.".into();
+            } else if self.shell_call_running
+                || self.readonly_tool_running.is_some()
+                || self.mcp_call_running
+            {
+                self.shell_call_running = false;
+                self.readonly_tool_running = None;
+                self.mcp_call_running = false;
+                self.session_gen = self.session_gen.wrapping_add(1);
+                self.drain_pending_tool_queue_cancelled();
+                self.status_notice = "Eksekusi tool dibatalkan.".into();
             } else {
                 self.should_quit = true;
             }
@@ -1844,7 +2099,7 @@ impl AppState {
 
                     match code {
                         KeyCode::Char('y') | KeyCode::Char('Y') => {
-                            let res = action.apply(&self.runner.policy);
+                            let res = action.apply(&mut self.runner.policy);
                             match res {
                                 Ok((msg, undo)) => {
                                     self.push_undo_batch(vec![undo]);
@@ -1867,7 +2122,7 @@ impl AppState {
                         }
                         KeyCode::Char('a') | KeyCode::Char('A') => {
                             self.auto_approve_edits = true;
-                            match action.apply(&self.runner.policy) {
+                            match action.apply(&mut self.runner.policy) {
                                 Ok((msg, undo)) => {
                                     self.push_undo_batch(vec![undo]);
                                     self.status_notice =
@@ -1898,6 +2153,22 @@ impl AppState {
                                 ),
                             );
                             self.process_next_queued_tool();
+                        }
+                        KeyCode::Up => {
+                            self.tool_approval_scroll = self.tool_approval_scroll.saturating_sub(1);
+                            self.pending_tool_approval = Some(PendingToolApproval::Write(action));
+                        }
+                        KeyCode::Down => {
+                            self.tool_approval_scroll = self.tool_approval_scroll.saturating_add(1);
+                            self.pending_tool_approval = Some(PendingToolApproval::Write(action));
+                        }
+                        KeyCode::PageUp => {
+                            self.tool_approval_scroll = self.tool_approval_scroll.saturating_sub(8);
+                            self.pending_tool_approval = Some(PendingToolApproval::Write(action));
+                        }
+                        KeyCode::PageDown => {
+                            self.tool_approval_scroll = self.tool_approval_scroll.saturating_add(8);
+                            self.pending_tool_approval = Some(PendingToolApproval::Write(action));
                         }
                         _ => {
                             self.pending_tool_approval = Some(PendingToolApproval::Write(action));
@@ -1940,6 +2211,7 @@ impl AppState {
                         self.process_next_queued_tool();
                     }
                     _ => {
+                        self.tool_approval_scroll = 0;
                         self.pending_tool_approval = Some(PendingToolApproval::Shell {
                             tool_call_id,
                             command,
@@ -2032,6 +2304,7 @@ impl AppState {
             KeyCode::F(2) => {
                 self.cancel_discovery_in_flight();
                 self.cancel_oauth_in_flight();
+                self.refresh_workspace_files();
                 self.picker = ContextPickerState::from_policy(&self.runner.policy);
                 self.refresh_payload_preview();
                 self.view = ActiveView::Files;
@@ -2110,6 +2383,9 @@ impl AppState {
                         self.cancel_oauth_in_flight();
                         self.status_notice = "Login OAuth dibatalkan.".into();
                     }
+                    self.ext_view.loading_label = None;
+                    self.market_gen = self.market_gen.wrapping_add(1);
+                    self.probe_gen = self.probe_gen.wrapping_add(1);
                     self.view = ActiveView::Chat;
                 }
                 ExtensionsAction::SyncPreamble(msg) => {
@@ -2117,21 +2393,26 @@ impl AppState {
                     self.status_notice = msg;
                 }
                 ExtensionsAction::SearchOnlineRegistry { query } => {
+                    self.market_gen = self.market_gen.wrapping_add(1);
+                    let gen_id = self.market_gen;
                     let tx = self.market_tx.clone();
                     tokio::spawn(async move {
                         let result =
                             search_official_mcp_registry(OFFICIAL_MCP_REGISTRY_URL, &query).await;
-                        let _ = tx.send(MarketSearchResult { result });
+                        let _ = tx.send(MarketSearchResult { gen_id, result });
                     });
                 }
                 ExtensionsAction::ProbeMcpServer { server } => {
                     self.sync_preamble();
+                    self.probe_gen = self.probe_gen.wrapping_add(1);
+                    let gen_id = self.probe_gen;
                     let tx = self.probe_tx.clone();
                     tokio::spawn(async move {
                         let server_id = server.id.clone();
                         let server_name = server.name.clone();
                         let result = probe_mcp_server(&server).await;
                         let _ = tx.send(McpProbeResult {
+                            gen_id,
                             server_id,
                             server_name,
                             result,
@@ -2315,6 +2596,9 @@ impl AppState {
                     }
                     KeyCode::Up => {
                         if !self.input_history.is_empty() {
+                            if self.history_cursor.is_none() {
+                                self.input_draft = Some(self.input.clone());
+                            }
                             let idx = match self.history_cursor {
                                 None => self.input_history.len() - 1,
                                 Some(0) => 0,
@@ -2332,7 +2616,7 @@ impl AppState {
                                 self.input = self.input_history[i + 1].clone();
                             } else {
                                 self.history_cursor = None;
-                                self.input.clear();
+                                self.input = self.input_draft.take().unwrap_or_default();
                             }
                             self.input_cursor = self.input.chars().count();
                         }
@@ -2390,37 +2674,45 @@ impl AppState {
                         KeyCode::Char('a') | KeyCode::Char('A') => panel.accept_current(),
                         KeyCode::Char('r') | KeyCode::Char('R') => panel.reject_current(),
                         KeyCode::Enter => {
-                            let report = apply_reviewed_changes(&self.runner.policy, panel);
-                            let applied = report.applied_files().len();
-                            let failed = report.failed_files().len();
-                            let undo_batch = report.undo_entries(panel);
-                            for entry in &undo_batch {
-                                if entry.was_new_file {
-                                    let _ = self
-                                        .runner
-                                        .policy
-                                        .grant_file(Path::new(&entry.relative_path));
-                                }
-                            }
-                            let decisions = report.to_decision_records(panel);
-                            if let Some(sid) = self.session_id {
-                                let _ = self.store.record_diff_decisions(
-                                    &mut self.runner,
-                                    sid,
-                                    decisions,
-                                );
-                            }
-                            self.status_notice = if failed > 0 {
-                                format!(
-                                    "Diterapkan: {applied} file, GAGAL/KONFLIK: {failed} file (ketik /undo untuk batal)"
-                                )
+                            let any_decided = panel.items.iter().any(|it| {
+                                !matches!(it.decision, crate::ui::review::ReviewDecision::Pending)
+                            });
+                            if !any_decided && !panel.items.is_empty() {
+                                self.status_notice = "Belum ada file dipilih: tekan [a] terima, [r] tolak, atau [Esc] tutup.".into();
                             } else {
-                                format!(
-                                    "Perubahan disetujui diterapkan ke {applied} file (ketik /undo untuk batal)"
-                                )
-                            };
-                            self.push_undo_batch(undo_batch);
-                            applied_now = true;
+                                let report = apply_reviewed_changes(&self.runner.policy, panel);
+                                let applied = report.applied_files().len();
+                                let failed = report.failed_files().len();
+                                let undo_batch = report.undo_entries(panel);
+                                for entry in &undo_batch {
+                                    if entry.was_new_file {
+                                        let _ = self
+                                            .runner
+                                            .policy
+                                            .grant_file(Path::new(&entry.relative_path));
+                                    }
+                                }
+                                let decisions = report.to_decision_records(panel);
+                                if let Some(sid) = self.session_id {
+                                    let _ = self.store.record_diff_decisions(
+                                        &mut self.runner,
+                                        sid,
+                                        decisions,
+                                    );
+                                }
+                                self.status_notice = if failed > 0 {
+                                    format!(
+                                        "Diterapkan: {applied} file, GAGAL/KONFLIK: {failed} file (ketik /undo untuk batal)"
+                                    )
+                                } else {
+                                    format!(
+                                        "Perubahan disetujui diterapkan ke {applied} file (ketik /undo untuk batal)"
+                                    )
+                                };
+                                self.push_undo_batch(undo_batch);
+                                self.refresh_workspace_files();
+                                applied_now = true;
+                            }
                         }
                         _ => {}
                     }
@@ -2491,20 +2783,29 @@ impl AppState {
     }
 }
 
-fn estimate_wrapped_lines(lines: &[Line<'_>], width: u16) -> u16 {
-    let w = (width as usize).max(1);
-    let mut total = 0usize;
-    for l in lines {
-        let len: usize = l.spans.iter().map(|s| s.content.chars().count()).sum();
-        total += len.div_ceil(w).max(1);
+fn cached_markdown_lines(
+    cache: &mut HashMap<u64, Vec<Line<'static>>>,
+    text: &str,
+) -> Vec<Line<'static>> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some(hit) = cache.get(&key) {
+        return hit.clone();
     }
-    total.min(u16::MAX as usize) as u16
+    let rendered = render_markdown_lines(text);
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, rendered.clone());
+    rendered
 }
 
 fn render_ui(frame: &mut Frame, state: &mut AppState) {
     let slash_matches = if state.view == ActiveView::Chat
         && state.pending_switch.is_none()
         && state.pending_mcp_call.is_none()
+        && state.pending_tool_approval.is_none()
         && !state.pending_continue_steps
     {
         state.matching_slash_commands()
@@ -2519,27 +2820,43 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
     let input_line_count = state.input.split('\n').count().clamp(1, 4) as u16;
     let input_box_height = input_line_count + 2;
 
+    let granted_count = state.runner.policy.granted_paths().len();
+    let effort_label = state.active_effort_label();
+    let est_chars = state.runner.history.estimated_chars();
+    let max_chars = state
+        .registry
+        .find_model(&state.runner.active_model)
+        .map(|m| m.max_context_chars())
+        .unwrap_or(120_000)
+        .max(1);
+    let ctx_pct = est_chars.saturating_mul(100) / max_chars;
+    let ctx_color = if ctx_pct >= 80 {
+        Color::Red
+    } else if ctx_pct >= 55 {
+        FLAME_GOLD
+    } else {
+        Color::Green
+    };
+
+    let is_welcome = state.view == ActiveView::Chat
+        && state.runner.history.is_empty()
+        && state.in_flight.is_none()
+        && state.streaming_text.is_empty()
+        && !state.show_callout;
+    let header_height = if is_welcome { 9 } else { 2 };
+
     let root_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(9),                // Gunungan logo + metadata header
+            Constraint::Length(header_height),    // Welcome logo or compact 2-row status header
             Constraint::Min(5),                   // Main pane
             Constraint::Length(popup_height),     // Optional slash-command popup
+            Constraint::Length(1),                // Pinned 1-row live activity bar
             Constraint::Length(input_box_height), // Multiline prompt input `> `
             Constraint::Length(1),                // Split footer bar
         ])
         .split(frame.area());
 
-    // Header: Gunungan Wayang pixel-art logo (from logo.jpeg) on left, metadata on right
-    let header_cols = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(22), Constraint::Min(30)])
-        .split(root_layout[0]);
-
-    frame.render_widget(Paragraph::new(gunungan_logo_lines()), header_cols[0]);
-
-    let granted_count = state.runner.policy.granted_paths().len();
-    let effort_label = state.active_effort_label();
     let mut model_spans = vec![
         Span::styled(
             state.runner.active_model.as_id(),
@@ -2554,6 +2871,10 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
         Span::styled(
             format!("  ·  {} file workspace", state.workspace_file_count),
             Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!("  ·  ctx:{ctx_pct}%"),
+            Style::default().fg(ctx_color),
         ),
     ];
     if granted_count > 0 {
@@ -2593,39 +2914,82 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             Style::default().fg(Color::Green),
         ));
     }
-    let meta_lines = vec![
-        Line::from(""),
-        Line::from(vec![
+
+    if is_welcome {
+        // Header: Gunungan Wayang pixel-art logo (from logo.jpeg) on left, metadata on right
+        let header_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(22), Constraint::Min(30)])
+            .split(root_layout[0]);
+
+        frame.render_widget(Paragraph::new(gunungan_logo_lines()), header_cols[0]);
+
+        let meta_lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    "Dalang CLI ",
+                    Style::default()
+                        .fg(TERRACOTTA)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
+            ]),
+            Line::from(Span::styled(
+                "Satu Dalang, semua model",
+                Style::default().fg(SLATE_LIGHT),
+            )),
+            Line::from(model_spans),
+            Line::from(Span::styled(
+                display_root(state.runner.policy.root()),
+                Style::default().fg(SLATE_BASE),
+            )),
+            Line::from(Span::styled(
+                format!(
+                    "Biaya: {} / {}",
+                    state.budget_view.spent_label, state.budget_view.budget_label
+                ),
+                Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                    Color::Red
+                } else {
+                    SLATE_BASE
+                }),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(meta_lines), header_cols[1]);
+    } else {
+        let mut row1 = vec![
             Span::styled(
-                "Dalang CLI ",
+                " ◆ Dalang ",
                 Style::default()
                     .fg(TERRACOTTA)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
-        ]),
-        Line::from(Span::styled(
-            "Satu Dalang, semua model",
-            Style::default().fg(SLATE_LIGHT),
-        )),
-        Line::from(model_spans),
-        Line::from(Span::styled(
-            display_root(state.runner.policy.root()),
-            Style::default().fg(SLATE_BASE),
-        )),
-        Line::from(Span::styled(
-            format!(
-                "Biaya: {} / {}",
-                state.budget_view.spent_label, state.budget_view.budget_label
+            Span::styled(
+                concat!(env!("CARGO_PKG_VERSION"), "  ·  "),
+                Style::default().fg(FLAME_GOLD),
             ),
-            Style::default().fg(if state.budget_view.warning_banner.is_some() {
-                Color::Red
-            } else {
-                SLATE_BASE
-            }),
-        )),
-    ];
-    frame.render_widget(Paragraph::new(meta_lines), header_cols[1]);
+        ];
+        row1.extend(model_spans);
+        let row2 = Line::from(vec![
+            Span::styled(
+                format!("   {}  ·  ", display_root(state.runner.policy.root())),
+                Style::default().fg(SLATE_BASE),
+            ),
+            Span::styled(
+                format!(
+                    "Biaya: {} / {}",
+                    state.budget_view.spent_label, state.budget_view.budget_label
+                ),
+                Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                    Color::Red
+                } else {
+                    SLATE_LIGHT
+                }),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(vec![Line::from(row1), row2]), root_layout[0]);
+    }
 
     // Main content (priority: Tool approval modal > MCP approval modal > model switch modal > active view)
     if let Some(pending) = &state.pending_tool_approval {
@@ -2654,7 +3018,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     )));
                 }
                 modal_lines.push(Line::from(""));
-                for dline in action.proposal.unified_diff.lines().take(28) {
+                for dline in action.proposal.unified_diff.lines() {
                     let style = if dline.starts_with('+') && !dline.starts_with("+++") {
                         Style::default().fg(Color::Green)
                     } else if dline.starts_with('-') && !dline.starts_with("---") {
@@ -2668,13 +3032,14 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                 }
                 modal_lines.push(Line::from(""));
                 modal_lines.push(Line::from(Span::styled(
-                    "[y] Terapkan   [a] Auto-edit selama sesi ini   [n / Esc] Tolak",
+                    "[y] Terapkan   [a] Auto-edit sesi ini   [n/Esc] Tolak   [↑/↓/PgUp/PgDn] Scroll",
                     Style::default()
                         .fg(FLAME_GOLD)
                         .add_modifier(Modifier::BOLD),
                 )));
                 let modal = Paragraph::new(modal_lines)
                     .wrap(Wrap { trim: false })
+                    .scroll((state.tool_approval_scroll, 0))
                     .block(
                         Block::default()
                             .borders(Borders::ALL)
@@ -2839,7 +3204,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                                     .fg(FLAME_GOLD)
                                     .add_modifier(Modifier::BOLD),
                             )));
-                            lines.extend(render_markdown_lines(&msg.text));
+                            lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
                         }
                         for tc in &msg.tool_calls {
                             lines.push(Line::from(vec![
@@ -2869,7 +3234,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         Style::default().fg(color).add_modifier(Modifier::BOLD),
                     )));
                     if msg.role == Role::Assistant {
-                        lines.extend(render_markdown_lines(&msg.text));
+                        lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
                     } else {
                         for l in msg.text.lines() {
                             lines.push(Line::from(format!("  {l}")));
@@ -2922,7 +3287,9 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     }
                 }
 
-                let content_rows = estimate_wrapped_lines(&lines, root_layout[1].width);
+                let chat = Paragraph::new(lines).wrap(Wrap { trim: false });
+                let content_rows =
+                    u16::try_from(chat.line_count(root_layout[1].width)).unwrap_or(u16::MAX);
                 let max_scroll = content_rows.saturating_sub(root_layout[1].height);
                 if state.auto_scroll {
                     state.scroll = max_scroll;
@@ -2931,10 +3298,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     state.auto_scroll = true;
                 }
 
-                let chat = Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .scroll((state.scroll, 0));
-                frame.render_widget(chat, root_layout[1]);
+                frame.render_widget(chat.scroll((state.scroll, 0)), root_layout[1]);
             }
             ActiveView::Files => {
                 let fallback = PayloadPreview {
@@ -3070,6 +3434,77 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
         frame.render_widget(popup, root_layout[2]);
     }
 
+    // Pinned 1-row live activity bar directly above the input box
+    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+    let max_steps = if state.auto_approve_all {
+        MAX_YOLO_STEPS
+    } else {
+        MAX_AGENT_STEPS
+    };
+    let step_badge = if state.agent_step_count > 0 {
+        format!(" · langkah {}/{max_steps}", state.agent_step_count + 1)
+    } else {
+        String::new()
+    };
+    let queue_badge = if state.queued_prompts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {} antrean", state.queued_prompts.len())
+    };
+    let activity_line = if state.shell_call_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan perintah shell...{step_badge}{queue_badge}"),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else if let Some(ref tool_name) = state.readonly_tool_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan {tool_name}...{step_badge}{queue_badge}"),
+            Style::default().fg(Color::Cyan),
+        ))
+    } else if state.mcp_call_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan tool MCP...{step_badge}{queue_badge}"),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else if let Some((_, started)) = &state.in_flight {
+        let secs = started.elapsed().as_secs_f32();
+        if !state.streaming_text.is_empty() {
+            Line::from(Span::styled(
+                format!(
+                    " {spin} Menulis respons ({secs:.1}s){step_badge}{queue_badge} · Anda masih bisa mengetik untuk antre · Esc batal"
+                ),
+                Style::default().fg(FLAME_GOLD),
+            ))
+        } else {
+            Line::from(Span::styled(
+                format!(
+                    " {spin} Mengirim ke {} ({effort_label}, {secs:.1}s){step_badge}{queue_badge} · Esc untuk batal",
+                    state.runner.active_model
+                ),
+                Style::default().fg(FLAME_GOLD),
+            ))
+        }
+    } else if let Some(ref label) = state.ext_view.loading_label {
+        Line::from(Span::styled(
+            format!(" {spin} {label}"),
+            Style::default().fg(Color::Cyan),
+        ))
+    } else if !state.queued_prompts.is_empty() {
+        Line::from(Span::styled(
+            format!(" {} prompt dalam antrean menunggu...", state.queued_prompts.len()),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else {
+        Line::from(vec![
+            Span::styled(
+                " Enter kirim · Alt+Enter baris baru · ↑/↓ riwayat · @file · Esc batal  ·  konteks ",
+                Style::default().fg(SLATE_BASE),
+            ),
+            Span::styled(format!("{ctx_pct}%"), Style::default().fg(ctx_color)),
+        ])
+    };
+    frame.render_widget(Paragraph::new(activity_line), root_layout[3]);
+
     // Multiline cursor-editable input box `> `
     let input_lines: Vec<Line> = state
         .input
@@ -3088,12 +3523,18 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             ])
         })
         .collect();
-    let input_box = Paragraph::new(input_lines).block(
-        Block::default()
-            .borders(Borders::TOP | Borders::BOTTOM)
-            .border_style(Style::default().fg(TERRACOTTA)),
-    );
-    frame.render_widget(input_box, root_layout[3]);
+    let before_byte = char_to_byte_idx(&state.input, state.input_cursor);
+    let before = &state.input[..before_byte];
+    let row_offset = before.matches('\n').count() as u16;
+    let input_scroll_y = row_offset.saturating_sub(input_line_count.saturating_sub(1));
+    let input_box = Paragraph::new(input_lines)
+        .scroll((input_scroll_y, 0))
+        .block(
+            Block::default()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_style(Style::default().fg(TERRACOTTA)),
+        );
+    frame.render_widget(input_box, root_layout[4]);
 
     if state.view == ActiveView::Chat
         && state.pending_switch.is_none()
@@ -3101,17 +3542,22 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
         && state.pending_tool_approval.is_none()
         && !state.pending_continue_steps
     {
-        let before_byte = char_to_byte_idx(&state.input, state.input_cursor);
-        let before = &state.input[..before_byte];
-        let row_offset = before.matches('\n').count() as u16;
         let col_offset = before
             .rsplit('\n')
             .next()
             .map(|s| s.chars().count())
             .unwrap_or(0) as u16;
-        let cursor_x = root_layout[3].x + 2 + col_offset;
-        let cursor_y = root_layout[3].y + 1 + row_offset.min(input_line_count.saturating_sub(1));
-        if cursor_x < root_layout[3].x + root_layout[3].width {
+        let cursor_x = root_layout[4].x.saturating_add(2).saturating_add(col_offset);
+        let cursor_y = root_layout[4]
+            .y
+            .saturating_add(1)
+            .saturating_add(row_offset.saturating_sub(input_scroll_y));
+        let area = frame.area();
+        if cursor_x < root_layout[4].x.saturating_add(root_layout[4].width)
+            && cursor_y < root_layout[4].y.saturating_add(root_layout[4].height)
+            && cursor_x < area.width
+            && cursor_y < area.height
+        {
             frame.set_cursor_position((cursor_x, cursor_y));
         }
     }
@@ -3120,7 +3566,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
     let footer_cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-        .split(root_layout[4]);
+        .split(root_layout[5]);
 
     let (mcp_cnt, plug_cnt, skill_cnt) = state.extensions.active_counts();
     let left_text = if state.status_notice.is_empty() {
@@ -3163,7 +3609,27 @@ impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout,
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
+    }
+}
+
+fn apply_terminal_event(state: &mut AppState, ev: Event) -> bool {
+    match ev {
+        Event::Key(key) if matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) => {
+            state.handle_key(key.code, key.modifiers);
+            true
+        }
+        Event::Paste(text) => {
+            state.handle_paste(&text);
+            true
+        }
+        Event::Resize(_, _) => true,
+        _ => false,
     }
 }
 
@@ -3184,14 +3650,19 @@ pub async fn run_interactive_tui(
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
         let mut stdout = io::stdout();
-        let _ = execute!(stdout, LeaveAlternateScreen, crossterm::cursor::Show);
+        let _ = execute!(
+            stdout,
+            DisableBracketedPaste,
+            LeaveAlternateScreen,
+            crossterm::cursor::Show
+        );
         prev_hook(info);
     }));
 
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
+    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
@@ -3207,24 +3678,67 @@ pub async fn run_interactive_tui(
         plan_mode,
     );
 
+    let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
+    std::thread::Builder::new()
+        .name("dalang-tui-input".into())
+        .spawn(move || {
+            while let Ok(ev) = event::read() {
+                if ev_tx.send(ev).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(io::Error::other)?;
+
+    let mut needs_redraw = true;
+    let mut last_tick = Instant::now();
+
     let loop_res: io::Result<()> = loop {
-        state.poll_async();
-        state.tick = state.tick.wrapping_add(1);
-
-        if let Err(err) = terminal.draw(|frame| render_ui(frame, &mut state)) {
-            break Err(err);
+        if state.poll_async() {
+            needs_redraw = true;
         }
-
         if state.should_quit {
             break Ok(());
         }
+        if state.is_busy() && last_tick.elapsed() >= Duration::from_millis(80) {
+            state.tick = state.tick.wrapping_add(1);
+            last_tick = Instant::now();
+            needs_redraw = true;
+        }
 
-        if event::poll(Duration::from_millis(40))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    state.handle_key(key.code, key.modifiers);
+        if needs_redraw {
+            if let Err(err) = terminal.draw(|frame| render_ui(frame, &mut state)) {
+                break Err(err);
+            }
+            needs_redraw = false;
+        }
+
+        let tick_ms = if state.is_busy() { 16 } else { 200 };
+        let sleep = tokio::time::sleep(Duration::from_millis(tick_ms));
+        tokio::pin!(sleep);
+
+        tokio::select! {
+            maybe_ev = ev_rx.recv() => {
+                match maybe_ev {
+                    Some(first_ev) => {
+                        if apply_terminal_event(&mut state, first_ev) {
+                            needs_redraw = true;
+                        }
+                        while !state.should_quit {
+                            match ev_rx.try_recv() {
+                                Ok(ev) => {
+                                    if apply_terminal_event(&mut state, ev) {
+                                        needs_redraw = true;
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    None => break Ok(()),
                 }
             }
+            _ = &mut sleep => {}
         }
     };
 
@@ -3454,11 +3968,9 @@ mod tests {
 
         let _ = state.readonly_tool_tx.send(ReadOnlyToolResult {
             gen_id: 0,
-            tool_call_id: "stale_ro".into(),
-            tool_name: "read_file".into(),
-            output: "stale".into(),
-            updated_policy: state.runner.policy.clone(),
-            updated_snapshots: vec![],
+            items: vec![("stale_ro".into(), "read_file".into(), "stale".into())],
+            granted_paths: vec![],
+            snapshots: vec![],
         });
         let _ = state.shell_call_tx.send(ShellCallResult {
             gen_id: 0,
@@ -3482,5 +3994,43 @@ mod tests {
         state.poll_async();
         assert_eq!(state.runner.history.len(), hist_len);
         assert_eq!(state.ext_view.loading_label.as_deref(), Some("active"));
+    }
+
+    #[tokio::test]
+    async fn tui_queues_prompts_while_busy_and_dequeues_when_idle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+        let backend = ratatui::backend::TestBackend::new(120, 40);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+        // Welcome view (empty history -> 9-row header) renders cleanly
+        terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+
+        state.shell_call_running = true;
+        assert!(state.is_busy());
+        state.start_user_task("pertanyaan antrean pertama".into());
+        state.start_user_task("pertanyaan antrean kedua".into());
+        assert_eq!(state.queued_prompts.len(), 2);
+        assert!(state.runner.history.is_empty());
+
+        state.try_dequeue_next_prompt();
+        assert_eq!(state.queued_prompts.len(), 2);
+
+        state.shell_call_running = false;
+        assert!(!state.is_busy());
+        state.try_dequeue_next_prompt();
+        assert_eq!(state.queued_prompts.len(), 1);
+        assert_eq!(
+            state.queued_prompts.front().map(String::as_str),
+            Some("pertanyaan antrean kedua")
+        );
+        assert_eq!(state.runner.history.len(), 1);
+        assert_eq!(
+            state.runner.history.messages()[0].text,
+            "pertanyaan antrean pertama"
+        );
+
+        // Compact view (non-empty history -> 2-row header + pinned activity bar) renders cleanly
+        terminal.draw(|f| render_ui(f, &mut state)).unwrap();
     }
 }

@@ -161,7 +161,42 @@ def main() -> None:
             g_sid = _extract_sid(hdrs)
 
             st, me, _ = _request(base, "GET", "/api/auth/me", cookie=g_sid)
-            assert st == 200 and me["user"]["email"] == "googleuser@example.com"
+            assert st == 200 and me["user"]["email"] == "googleuser@example.com" and me["user"]["google_linked"] is True
+
+            # 5b. CLI Google OAuth flow: start?cli_port&cli_state -> callback -> cli-exchange (one-time)
+            st, _, hdrs = _request(
+                base,
+                "GET",
+                "/api/auth/google/start?cli_port=54321&cli_state=AbCdEfGh12345678",
+            )
+            assert st == 302
+            cli_oauth_state = urllib.parse.parse_qs(urllib.parse.urlparse(hdrs["Location"]).query)["state"][0]
+            st, _, hdrs = _request(
+                base,
+                "GET",
+                f"/api/auth/google/callback?code=g_code_ok&state={cli_oauth_state}",
+            )
+            assert st == 302
+            cb_parsed = urllib.parse.urlparse(hdrs["Location"])
+            assert cb_parsed.scheme == "http" and cb_parsed.netloc == "127.0.0.1:54321"
+            cb_qs = urllib.parse.parse_qs(cb_parsed.query)
+            assert cb_qs["state"][0] == "AbCdEfGh12345678"
+            cli_code = cb_qs["code"][0]
+
+            st, exch_body, _ = _request(base, "POST", "/api/auth/cli-exchange", {"code": cli_code})
+            assert st == 200 and exch_body["token"] and exch_body["user"]["google_linked"] is True
+
+            st, _, _ = _request(base, "POST", "/api/auth/cli-exchange", {"code": cli_code})
+            assert st == 400
+
+            req_cli_me = urllib.request.Request(
+                f"{base}/api/auth/me",
+                headers={"Authorization": f"Bearer {exch_body['token']}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_cli_me) as resp:
+                cli_me = json.loads(resp.read().decode("utf-8"))
+                assert cli_me["user"]["google_linked"] is True
 
             # 6. Existing session still works for plugin install + CLI Bearer token sync
             st, res, _ = _request(
@@ -200,11 +235,69 @@ def main() -> None:
             )
             assert st == 200 and body["user"]["name"] == "Google Dev Updated"
 
+            # Regression 1: reset challenge must be rejected at /api/auth/verify-otp
+            st, body, _ = _request(
+                base, "POST", "/api/auth/forgot-password", {"email": "googleuser@example.com"}
+            )
+            assert st == 200
+            bad_reset_cid = body["challenge_id"]
+            bad_reset_code = sent_otps[-1][1]
+            st, _, _ = _request(
+                base, "POST", "/api/auth/verify-otp", {"challenge_id": bad_reset_cid, "code": bad_reset_code}
+            )
+            assert st == 400
+
+            # Regression 2: password change via /api/auth/profile revokes other sessions
+            st, cli_body, _ = _request(base, "POST", "/api/auth/cli-token", {}, cookie=new_sid)
+            assert st == 200
+            other_tok = cli_body["token"]
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/auth/profile",
+                {"current_password": "NewPassword789!", "new_password": "NewPassword999!"},
+                cookie=new_sid,
+            )
+            assert st == 200
+            req_me = urllib.request.Request(
+                f"{base}/api/auth/me",
+                headers={"Authorization": f"Bearer {other_tok}"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_me) as resp:
+                assert json.loads(resp.read().decode("utf-8"))["user"] is None
+
+            # Regression 3: expired OTP challenge cannot be revived via /api/auth/resend-otp
+            conn = api.open_db(db_path)
+            conn.execute("UPDATE otp_challenges SET expires_at = 1 WHERE id = ?", (bad_reset_cid,))
+            conn.commit()
+            conn.close()
+            st, _, _ = _request(base, "POST", "/api/auth/resend-otp", {"challenge_id": bad_reset_cid})
+            assert st == 400
+
+            # Regression 4: X-Forwarded-For spoofing is ignored by _client_ip()
+            req_xff = urllib.request.Request(
+                f"{base}/api/auth/me",
+                headers={"X-Forwarded-For": "1.2.3.4"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_xff) as resp:
+                assert resp.status == 200
+
+            st, _, _ = _request(
+                base,
+                "DELETE",
+                "/api/auth/account",
+                {"confirm_email": "googleuser@example.com", "current_password": "wrong"},
+                cookie=new_sid,
+            )
+            assert st == 401
+
             st, body, _ = _request(
                 base,
                 "DELETE",
                 "/api/auth/account",
-                {"confirm_email": "googleuser@example.com"},
+                {"confirm_email": "googleuser@example.com", "current_password": "NewPassword999!"},
                 cookie=new_sid,
             )
             assert st == 200 and body["deleted"] is True

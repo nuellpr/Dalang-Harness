@@ -24,7 +24,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             bin: dalang.exe
             ext: zip
-          - os: macos-13
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             bin: dalang
             ext: tar.gz
@@ -38,8 +38,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - name: Run unit tests
+        run: cargo test --locked --all-targets
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash

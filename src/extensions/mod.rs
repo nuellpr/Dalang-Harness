@@ -242,7 +242,7 @@ impl ExtensionManager {
             }
         }
         for s in &mut discovered {
-            if !matches!(s.origin, SkillOrigin::Plugin(_)) {
+            if matches!(s.origin, skills::SkillOrigin::Global) {
                 s.enabled = self.enabled_skills.contains(&s.id);
             }
         }
@@ -843,6 +843,16 @@ pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::
 pub struct WebSyncConfig {
     pub base_url: String,
     pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub google_linked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebLoginInfo {
+    pub email: String,
+    pub google_linked: bool,
 }
 
 impl std::fmt::Debug for WebSyncConfig {
@@ -884,19 +894,31 @@ pub fn remove_web_sync_config(config_dir: &Path) -> std::io::Result<bool> {
     }
 }
 
+fn is_safe_web_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        || (parsed.scheme() == "http"
+            && matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1"))
+}
+
 fn validate_web_sync_base_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let ok_https = trimmed.starts_with("https://") && trimmed.len() > "https://".len();
-    let ok_loopback = trimmed.starts_with("http://127.0.0.1")
-        || trimmed.starts_with("http://localhost");
-    if !(ok_https || ok_loopback) {
+    if !is_safe_web_url(trimmed) {
         return Err("URL web Dalang harus menggunakan HTTPS (atau localhost untuk pengujian).".into());
     }
     Ok(trimmed.to_string())
 }
 
-/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns the account email.
-pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, String> {
+/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns user details.
+pub async fn verify_web_login_details(base_url: &str, token: &str) -> Result<WebLoginInfo, String> {
     let base = validate_web_sync_base_url(base_url)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
@@ -915,11 +937,183 @@ pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, Str
         .json()
         .await
         .map_err(|e| format!("Respons /api/auth/me tidak valid: {e}"))?;
-    body.get("user")
-        .and_then(|u| u.get("email"))
+    let user = body
+        .get("user")
+        .filter(|u| !u.is_null())
+        .ok_or_else(|| "Token tidak valid atau sesi sudah kedaluwarsa.".to_string())?;
+    let email = user
+        .get("email")
         .and_then(|e| e.as_str())
         .map(str::to_string)
-        .ok_or_else(|| "Token tidak valid atau sesi sudah kedaluwarsa.".into())
+        .ok_or_else(|| "Token tidak valid atau sesi sudah kedaluwarsa.".to_string())?;
+    let google_linked = user
+        .get("google_linked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    Ok(WebLoginInfo {
+        email,
+        google_linked,
+    })
+}
+
+/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns the account email.
+pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, String> {
+    verify_web_login_details(base_url, token)
+        .await
+        .map(|info| info.email)
+}
+
+/// Runs browser-based Google login linked with the Dalang website via a localhost loopback callback.
+pub async fn run_web_google_login(base_url: &str) -> Result<(WebSyncConfig, String), String> {
+    run_web_google_login_with_hook(base_url, true, |_| {}).await
+}
+
+pub async fn run_web_google_login_with_hook<F>(
+    base_url: &str,
+    open_browser: bool,
+    on_auth_url: F,
+) -> Result<(WebSyncConfig, String), String>
+where
+    F: FnOnce(&str),
+{
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let base = validate_web_sync_base_url(base_url)?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|e| format!("Gagal membuka port callback login Google lokal: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Gagal membaca port lokal: {e}"))?
+        .port();
+    let state = oauth::generate_state();
+    let auth_url = format!(
+        "{base}/api/auth/google/start?cli_port={port}&cli_state={}",
+        oauth::percent_encode(&state)
+    );
+
+    on_auth_url(&auth_url);
+    if open_browser {
+        let _ = oauth::open_system_browser(&auth_url);
+    }
+
+    let code = tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            let (mut stream, _) = listener
+                .accept()
+                .await
+                .map_err(|e| format!("Gagal menerima callback login Google: {e}"))?;
+            let mut reader = BufReader::new((&mut stream).take(4096));
+            let mut request_line = String::new();
+            let read_res = tokio::time::timeout(
+                Duration::from_secs(5),
+                reader.read_line(&mut request_line),
+            )
+            .await;
+            if !matches!(read_res, Ok(Ok(_))) {
+                continue;
+            }
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+            if !path.starts_with("/callback") {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nNot Found")
+                    .await;
+                continue;
+            }
+            let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
+            let params = oauth::parse_query_params(query);
+            if params.get("state").map(String::as_str) != Some(state.as_str()) {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nInvalid state")
+                    .await;
+                continue;
+            }
+            if let Some(err) = params.get("error") {
+                let safe_err = oauth::escape_html(err);
+                let html = format!(
+                    "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Login Google Gagal</h2><p>{safe_err}</p></body></html>"
+                );
+                let resp = format!(
+                    "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                    html.len(),
+                    html
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+                return Err(format!("Login Google gagal: {err}"));
+            }
+            let Some(code) = params.get("code").cloned().filter(|c| !c.is_empty()) else {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 12\r\n\r\nMissing code")
+                    .await;
+                return Err("Callback Google tidak membawa kode login CLI.".into());
+            };
+            let html = "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Login Google Berhasil</h2><p>Akun Anda sudah terhubung dengan Dalang Harness. Anda dapat menutup tab ini dan kembali ke terminal.</p></body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
+                html.len(),
+                html
+            );
+            let _ = stream.write_all(resp.as_bytes()).await;
+            return Ok(code);
+        }
+    })
+    .await
+    .map_err(|_| "Timeout 180 detik menunggu login Google di browser.".to_string())??;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Gagal inisialisasi HTTP client: {e}"))?;
+    let resp = client
+        .post(format!("{base}/api/auth/cli-exchange"))
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .map_err(|e| format!("Gagal menukar kode login Google ke {base}: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "Website Dalang menolak penukaran kode login Google (HTTP {}).",
+            resp.status().as_u16()
+        ));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Respons /api/auth/cli-exchange tidak valid: {e}"))?;
+    let token = body
+        .get("token")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Respons server tidak memuat token sesi.".to_string())?
+        .to_string();
+    let user = body
+        .get("user")
+        .ok_or_else(|| "Respons server tidak memuat profil pengguna.".to_string())?;
+    let google_linked = user
+        .get("google_linked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if !google_linked {
+        return Err("Akun website belum terhubung dengan Google.".into());
+    }
+    let email = user
+        .get("email")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .ok_or_else(|| "Respons server tidak memuat email pengguna.".to_string())?;
+
+    Ok((
+        WebSyncConfig {
+            base_url: base,
+            token,
+            email: Some(email.clone()),
+            google_linked: true,
+        },
+        email,
+    ))
 }
 
 /// Pulls active plugins from `{base_url}/api/plugins/export` and installs matching catalog items locally.
@@ -982,11 +1176,7 @@ pub async fn sync_plugins_from_web(
     for item in payload.plugins {
         if item.personal {
             if let Some(ep) = item.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if (item.kind == "mcp" || item.kind == "plugin")
-                    && (ep.starts_with("https://")
-                        || ep.starts_with("http://127.0.0.1")
-                        || ep.starts_with("http://localhost"))
-                {
+                if (item.kind == "mcp" || item.kind == "plugin") && is_safe_web_url(ep) {
                     if mgr.is_mcp_installed(&item.id) {
                         summary.skipped.push(item.id);
                     } else {
@@ -1226,6 +1416,8 @@ mod tests {
         let cfg = WebSyncConfig {
             base_url: server.uri(),
             token: "tok_cli_123".into(),
+            email: Some("dev@dalangharness.web.id".into()),
+            google_linked: true,
         };
         let dbg_cfg = format!("{cfg:?}");
         assert!(!dbg_cfg.contains("tok_cli_123"));
@@ -1307,5 +1499,57 @@ mod tests {
         let key = "DALANG_TEST_OVERLAY_PRECEDENCE_KEY";
         set_secret_overlay(key, "new-rotated-secret");
         assert_eq!(resolve_secret_env(key).as_deref(), Some("new-rotated-secret"));
+    }
+
+    #[tokio::test]
+    async fn web_google_login_exchanges_callback_code_for_session_token() {
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/auth/cli-exchange"))
+            .and(body_json(serde_json::json!({ "code": "cli_code_xyz" })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "token": "web_sess_abc",
+                "user": {
+                    "id": 7,
+                    "name": "Dalang Dev",
+                    "email": "dev@example.com",
+                    "google_linked": true
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+        let hit_task = tokio::spawn(async move {
+            let auth_url = rx.await.unwrap();
+            let parsed = reqwest::Url::parse(&auth_url).unwrap();
+            let params: HashMap<String, String> = parsed
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let cli_port = params.get("cli_port").unwrap();
+            let cli_state = params.get("cli_state").unwrap();
+            let cb_url = format!(
+                "http://127.0.0.1:{cli_port}/callback?code=cli_code_xyz&state={}",
+                oauth::percent_encode(cli_state)
+            );
+            let resp = reqwest::get(cb_url).await.unwrap();
+            assert!(resp.status().is_success());
+        });
+
+        let (cfg, email) = run_web_google_login_with_hook(&server.uri(), false, move |url| {
+            let _ = tx.send(url.to_string());
+        })
+        .await
+        .unwrap();
+        hit_task.await.unwrap();
+
+        assert_eq!(email, "dev@example.com");
+        assert!(cfg.google_linked);
+        assert_eq!(cfg.token, "web_sess_abc");
+        assert_eq!(cfg.email.as_deref(), Some("dev@example.com"));
     }
 }

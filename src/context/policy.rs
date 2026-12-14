@@ -150,6 +150,9 @@ impl ContextPolicy {
     /// Grants read permission for a validated file inside the project root.
     pub fn grant_file(&mut self, candidate: &Path) -> Result<String, PolicyError> {
         let (_, rel) = self.validate_candidate(candidate)?;
+        if is_sensitive_rel_path(&rel) {
+            return Err(PolicyError::OutsideRoot(rel));
+        }
         self.granted_files.insert(rel.clone());
         Ok(rel)
     }
@@ -171,10 +174,16 @@ impl ContextPolicy {
     /// Re-validates a target relative path against BOTH root containment and the grant list.
     pub fn validate_granted_target(&self, relative_path: &str) -> Result<PathBuf, PolicyError> {
         let norm = normalize_rel_path(Path::new(relative_path));
+        if is_sensitive_rel_path(&norm) {
+            return Err(PolicyError::OutsideRoot(norm));
+        }
         if !self.granted_files.contains(&norm) {
             return Err(PolicyError::NotGranted(norm));
         }
         let (canonical, resolved_rel) = self.validate_candidate(Path::new(&norm))?;
+        if is_sensitive_rel_path(&resolved_rel) {
+            return Err(PolicyError::OutsideRoot(resolved_rel));
+        }
         if !self.granted_files.contains(&resolved_rel) {
             return Err(PolicyError::NotGranted(resolved_rel));
         }
@@ -218,20 +227,25 @@ impl ContextPolicy {
             )));
         }
 
-        // Verify the nearest existing ancestor (including dangling symlinks) resolves inside `self.root`.
+        // Verify the nearest existing ancestor (including dangling symlinks) resolves inside `self.root`
+        // and does not resolve into a sensitive directory (e.g., `.git`, `.dalang`).
         let mut ancestor = target.parent();
         while let Some(dir) = ancestor {
             if let Ok(meta) = fs::symlink_metadata(dir) {
-                if meta.file_type().is_symlink() {
-                    let Ok(canon_dir) = fs::canonicalize(dir) else {
+                let canon_dir = if meta.file_type().is_symlink() {
+                    let Ok(c) = fs::canonicalize(dir) else {
                         return Err(PolicyError::SymlinkEscape(clean_norm));
                     };
-                    if !canon_dir.starts_with(&self.root) {
-                        return Err(PolicyError::SymlinkEscape(clean_norm));
-                    }
+                    c
                 } else {
-                    let canon_dir = fs::canonicalize(dir)?;
-                    if !canon_dir.starts_with(&self.root) {
+                    fs::canonicalize(dir)?
+                };
+                if !canon_dir.starts_with(&self.root) {
+                    return Err(PolicyError::SymlinkEscape(clean_norm));
+                }
+                if let Ok(rel_ancestor) = canon_dir.strip_prefix(&self.root) {
+                    let rel_str = normalize_rel_path(rel_ancestor);
+                    if !rel_str.is_empty() && is_sensitive_rel_path(&rel_str) {
                         return Err(PolicyError::SymlinkEscape(clean_norm));
                     }
                 }
@@ -338,10 +352,14 @@ impl ContextPolicy {
                 if !is_reparse_point {
                     self.walk_dir(&path, gitignore, out);
                 }
-            } else if let Ok((_, rel)) = self.validate_candidate(&path) {
-                if !is_sensitive_rel_path(&rel) {
-                    out.push(rel);
+            } else if meta.file_type().is_symlink() || is_reparse_point {
+                if let Ok((_, rel)) = self.validate_candidate(&path) {
+                    if !is_sensitive_rel_path(&rel) {
+                        out.push(rel);
+                    }
                 }
+            } else if meta.file_type().is_file() && !is_sensitive_rel_path(&rel_approx) {
+                out.push(rel_approx);
             }
         }
     }
@@ -507,5 +525,17 @@ mod tests {
         let files = policy.discover_project_files();
         assert!(files.contains(&"src.rs".to_string()));
         assert!(!files.contains(&"secrets/key.txt".to_string()));
+    }
+
+    #[test]
+    fn fast_walk_discovers_nested_files_and_skips_sensitive() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src/nested")).unwrap();
+        fs::write(dir.path().join("src/nested/mod.rs"), "pub fn f() {}").unwrap();
+        fs::write(dir.path().join("src/nested/.env.secret"), "NO").unwrap();
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let files = policy.discover_project_files();
+        assert_eq!(files, vec!["src/nested/mod.rs"]);
     }
 }

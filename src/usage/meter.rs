@@ -111,7 +111,8 @@ impl PricingTable {
         let output = usage.output_tokens?;
         let input_num = u128::from(input) * u128::from(rate.input_micro_usd_per_million);
         let output_num = u128::from(output) * u128::from(rate.output_micro_usd_per_million);
-        i64::try_from((input_num + output_num) / 1_000_000).ok()
+        let total_num = input_num.checked_add(output_num)?;
+        i64::try_from(total_num / 1_000_000).ok()
     }
 }
 
@@ -248,14 +249,14 @@ impl<'a> UsageMeter<'a> {
     }
 
     pub fn project_summary(&self, project_id: i64) -> Result<ProjectUsageSummary, StoreError> {
-        let (budget_micro_usd, warn_pct_i64): (Option<i64>, Option<i64>) = self
-            .store
-            .conn()
-            .query_row(
-                "SELECT budget_micro_usd, warn_pct FROM project WHERE id = ?1",
-                params![project_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )?;
+        let conn = self.store.conn();
+        let tx = conn.unchecked_transaction()?;
+
+        let (budget_micro_usd, warn_pct_i64): (Option<i64>, Option<i64>) = tx.query_row(
+            "SELECT budget_micro_usd, warn_pct FROM project WHERE id = ?1",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
 
         let (total_known, total_events, unknown_events, total_in, total_out): (
             i64,
@@ -263,7 +264,7 @@ impl<'a> UsageMeter<'a> {
             i64,
             i64,
             i64,
-        ) = self.store.conn().query_row(
+        ) = tx.query_row(
             "SELECT
                 COALESCE(SUM(u.estimated_micro_usd), 0),
                 COUNT(u.id),
@@ -285,36 +286,43 @@ impl<'a> UsageMeter<'a> {
             },
         )?;
 
+        let arch_res = tx.query_row(
+            "SELECT
+                COALESCE(SUM(archived_known_micro_usd), 0),
+                COALESCE(SUM(archived_events), 0),
+                COALESCE(SUM(archived_unknown_events), 0),
+                COALESCE(SUM(archived_input_tokens), 0),
+                COALESCE(SUM(archived_output_tokens), 0)
+             FROM project_archived_usage
+             WHERE project_id = ?1",
+            params![project_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        );
         let (arch_known, arch_events, arch_unknown, arch_in, arch_out): (
             i64,
             i64,
             i64,
             i64,
             i64,
-        ) = self
-            .store
-            .conn()
-            .query_row(
-                "SELECT
-                    COALESCE(SUM(archived_known_micro_usd), 0),
-                    COALESCE(SUM(archived_events), 0),
-                    COALESCE(SUM(archived_unknown_events), 0),
-                    COALESCE(SUM(archived_input_tokens), 0),
-                    COALESCE(SUM(archived_output_tokens), 0)
-                 FROM project_archived_usage
-                 WHERE project_id = ?1",
-                params![project_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .unwrap_or((0, 0, 0, 0, 0));
+        ) = match arch_res {
+            Ok(vals) => vals,
+            Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+                if msg.contains("no such table") =>
+            {
+                (0, 0, 0, 0, 0)
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        tx.commit()?;
 
         let total_known = total_known.saturating_add(arch_known);
         let total_events = total_events.saturating_add(arch_events);

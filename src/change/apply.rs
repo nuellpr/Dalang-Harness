@@ -199,9 +199,6 @@ pub fn apply_single_proposal(
         path: proposal.relative_path.clone(),
         source,
     })?;
-    if let Some(perms) = existing_perms {
-        let _ = temp.as_file().set_permissions(perms);
-    }
     temp.write_all(proposal.proposed_content.as_bytes())
         .map_err(|source| ApplyError::Io {
             path: proposal.relative_path.clone(),
@@ -218,10 +215,22 @@ pub fn apply_single_proposal(
             source: e.error,
         })?;
     } else {
+        #[cfg(windows)]
+        #[allow(clippy::permissions_set_readonly_false)]
+        if let Some(ref perms) = existing_perms {
+            if perms.readonly() {
+                let mut writable = perms.clone();
+                writable.set_readonly(false);
+                let _ = fs::set_permissions(&target_path, writable);
+            }
+        }
         temp.persist(&target_path).map_err(|e| ApplyError::Io {
             path: proposal.relative_path.clone(),
             source: e.error,
         })?;
+        if let Some(perms) = existing_perms {
+            let _ = fs::set_permissions(&target_path, perms);
+        }
     }
 
     Ok(sha256_hex(proposal.proposed_content.as_bytes()))

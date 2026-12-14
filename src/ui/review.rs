@@ -71,7 +71,13 @@ impl ReviewPanelState {
     }
 
     pub fn scroll_diff_down(&mut self) {
-        self.diff_scroll = self.diff_scroll.saturating_add(5);
+        let max_lines = self
+            .items
+            .get(self.cursor)
+            .map(|it| it.proposal.unified_diff.lines().count())
+            .unwrap_or(0);
+        let max_scroll = u16::try_from(max_lines.saturating_sub(1)).unwrap_or(u16::MAX);
+        self.diff_scroll = self.diff_scroll.saturating_add(5).min(max_scroll);
     }
 
     pub fn accept_current(&mut self) {

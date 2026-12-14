@@ -1101,12 +1101,19 @@ fn parse_tools_from_jsonrpc_value(val: &Value) -> Option<Vec<McpToolInfo>> {
 }
 
 fn has_shell_metachars(s: &str) -> bool {
-    s.chars()
-        .any(|c| matches!(c, '&' | '|' | ';' | '>' | '<' | '^' | '%' | '`' | '\n' | '\r'))
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '&' | '|' | ';' | '>' | '<' | '^' | '%' | '`' | '"' | '!' | '(' | ')' | '\n' | '\r'
+        )
+    })
 }
 
 fn validate_stdio_command(command: &str, args: &[String]) -> Result<(), String> {
-    if command.trim().is_empty() || has_shell_metachars(command) {
+    if command.trim().is_empty()
+        || has_shell_metachars(command)
+        || (cfg!(windows) && command.chars().any(char::is_whitespace))
+    {
         return Err(format!(
             "Perintah MCP stdio '{command}' mengandung karakter tidak diizinkan."
         ));
@@ -1122,14 +1129,18 @@ fn validate_stdio_command(command: &str, args: &[String]) -> Result<(), String> 
 }
 
 fn is_safe_bearer_url(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("https://")
-        || lower.starts_with("http://localhost:")
-        || lower.starts_with("http://localhost/")
-        || lower.starts_with("http://127.0.0.1:")
-        || lower.starts_with("http://127.0.0.1/")
-        || lower.starts_with("http://[::1]:")
-        || lower.starts_with("http://[::1]/")
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    parsed.scheme() == "https"
+        || (parsed.scheme() == "http"
+            && matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1"))
 }
 
 fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
@@ -1146,6 +1157,17 @@ fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
             || upper.ends_with("_TOKEN")
             || upper.ends_with("_SECRET")
             || upper.ends_with("_PASSWORD")
+            || upper.ends_with("_CONNECTION_STRING")
+            || upper.ends_with("_DSN")
+            || matches!(
+                upper.as_str(),
+                "DATABASE_URL"
+                    | "POSTGRES_URL"
+                    | "MYSQL_URL"
+                    | "REDIS_URL"
+                    | "MONGO_URL"
+                    | "MONGODB_URI"
+            )
             || upper.contains("PRIVATE_KEY")
         {
             cmd.env_remove(&k);
@@ -1155,6 +1177,43 @@ fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
         if let Some(val) = crate::extensions::resolve_secret_env(var) {
             cmd.env(var, val);
         }
+    }
+}
+
+async fn read_line_capped<R: AsyncBufReadExt + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, String> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("Gagal membaca stdout MCP stdio: {e}"))?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|e| format!("Respons MCP stdio bukan UTF-8 valid: {e}"));
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            if buf.len() + pos + 1 > max_bytes {
+                return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
+            }
+            buf.extend_from_slice(&available[..=pos]);
+            reader.consume(pos + 1);
+            return String::from_utf8(buf)
+                .map(Some)
+                .map_err(|e| format!("Respons MCP stdio bukan UTF-8 valid: {e}"));
+        }
+        if buf.len() + available.len() > max_bytes {
+            return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
+        }
+        let len = available.len();
+        buf.extend_from_slice(available);
+        reader.consume(len);
     }
 }
 
@@ -1188,7 +1247,15 @@ async fn kill_mcp_child(pid: Option<u32>, child: &mut tokio::process::Child) {
             .await;
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    if let Some(pid) = pid {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
@@ -1360,10 +1427,13 @@ async fn probe_mcp_http(
         .await
         .map_err(|e| format!("Gagal initialize MCP HTTP: {e}"))?;
     if !init_resp.status().is_success() {
-        return Err(format_mcp_http_status_err(
-            "initialize",
-            init_resp.status().as_u16(),
-        ));
+        let status = init_resp.status().as_u16();
+        if url.trim_end_matches('/').ends_with("/sse") && matches!(status, 404 | 405) {
+            return Err(format!(
+                "Server MCP menggunakan endpoint legacy HTTP+SSE (/sse, HTTP {status}). Gunakan endpoint Streamable HTTP (/mcp) atau bridge stdio lokal seperti `npx mcp-remote {url}`."
+            ));
+        }
+        return Err(format_mcp_http_status_err("initialize", status));
     }
     let session_id = init_resp
         .headers()
@@ -1486,6 +1556,10 @@ async fn probe_mcp_stdio(
         {
             let mut c = Command::new(command);
             c.args(&effective_args);
+            #[cfg(unix)]
+            {
+                c.process_group(0);
+            }
             c
         }
     };
@@ -1537,7 +1611,7 @@ async fn probe_mcp_stdio(
     .to_string();
 
     const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut reader = BufReader::new(stdout);
     let probe_res = tokio::time::timeout(Duration::from_secs(30), async {
         stdin
             .write_all(format!("{init_line}\n").as_bytes())
@@ -1546,10 +1620,7 @@ async fn probe_mcp_stdio(
         let _ = stdin.flush().await;
 
         let mut init_acked = false;
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.len() > MAX_LINE_BYTES {
-                return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
-            }
+        while let Some(line) = read_line_capped(&mut reader, MAX_LINE_BYTES).await? {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1692,10 +1763,13 @@ async fn call_mcp_tool_http(
         .await
         .map_err(|e| format!("Gagal initialize MCP HTTP: {e}"))?;
     if !init_resp.status().is_success() {
-        return Err(format_mcp_http_status_err(
-            "initialize",
-            init_resp.status().as_u16(),
-        ));
+        let status = init_resp.status().as_u16();
+        if url.trim_end_matches('/').ends_with("/sse") && matches!(status, 404 | 405) {
+            return Err(format!(
+                "Server MCP menggunakan endpoint legacy HTTP+SSE (/sse, HTTP {status}). Gunakan endpoint Streamable HTTP (/mcp) atau bridge stdio lokal seperti `npx mcp-remote {url}`."
+            ));
+        }
+        return Err(format_mcp_http_status_err("initialize", status));
     }
     let session_id = init_resp
         .headers()
@@ -1789,6 +1863,10 @@ async fn call_mcp_tool_stdio(
         {
             let mut c = Command::new(command);
             c.args(&effective_args);
+            #[cfg(unix)]
+            {
+                c.process_group(0);
+            }
             c
         }
     };
@@ -1842,7 +1920,7 @@ async fn call_mcp_tool_stdio(
     .to_string();
 
     const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
-    let mut lines = BufReader::new(stdout).lines();
+    let mut reader = BufReader::new(stdout);
     let res = tokio::time::timeout(Duration::from_secs(45), async {
         stdin
             .write_all(format!("{init_line}\n").as_bytes())
@@ -1854,10 +1932,7 @@ async fn call_mcp_tool_stdio(
         let mut writer_handle: Option<
             tokio::task::JoinHandle<Result<tokio::process::ChildStdin, String>>,
         > = None;
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.len() > MAX_LINE_BYTES {
-                return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
-            }
+        while let Some(line) = read_line_capped(&mut reader, MAX_LINE_BYTES).await? {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1884,10 +1959,7 @@ async fn call_mcp_tool_stdio(
             return Err("Server MCP stdio menutup stdout sebelum initialize selesai.".to_string());
         }
         let mut kept_stdin: Option<tokio::process::ChildStdin> = None;
-        while let Ok(Some(line)) = lines.next_line().await {
-            if line.len() > MAX_LINE_BYTES {
-                return Err("Baris respons MCP stdio melebihi batas ukuran.".into());
-            }
+        while let Some(line) = read_line_capped(&mut reader, MAX_LINE_BYTES).await? {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -1905,6 +1977,9 @@ async fn call_mcp_tool_stdio(
                     return format_tool_call_result(&val);
                 }
             }
+        }
+        if let Some(h) = writer_handle.take() {
+            h.abort();
         }
         Err("Server MCP stdio menutup stdout sebelum mengembalikan hasil tools/call.".to_string())
     })

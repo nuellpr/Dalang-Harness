@@ -564,6 +564,7 @@
             <p>Menghapus akun akan menghapus seluruh sesi dan daftar plugin di workspace Anda.</p>
             <div class="danger-row">
               <input id="acc-del-confirm" class="field-input field-input-sm" type="email" placeholder="Ketik email Anda untuk konfirmasi" />
+              <input id="acc-del-pw" class="field-input field-input-sm" type="password" autocomplete="current-password" placeholder="Kata sandi saat ini (jika punya)" />
               <button type="button" class="btn btn-danger btn-sm" id="acc-delete-btn">Hapus Akun</button>
             </div>
           </div>
@@ -578,58 +579,78 @@
         ev.preventDefault();
         const err = document.getElementById('acc-error');
         const ok = document.getElementById('acc-success');
+        const submitBtn = ev.target.querySelector('button[type="submit"]');
         err.hidden = true;
         ok.hidden = true;
+        if (submitBtn) submitBtn.disabled = true;
         const payload = {
           name: document.getElementById('acc-name-input').value.trim(),
           current_password: document.getElementById('acc-cur-pw').value,
           new_password: document.getElementById('acc-new-pw').value,
         };
-        const res = await fetch('/api/auth/profile', {
-          method: 'POST',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          err.textContent = data.error || 'Gagal menyimpan profil.';
+        try {
+          const res = await fetch('/api/auth/profile', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            err.textContent = data.error || 'Gagal menyimpan profil.';
+            err.hidden = false;
+            return;
+          }
+          state.user = data.user;
+          document.getElementById('acc-cur-pw').value = '';
+          document.getElementById('acc-new-pw').value = '';
+          ok.textContent = 'Profil berhasil diperbarui.';
+          ok.hidden = false;
+          renderNavAuth();
+          window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
+        } catch (_e) {
+          err.textContent = 'Gagal terhubung ke server. Periksa koneksi Anda.';
           err.hidden = false;
-          return;
+        } finally {
+          if (submitBtn) submitBtn.disabled = false;
         }
-        state.user = data.user;
-        document.getElementById('acc-cur-pw').value = '';
-        document.getElementById('acc-new-pw').value = '';
-        ok.textContent = 'Profil berhasil diperbarui.';
-        ok.hidden = false;
-        renderNavAuth();
-        window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
       });
-      document.getElementById('acc-delete-btn').addEventListener('click', async () => {
+      document.getElementById('acc-delete-btn').addEventListener('click', async (ev) => {
         const err = document.getElementById('acc-error');
+        const delBtn = ev.currentTarget;
         err.hidden = true;
+        delBtn.disabled = true;
         const confirmEmail = document.getElementById('acc-del-confirm').value.trim();
-        const res = await fetch('/api/auth/account', {
-          method: 'DELETE',
-          credentials: 'same-origin',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ confirm_email: confirmEmail }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          err.textContent = data.error || 'Gagal menghapus akun.';
+        const currentPassword = document.getElementById('acc-del-pw')?.value || '';
+        try {
+          const res = await fetch('/api/auth/account', {
+            method: 'DELETE',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ confirm_email: confirmEmail, current_password: currentPassword }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            err.textContent = data.error || 'Gagal menghapus akun.';
+            err.hidden = false;
+            return;
+          }
+          modal.hidden = true;
+          state.user = null;
+          renderNavAuth();
+          window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: null } }));
+        } catch (_e) {
+          err.textContent = 'Gagal terhubung ke server. Periksa koneksi Anda.';
           err.hidden = false;
-          return;
+        } finally {
+          delBtn.disabled = false;
         }
-        modal.hidden = true;
-        state.user = null;
-        renderNavAuth();
-        window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: null } }));
       });
     }
     document.getElementById('acc-email-sub').textContent = state.user.email;
     document.getElementById('acc-name-input').value = state.user.name || '';
     document.getElementById('acc-del-confirm').value = '';
+    if (document.getElementById('acc-del-pw')) document.getElementById('acc-del-pw').value = '';
     document.getElementById('acc-error').hidden = true;
     document.getElementById('acc-success').hidden = true;
     modal.hidden = false;
@@ -710,12 +731,17 @@
       openAccountModal();
     });
     document.getElementById('btn-logout').addEventListener('click', logout);
-    document.addEventListener('click', () => {
-      if (dd && !dd.hidden) {
-        dd.hidden = true;
-        menuBtn.setAttribute('aria-expanded', 'false');
-      }
-    });
+    if (!window.__dalangNavOutsideBound) {
+      window.__dalangNavOutsideBound = true;
+      document.addEventListener('click', () => {
+        const curDd = document.getElementById('nav-dropdown');
+        const curBtn = document.getElementById('nav-user-btn');
+        if (curDd && !curDd.hidden) {
+          curDd.hidden = true;
+          if (curBtn) curBtn.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
   }
 
   async function refreshSession() {

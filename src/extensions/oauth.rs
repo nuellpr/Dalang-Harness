@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 
 use crate::extensions::atomic_write_file;
@@ -45,6 +45,8 @@ pub struct OAuthTokenRecord {
     pub token_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
 }
 
 impl std::fmt::Debug for OAuthTokenRecord {
@@ -347,16 +349,18 @@ fn base64url_no_pad(bytes: &[u8]) -> String {
 
 /// Generates `(code_verifier, code_challenge)` for OAuth 2.0 PKCE (`S256`).
 pub fn generate_pkce_pair() -> (String, String) {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-    let mut seed_hasher = Sha256::new();
-    seed_hasher.update(nanos.to_le_bytes());
-    seed_hasher.update(pid.to_le_bytes());
-    seed_hasher.update(b"dalang-pkce-verifier-v1");
-    let verifier_bytes = seed_hasher.finalize();
+    let mut verifier_bytes = [0u8; 32];
+    if getrandom::getrandom(&mut verifier_bytes).is_err() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut fallback = Sha256::new();
+        fallback.update(nanos.to_le_bytes());
+        fallback.update(std::process::id().to_le_bytes());
+        fallback.update(b"dalang-pkce-verifier-v1");
+        verifier_bytes.copy_from_slice(&fallback.finalize());
+    }
     let verifier = base64url_no_pad(&verifier_bytes);
 
     let mut ch_hasher = Sha256::new();
@@ -366,15 +370,19 @@ pub fn generate_pkce_pair() -> (String, String) {
 }
 
 pub fn generate_state() -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let mut hasher = Sha256::new();
-    hasher.update(nanos.to_le_bytes());
-    hasher.update(std::process::id().to_le_bytes());
-    hasher.update(b"dalang-oauth-state");
-    base64url_no_pad(&hasher.finalize()[..16])
+    let mut state_bytes = [0u8; 16];
+    if getrandom::getrandom(&mut state_bytes).is_err() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let mut hasher = Sha256::new();
+        hasher.update(nanos.to_le_bytes());
+        hasher.update(std::process::id().to_le_bytes());
+        hasher.update(b"dalang-oauth-state");
+        state_bytes.copy_from_slice(&hasher.finalize()[..16]);
+    }
+    base64url_no_pad(&state_bytes)
 }
 
 pub fn percent_encode(input: &str) -> String {
@@ -461,31 +469,29 @@ fn validate_oauth_url(raw: &str, field: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err(format!("URL {field} OAuth tidak valid."));
     }
-    if let Some(rest) = trimmed.strip_prefix("https://") {
-        let host = rest.split('/').next().unwrap_or("");
-        if host.is_empty() {
-            return Err(format!("Host URL {field} OAuth kosong."));
-        }
-        return Ok(trimmed.to_string());
+    let Ok(parsed) = reqwest::Url::parse(trimmed) else {
+        return Err(format!("URL {field} OAuth tidak valid: {trimmed}"));
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(format!(
+            "URL {field} OAuth ditolak (tidak boleh mengandung userinfo '@'): {trimmed}"
+        ));
     }
-    if let Some(rest) = trimmed.strip_prefix("http://") {
-        let host_port = rest.split('/').next().unwrap_or("");
-        let is_loopback = host_port == "127.0.0.1"
-            || host_port.starts_with("127.0.0.1:")
-            || host_port == "localhost"
-            || host_port.starts_with("localhost:")
-            || host_port == "[::1]"
-            || host_port.starts_with("[::1]:");
-        if is_loopback {
-            return Ok(trimmed.to_string());
-        }
+    let Some(host) = parsed.host_str() else {
+        return Err(format!("Host URL {field} OAuth kosong."));
+    };
+    let is_https = parsed.scheme() == "https";
+    let is_loopback_http = parsed.scheme() == "http"
+        && matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    if is_https || is_loopback_http {
+        return Ok(trimmed.to_string());
     }
     Err(format!(
         "URL {field} OAuth ditolak (harus menggunakan HTTPS atau loopback localhost): {trimmed}"
     ))
 }
 
-fn escape_html(input: &str) -> String {
+pub(crate) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
         match ch {
@@ -616,7 +622,7 @@ struct TokenEndpointResponse {
     scope: Option<String>,
 }
 
-fn open_system_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_system_browser(url: &str) -> Result<(), String> {
     let safe_url = validate_oauth_url(url, "authorize")?;
     #[cfg(windows)]
     {
@@ -812,9 +818,14 @@ async fn run_oauth_pkce_flow_with_hook(
                 .accept()
                 .await
                 .map_err(|e| format!("Gagal menerima callback OAuth: {e}"))?;
-            let mut reader = BufReader::new(&mut stream);
+            let mut reader = BufReader::new((&mut stream).take(4096));
             let mut request_line = String::new();
-            if reader.read_line(&mut request_line).await.is_err() {
+            let read_res = tokio::time::timeout(
+                Duration::from_secs(5),
+                reader.read_line(&mut request_line),
+            )
+            .await;
+            if !matches!(read_res, Ok(Ok(_))) {
                 continue;
             }
             let path = request_line.split_whitespace().nth(1).unwrap_or("/");
@@ -845,7 +856,7 @@ async fn run_oauth_pkce_flow_with_hook(
                 let _ = stream
                     .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nInvalid state")
                     .await;
-                return Err("State OAuth tidak cocok (kemungkinan CSRF).".into());
+                continue;
             }
             let Some(code) = params.get("code").cloned().filter(|c| !c.is_empty()) else {
                 let _ = stream
@@ -917,6 +928,7 @@ async fn run_oauth_pkce_flow_with_hook(
         scopes,
         token_url: Some(token_url),
         client_id: Some(client_id),
+        resource: resource_url.map(str::to_string),
     })
 }
 
@@ -954,6 +966,9 @@ pub async fn refresh_oauth_token(record: &OAuthTokenRecord) -> Result<OAuthToken
     if let Some(secret) = client_secret.as_deref() {
         refresh_form.push(("client_secret", secret));
     }
+    if let Some(res) = record.resource.as_deref() {
+        refresh_form.push(("resource", res));
+    }
     let resp = client
         .post(&token_url)
         .header("Accept", "application/json")
@@ -983,6 +998,7 @@ pub async fn refresh_oauth_token(record: &OAuthTokenRecord) -> Result<OAuthToken
         scopes: record.scopes.clone(),
         token_url: record.token_url.clone(),
         client_id: record.client_id.clone(),
+        resource: record.resource.clone(),
     })
 }
 
@@ -991,15 +1007,32 @@ pub async fn resolve_valid_oauth_token_from(
     config_dir: &Path,
     provider_id: &str,
 ) -> Option<String> {
-    let mut store = OAuthTokenStore::load_from(config_dir.to_path_buf());
-    let rec = store.get(provider_id)?.clone();
+    let dir = config_dir.to_path_buf();
+    let pid = provider_id.to_string();
+    let rec = tokio::task::spawn_blocking(move || {
+        let store = OAuthTokenStore::load_from(dir);
+        store.get(&pid).cloned()
+    })
+    .await
+    .ok()
+    .flatten()?;
+
     if !rec.is_expired_or_expiring() {
         return Some(rec.access_token);
     }
     if let Ok(refreshed) = refresh_oauth_token(&rec).await {
         let tok = refreshed.access_token.clone();
-        let _ = store.upsert(refreshed);
+        let dir = config_dir.to_path_buf();
+        let _ = tokio::task::spawn_blocking(move || {
+            let mut store = OAuthTokenStore::load_from(dir);
+            let _ = store.upsert(refreshed);
+        })
+        .await;
         return Some(tok);
+    }
+    let now = now_epoch_secs();
+    if rec.expires_at_epoch.is_some_and(|exp| exp <= now) {
+        return None;
     }
     Some(rec.access_token)
 }
@@ -1039,6 +1072,7 @@ mod tests {
                 scopes: vec!["repo".into()],
                 token_url: Some("https://github.com/login/oauth/access_token".into()),
                 client_id: Some("cid_123".into()),
+                resource: None,
             })
             .unwrap();
         assert!(store.is_connected("github"));
@@ -1118,6 +1152,7 @@ mod tests {
             scopes: vec!["read".into()],
             token_url: Some(format!("{uri}/token")),
             client_id: Some(cid),
+            resource: None,
         })
         .await
         .unwrap();
@@ -1162,6 +1197,7 @@ mod tests {
             scopes: vec![],
             token_url: Some(format!("{}/token", server.uri())),
             client_id: Some("cid_123".into()),
+            resource: None,
         })
         .await
         .unwrap();

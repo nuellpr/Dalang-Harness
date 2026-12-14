@@ -10,8 +10,7 @@ use crate::extensions::oauth::OAuthConfig;
 use crate::extensions::skills::{sanitize_skill_slug, starter_skill_templates};
 use crate::extensions::ExtensionManager;
 use crate::ui::logo::{FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
-
-const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+use crate::ui::SPINNER_FRAMES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExtensionsTab {
@@ -138,6 +137,7 @@ impl ExtensionsViewState {
         self.tab = tab;
         self.filter.clear();
         self.cursor = 0;
+        self.loading_label = None;
         self.notice = None;
     }
 
@@ -285,6 +285,7 @@ impl ExtensionsViewState {
         }
         if self.loading_label.is_some() {
             return if code == KeyCode::Esc {
+                self.loading_label = None;
                 ExtensionsAction::Close
             } else {
                 ExtensionsAction::None
@@ -458,7 +459,7 @@ impl ExtensionsViewState {
                 return self.handle_primary_toggle(mgr, false)
             }
             KeyCode::Enter => return self.handle_primary_toggle(mgr, true),
-            KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                 self.filter.push(c);
                 self.cursor = 0;
             }
@@ -736,7 +737,7 @@ impl ExtensionsViewState {
                     }
                     self.modal = Some(modal);
                 }
-                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                     current_input.push(c);
                     self.modal = Some(modal);
                 }
@@ -842,7 +843,7 @@ impl ExtensionsViewState {
                     };
                     self.modal = Some(modal);
                 }
-                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                     match *field_idx {
                         0 => name.push(c),
                         1 => {
@@ -916,7 +917,7 @@ impl ExtensionsViewState {
                         }
                     }
                 }
-                KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
+                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
                     match *field_idx {
                         0 => slug.push(c),
                         1 => description.push(c),
@@ -1629,6 +1630,7 @@ mod tests {
             scopes: vec!["repo".into()],
             token_url: None,
             client_id: None,
+            resource: None,
         })
         .unwrap();
 

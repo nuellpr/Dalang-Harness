@@ -27,7 +27,7 @@ echo "Mengunduh ${ARCHIVE} dari GitHub Releases..."
 curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
 curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 
-EXPECTED="$(grep " ${ARCHIVE}\$" "${TMP_DIR}/SHA256SUMS.txt" | awk '{print $1}' | head -n 1)"
+EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f {print $1; exit}')"
 if [ -z "$EXPECTED" ]; then
   echo "Checksum untuk ${ARCHIVE} tidak ditemukan di SHA256SUMS.txt." >&2
   exit 1
@@ -48,8 +48,13 @@ if [ "$ACTUAL" != "$EXPECTED" ]; then
 fi
 echo "Checksum SHA-256 terverifikasi."
 
-mkdir -p "$INSTALL_DIR"
-tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$INSTALL_DIR"
+mkdir -p "${TMP_DIR}/extract" "$INSTALL_DIR"
+tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}/extract"
+if [ ! -f "${TMP_DIR}/extract/dalang" ]; then
+  echo "Binary dalang tidak ditemukan di dalam arsip." >&2
+  exit 1
+fi
+cp -f "${TMP_DIR}/extract/dalang" "${INSTALL_DIR}/dalang"
 chmod +x "${INSTALL_DIR}/dalang"
 
 echo "Dalang Harness terpasang di: ${INSTALL_DIR}/dalang"

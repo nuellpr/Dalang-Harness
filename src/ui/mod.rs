@@ -6,3 +6,5 @@ pub mod logo;
 pub mod markdown;
 pub mod provider;
 pub mod review;
+
+pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

@@ -767,14 +767,25 @@ pub fn uninstall_plugin(plugins_dir: &Path, plugin_id: &str) -> std::io::Result<
 }
 
 pub fn discover_installed_plugins(plugins_dir: &Path) -> Vec<InstalledPlugin> {
+    const MAX_PLUGIN_MANIFEST_BYTES: u64 = 256 * 1024;
     let Ok(entries) = fs::read_dir(plugins_dir) else {
         return Vec::new();
     };
     let mut out = Vec::new();
     for entry in entries.flatten() {
+        let entry_path = entry.path();
+        if fs::symlink_metadata(&entry_path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
+            continue;
+        }
         let dir_name = entry.file_name().to_string_lossy().to_string();
-        let manifest_path = entry.path().join("plugin.json");
-        if !manifest_path.is_file() {
+        let manifest_path = entry_path.join("plugin.json");
+        let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PLUGIN_MANIFEST_BYTES {
             continue;
         }
         if let Ok(raw) = fs::read_to_string(&manifest_path) {

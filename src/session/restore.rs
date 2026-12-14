@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
@@ -76,6 +78,7 @@ struct MessageContentJson {
 /// Local SQLite store for project-scoped sessions, model preferences, and read grants.
 pub struct SessionStore {
     conn: Connection,
+    applied_migrations: RefCell<HashSet<String>>,
 }
 
 impl SessionStore {
@@ -104,7 +107,10 @@ impl SessionStore {
                  applied_at TEXT NOT NULL
              );",
         )?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            applied_migrations: RefCell::new(HashSet::new()),
+        };
         store.apply_migration("001_sessions", MIGRATION_001_SESSIONS)?;
         Ok(store)
     }
@@ -115,6 +121,9 @@ impl SessionStore {
 
     /// Idempotently applies a named SQL migration script inside an IMMEDIATE transaction.
     pub fn apply_migration(&self, name: &str, sql: &str) -> Result<(), StoreError> {
+        if self.applied_migrations.borrow().contains(name) {
+            return Ok(());
+        }
         self.conn.execute_batch("BEGIN IMMEDIATE;")?;
         let res = (|| -> Result<(), StoreError> {
             let already: Option<String> = self
@@ -138,6 +147,7 @@ impl SessionStore {
         match res {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT;")?;
+                self.applied_migrations.borrow_mut().insert(name.to_string());
                 Ok(())
             }
             Err(e) => {
@@ -157,7 +167,9 @@ impl SessionStore {
         let model_id = runner.active_model.as_id();
         let grants = runner.policy.granted_paths();
 
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
 
         tx.execute(
             "INSERT INTO project (root, model_ref) VALUES (?1, ?2)
@@ -253,6 +265,20 @@ impl SessionStore {
             last_assistant.decisions = decisions;
         }
         self.save_session(runner, Some(session_id))
+    }
+
+    /// Looks up the stored project ID for `project_root` without restoring any session.
+    pub fn project_id_for_root(&self, project_root: &Path) -> Result<Option<i64>, StoreError> {
+        let policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+        self.conn
+            .query_row(
+                "SELECT id FROM project WHERE root = ?1",
+                params![root_key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Restores the latest session, last model, and validated read grants for `project_root`.
@@ -420,7 +446,9 @@ impl SessionStore {
     ) -> Result<bool, StoreError> {
         let policy = ContextPolicy::new(project_root)?;
         let root_key = display_root(policy.root());
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let project_id: Option<i64> = tx
             .query_row(
                 "SELECT s.project_id
@@ -600,5 +628,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(restored.runner.history.messages()[1].thinking_blocks.len(), 1);
+    }
+
+    #[test]
+    fn project_id_for_root_returns_none_before_first_save_and_some_after() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        assert_eq!(store.project_id_for_root(dir.path()).unwrap(), None);
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.history.push_user("halo", vec![]);
+        let meta = store.save_session(&runner, None).unwrap();
+        assert_eq!(
+            store.project_id_for_root(dir.path()).unwrap(),
+            Some(meta.project_id)
+        );
     }
 }

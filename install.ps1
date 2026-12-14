@@ -1,5 +1,6 @@
 # Dalang Harness Windows Installer (downloads prebuilt binary + verifies SHA-256)
 $ErrorActionPreference = "Stop"
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = "nuellpr/Dalang-Harness"
 $Target = "x86_64-pc-windows-msvc"
@@ -29,8 +30,15 @@ try {
     }
     Write-Host "Checksum SHA-256 terverifikasi."
 
+    $ExtractDir = Join-Path $TmpDir "extract"
+    New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
+    Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
+    $BinSrc = Join-Path $ExtractDir "dalang.exe"
+    if (-not (Test-Path $BinSrc)) {
+        throw "Binary dalang.exe tidak ditemukan di dalam arsip."
+    }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Expand-Archive -Path $ZipPath -DestinationPath $InstallDir -Force
+    Copy-Item -Path $BinSrc -Destination (Join-Path $InstallDir "dalang.exe") -Force
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $UserPath) { $UserPath = "" }

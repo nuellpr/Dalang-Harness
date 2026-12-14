@@ -122,6 +122,12 @@ impl SessionRunner {
             older.len()
         ));
         for msg in older {
+            if msg.role == Role::System
+                && msg.text.starts_with("Ringkasan ")
+            {
+                summary_lines.push(msg.text.clone());
+                continue;
+            }
             let preview: String = msg
                 .text
                 .lines()

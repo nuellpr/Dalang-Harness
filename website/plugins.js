@@ -135,8 +135,8 @@
   async function apiJson(url, opts = {}) {
     const res = await fetch(url, {
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
       ...opts,
+      headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
@@ -417,7 +417,7 @@
     if (item.oauth) {
       badges.push(
         item.oauth_connected
-          ? '<span class="p-badge p-badge-green">OAuth Terhubung ✓</span>'
+          ? '<span class="p-badge p-badge-green">Akun Terkait ✓</span>'
           : '<span class="p-badge p-badge-gold">OAuth 2.0 + PKCE</span>'
       );
     }
@@ -457,19 +457,19 @@
       const accInput = document.getElementById('pm-oauth-account');
       const oauthBtn = document.getElementById('pm-oauth-btn');
       if (item.oauth_connected) {
-        document.getElementById('pm-oauth-title').textContent = `OAuth Terhubung (${item.oauth.provider_id})`;
-        document.getElementById('pm-oauth-sub').textContent = `Akun tertaut: ${item.connected_account || 'Aktif'}. Untuk token lokal CLI, tekan Ctrl+L di TUI Dalang.`;
+        document.getElementById('pm-oauth-title').textContent = `Akun Terkait (${item.oauth.provider_id})`;
+        document.getElementById('pm-oauth-sub').textContent = `Label akun: ${item.connected_account || 'Aktif'}. Untuk login OAuth PKCE penuh, jalankan /sync lalu tekan Ctrl+L di TUI Dalang.`;
         accInput.hidden = true;
-        oauthBtn.textContent = 'Putuskan OAuth';
+        oauthBtn.textContent = 'Putuskan Tautan';
         oauthBtn.className = 'btn btn-danger btn-sm';
         oauthBtn.onclick = () => disconnectOAuth(item);
       } else {
-        document.getElementById('pm-oauth-title').textContent = `Hubungkan Akun ${item.oauth.provider_id}`;
+        document.getElementById('pm-oauth-title').textContent = `Tautkan Akun ${item.oauth.provider_id}`;
         document.getElementById('pm-oauth-sub').textContent =
-          'Aktifkan status koneksi OAuth di workspace web Anda (dan gunakan Ctrl+L di CLI Dalang untuk PKCE lokal).';
+          'Catat label akun di workspace web; alur login OAuth PKCE sesungguhnya dijalankan di dalam CLI Dalang saat /sync.';
         accInput.hidden = false;
         accInput.value = window.DalangAuth.getUser()?.email || '';
-        oauthBtn.textContent = 'Hubungkan OAuth';
+        oauthBtn.textContent = 'Tautkan Label';
         oauthBtn.className = 'btn btn-primary btn-sm';
         oauthBtn.onclick = () => connectOAuth(item, accInput.value.trim());
       }
@@ -652,7 +652,7 @@
   document.getElementById('btn-gen-cli-token')?.addEventListener('click', async () => {
     try {
       const data = await apiJson('/api/auth/cli-token', { method: 'POST', body: '{}' });
-      const cmd = `${data.login_command} && ${data.sync_command}`;
+      const cmd = `${data.login_command}\n${data.sync_command}`;
       document.getElementById('cli-token-cmd').textContent = cmd;
       document.getElementById('cli-token-wrap').hidden = false;
       showToast('Token CLI siap disalin (berlaku 30 hari).');

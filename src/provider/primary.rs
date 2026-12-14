@@ -88,6 +88,7 @@ impl PrimaryProvider {
         }
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(20))
+            .read_timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| ProviderError::Http(format!("Gagal inisialisasi HTTP client: {e}")))?;
 
@@ -400,14 +401,39 @@ fn rate_limit_error(headers: &reqwest::header::HeaderMap) -> ProviderError {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     match retry_after {
-        Some(secs) => ProviderError::Http(format!(
-            "Batas laju penyedia utama tercapai (HTTP 429). Coba lagi setelah {secs} detik atau ganti model dengan /models."
+        Some(val) if val.parse::<u64>().is_ok() => ProviderError::Http(format!(
+            "Batas laju penyedia utama tercapai (HTTP 429). Coba lagi setelah {val} detik atau ganti model dengan /models."
+        )),
+        Some(val) => ProviderError::Http(format!(
+            "Batas laju penyedia utama tercapai (HTTP 429, Retry-After: {val}). Coba lagi nanti atau ganti model dengan /models."
         )),
         None => ProviderError::Http(
             "Batas laju penyedia utama tercapai (HTTP 429). Coba lagi beberapa saat atau ganti model dengan /models."
                 .into(),
         ),
     }
+}
+
+fn transient_retry_delay(
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+    attempt: u32,
+) -> Option<Duration> {
+    if attempt >= 2 {
+        return None;
+    }
+    let is_retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || matches!(status.as_u16(), 502..=504);
+    if !is_retryable {
+        return None;
+    }
+    let secs = headers
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|s| s.clamp(1, 10))
+        .unwrap_or_else(|| 1u64 << attempt);
+    Some(Duration::from_secs(secs))
 }
 
 #[async_trait]
@@ -432,20 +458,29 @@ impl ProviderAdapter for PrimaryProvider {
         let payload = build_openai_payload(request, false);
 
         let url = format!("{}/chat/completions", self.base_url);
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProviderError::Timeout
-                } else {
-                    ProviderError::Http(format!("Gagal menghubungi penyedia utama: {e}"))
-                }
-            })?;
+        let mut attempt = 0u32;
+        let resp = loop {
+            let resp = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.api_key)
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_timeout() {
+                        ProviderError::Timeout
+                    } else {
+                        ProviderError::Http(format!("Gagal menghubungi penyedia utama: {e}"))
+                    }
+                })?;
+            if let Some(delay) = transient_retry_delay(resp.status(), resp.headers(), attempt) {
+                attempt += 1;
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            break resp;
+        };
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -526,21 +561,30 @@ impl ProviderAdapter for PrimaryProvider {
         let payload = build_openai_payload(request, true);
 
         let url = format!("{}/chat/completions", self.base_url);
-        let mut resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .header("Accept", "text/event-stream, application/json")
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                if e.is_timeout() {
-                    ProviderError::Timeout
-                } else {
-                    ProviderError::Http(format!("Gagal menghubungi penyedia utama: {e}"))
-                }
-            })?;
+        let mut attempt = 0u32;
+        let mut resp = loop {
+            let resp = self
+                .client
+                .post(&url)
+                .bearer_auth(&self.api_key)
+                .header("Accept", "text/event-stream, application/json")
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_timeout() {
+                        ProviderError::Timeout
+                    } else {
+                        ProviderError::Http(format!("Gagal menghubungi penyedia utama: {e}"))
+                    }
+                })?;
+            if let Some(delay) = transient_retry_delay(resp.status(), resp.headers(), attempt) {
+                attempt += 1;
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            break resp;
+        };
 
         let status = resp.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
@@ -628,12 +672,17 @@ impl ProviderAdapter for PrimaryProvider {
             raw_buf.extend_from_slice(&chunk);
             append_utf8_stream_chunk(&mut raw_buf, &mut line_buf);
 
+            let mut stream_done = false;
             while let Some(nl) = line_buf.find('\n') {
                 let line = line_buf[..nl].trim_end_matches('\r').trim().to_string();
                 line_buf.drain(..=nl);
                 if let Some(data) = line.strip_prefix("data:") {
                     let payload = data.trim();
-                    if payload == "[DONE]" || payload.is_empty() {
+                    if payload == "[DONE]" {
+                        stream_done = true;
+                        break;
+                    }
+                    if payload.is_empty() {
                         continue;
                     }
                     if let Some(err_msg) = extract_stream_error(payload) {
@@ -664,6 +713,9 @@ impl ProviderAdapter for PrimaryProvider {
                         }
                     }
                 }
+            }
+            if stream_done {
+                break;
             }
         }
 

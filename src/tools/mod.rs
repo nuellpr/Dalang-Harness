@@ -198,6 +198,7 @@ pub enum ToolKind {
     ReadOnly,
     Write,
     Shell,
+    Unknown,
 }
 
 /// Prepared file edit/creation awaiting user approval (or auto-edit apply) before writing to disk.
@@ -210,8 +211,16 @@ pub struct PendingWriteAction {
 
 impl PendingWriteAction {
     /// Atomically applies the validated diff to disk and returns an `UndoEntry` for `/undo`.
-    pub fn apply(self, policy: &ContextPolicy) -> Result<(String, UndoEntry), ApplyError> {
+    pub fn apply(self, policy: &mut ContextPolicy) -> Result<(String, UndoEntry), ApplyError> {
+        if !self.proposal.is_new_file {
+            policy
+                .grant_file(Path::new(&self.proposal.relative_path))
+                .map_err(ApplyError::Policy)?;
+        }
         let applied_sha256 = apply_single_proposal(policy, &self.proposal)?;
+        if self.proposal.is_new_file {
+            let _ = policy.grant_file(Path::new(&self.proposal.relative_path));
+        }
         let undo = UndoEntry {
             relative_path: self.proposal.relative_path.clone(),
             previous_content: if self.proposal.is_new_file {
@@ -241,7 +250,7 @@ pub fn classify_tool(name: &str) -> ToolKind {
         }
         "edit_file" | "write_file" => ToolKind::Write,
         "run_command" => ToolKind::Shell,
-        _ => ToolKind::Shell,
+        _ => ToolKind::Unknown,
     }
 }
 
@@ -404,8 +413,17 @@ pub fn build_agent_system_prompt(policy: &ContextPolicy) -> String {
 
 /// Mode-aware system prompt (`Build` full access vs `Plan` strict read-only).
 pub fn build_agent_system_prompt_for_mode(policy: &ContextPolicy, mode: AgentMode) -> String {
-    let root_str = display_root(policy.root());
     let all = policy.discover_project_files();
+    build_agent_system_prompt_with_files(policy, mode, &all)
+}
+
+/// Builds the mode-aware system prompt using a pre-discovered workspace file list (avoids blocking disk scans).
+pub fn build_agent_system_prompt_with_files(
+    policy: &ContextPolicy,
+    mode: AgentMode,
+    all: &[String],
+) -> String {
+    let root_str = display_root(policy.root());
     let total = all.len();
     let preview_list = if all.is_empty() {
         "  (direktori kosong atau belum ada file terindeks)".to_string()
@@ -437,13 +455,20 @@ pub fn build_agent_system_prompt_for_mode(policy: &ContextPolicy, mode: AgentMod
         }
     };
 
+    let format_rules = "\
+         Aturan format jawaban:\n\
+         - Untuk laporan audit, temuan bug, atau analisis, kelompokkan rapi memakai heading (`## Critical`, `## High`, `## Medium`, `## Low`, atau `## Ringkasan`) atau tabel Markdown ringkas.\n\
+         - Tulis setiap temuan secara ringkas dan terstruktur: judul tebal, lokasi file, dampak singkat, dan saran perbaikan konkret.\n\
+         - Gunakan path file relatif ringkas di dalam backtick seperti `.mc-test/server.properties:15` atau `src/main.rs:42` — JANGAN menulis tautan Markdown dengan path absolut disk seperti `[file](/C:/Users/.../file:15)`.";
+
     let mut prompt = format!(
         "Kamu adalah Dalang, asisten coding agentic yang SUDAH TERHUBUNG LANGSUNG ke workspace proyek lokal.\n\
          Root proyek: {root_str}\n\
          Total file terdeteksi: {total}\n\
          Daftar file terdeteksi saat ini:\n{preview_list}\n\n\
          Aturan kerja:\n\
-         {mode_rules}"
+         {mode_rules}\n\n\
+         {format_rules}"
     );
     if let Some(proj_instructions) = load_project_instructions(policy.root()) {
         prompt.push_str("\n\n");
@@ -795,7 +820,7 @@ fn replace_with_normalized_lines(
     result_lines.extend_from_slice(&orig_lines[start_idx + old_norm.len()..]);
 
     let mut out = result_lines.join(line_ending);
-    if (original.ends_with('\n') || new_text.ends_with('\n')) && !out.is_empty() {
+    if original.ends_with('\n') && !out.is_empty() {
         out.push_str(line_ending);
     }
     Ok(out)
@@ -863,7 +888,6 @@ pub fn prepare_edit_file(
         replace_with_normalized_lines(&original, old_text, new_text, &rel)?
     };
     let snapshot_sha256 = sha256_hex(original.as_bytes());
-    let _ = policy.grant_file(Path::new(&rel));
     upsert_snapshot(snapshots, &rel, &original, &snapshot_sha256);
 
     let unified_diff = TextDiff::from_lines(&original, &proposed)
@@ -927,7 +951,6 @@ pub fn prepare_write_file(
         let original = fs::read_to_string(&canonical)
             .map_err(|e| format!("Error membaca '{rel}': {e}"))?;
         let snapshot_sha256 = sha256_hex(original.as_bytes());
-        let _ = policy.grant_file(Path::new(&rel));
         upsert_snapshot(snapshots, &rel, &original, &snapshot_sha256);
 
         let unified_diff = TextDiff::from_lines(original.as_str(), content)
@@ -1023,13 +1046,18 @@ pub async fn exec_run_command(root: &Path, args: &Value) -> String {
     } else {
         let mut c = Command::new("sh");
         c.arg("-c").arg(cmd_str);
+        #[cfg(unix)]
+        {
+            c.process_group(0);
+        }
         c
     };
     for key in SCRUBBED_PROVIDER_ENV_VARS {
         cmd.env_remove(key);
     }
     for (k, _) in std::env::vars() {
-        if is_scrubbed_dynamic_env(&k) {
+        let upper = k.to_ascii_uppercase();
+        if is_scrubbed_dynamic_env(&k) || upper.starts_with("GIT_") {
             cmd.env_remove(&k);
         }
     }
@@ -1117,7 +1145,15 @@ async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) 
             .await;
     }
     #[cfg(not(windows))]
-    let _ = pid;
+    if let Some(pid) = pid {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
@@ -1148,7 +1184,8 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
         cmd.env_remove(key);
     }
     for (k, _) in std::env::vars() {
-        if is_scrubbed_dynamic_env(&k) {
+        let upper = k.to_ascii_uppercase();
+        if is_scrubbed_dynamic_env(&k) || upper.starts_with("GIT_") {
             cmd.env_remove(&k);
         }
     }
@@ -1183,11 +1220,19 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = out_handle.join();
+                    let _ = err_handle.join();
                     return "Error menjalankan git: batas waktu 15 detik terlampaui.".into();
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(err) => return format!("Error menjalankan git: {err}"),
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_handle.join();
+                let _ = err_handle.join();
+                return format!("Error menjalankan git: {err}");
+            }
         }
     };
 
@@ -1232,7 +1277,13 @@ pub fn exec_git_diff(policy: &ContextPolicy, args: &Value) -> String {
     }
     let validated_rel: String;
     if let Some(p) = rel_path {
-        if p.starts_with(':') || Path::new(p).is_absolute() || p.split(['/', '\\']).any(|seg| seg == "..") {
+        if p.starts_with(':')
+            || p.contains('*')
+            || p.contains('?')
+            || p.contains('[')
+            || Path::new(p).is_absolute()
+            || p.split(['/', '\\']).any(|seg| seg == "..")
+        {
             return format!("Error: path '{p}' berada di luar root proyek atau menggunakan pathspec tidak diizinkan.");
         }
         if is_sensitive_rel_path(p) {
@@ -1241,6 +1292,8 @@ pub fn exec_git_diff(policy: &ContextPolicy, args: &Value) -> String {
         validated_rel = p.replace('\\', "/");
         git_args.push("--");
         git_args.push(&validated_rel);
+    } else {
+        git_args.extend(["--", ".", ":!.env", ":!*.env", ":!.env.*", ":!.dalang"]);
     }
     run_git_readonly(policy.root(), &git_args)
 }
@@ -1315,7 +1368,7 @@ mod tests {
         assert!(pending.proposal.unified_diff.contains("-beta"));
         assert!(pending.proposal.unified_diff.contains("+gamma"));
 
-        let (msg, undo) = pending.apply(&policy).unwrap();
+        let (msg, undo) = pending.apply(&mut policy).unwrap();
         assert!(msg.contains("diperbarui"));
         assert_eq!(fs::read_to_string(root.join("app.txt")).unwrap(), "alpha\ngamma\n");
 
@@ -1333,7 +1386,7 @@ mod tests {
         )
         .unwrap();
         assert!(new_file.proposal.is_new_file);
-        let (_, undo_new) = new_file.apply(&policy).unwrap();
+        let (_, undo_new) = new_file.apply(&mut policy).unwrap();
         assert_eq!(fs::read_to_string(root.join("sub/created.txt")).unwrap(), "fresh");
 
         undo_applied_changes(&policy, &[undo_new]).unwrap();

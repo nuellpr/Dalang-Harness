@@ -17,6 +17,10 @@ Restart=always
 RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
+StateDirectory=dalang-web
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dalang-web
 
 [Install]
 WantedBy=multi-user.target
