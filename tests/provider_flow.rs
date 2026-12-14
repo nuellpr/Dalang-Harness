@@ -218,6 +218,9 @@ async fn timeout_does_not_mutate_project_files() {
         .submit_task(&adapter, "Ubah fungsi", &mut cancel)
         .await
         .unwrap_err();
-    assert!(matches!(err, SessionError::Provider(ProviderError::Timeout)));
+    assert!(matches!(
+        err,
+        SessionError::Provider(ProviderError::Timeout)
+    ));
     assert_eq!(fs::read_to_string(&file).unwrap(), "fn original() {}\n");
 }

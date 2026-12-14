@@ -29,10 +29,7 @@ pub struct ReviewPanelState {
 }
 
 impl ReviewPanelState {
-    pub fn new(
-        valid: Vec<ValidatedProposal>,
-        blocked: Vec<(String, ProposalError)>,
-    ) -> Self {
+    pub fn new(valid: Vec<ValidatedProposal>, blocked: Vec<(String, ProposalError)>) -> Self {
         let items = valid
             .into_iter()
             .map(|proposal| ReviewItem {
@@ -71,11 +68,17 @@ impl ReviewPanelState {
     }
 
     pub fn scroll_diff_down(&mut self) {
-        let max_lines = self
+        let base_lines = self
             .items
             .get(self.cursor)
             .map(|it| it.proposal.unified_diff.lines().count())
-            .unwrap_or(0);
+            .unwrap_or(1);
+        let blocked_lines = if self.blocked_targets.is_empty() {
+            0
+        } else {
+            2 + self.blocked_targets.len()
+        };
+        let max_lines = base_lines + blocked_lines;
         let max_scroll = u16::try_from(max_lines.saturating_sub(1)).unwrap_or(u16::MAX);
         self.diff_scroll = self.diff_scroll.saturating_add(5).min(max_scroll);
     }
@@ -243,5 +246,20 @@ mod tests {
         let accepted = panel.accepted_proposals();
         assert_eq!(accepted.len(), 1);
         assert_eq!(accepted[0].relative_path, "a.rs");
+    }
+
+    #[test]
+    fn scroll_diff_down_scrolls_blocked_targets_when_items_empty() {
+        let blocked = (0..10)
+            .map(|i| {
+                (
+                    format!(".env.{i}"),
+                    ProposalError::MissingSnapshot(format!(".env.{i}")),
+                )
+            })
+            .collect();
+        let mut panel = ReviewPanelState::new(vec![], blocked);
+        panel.scroll_diff_down();
+        assert!(panel.diff_scroll > 0);
     }
 }

@@ -736,9 +736,9 @@ pub fn install_plugin(
     let dir = plugins_dir.join(&manifest.id);
     fs::create_dir_all(&dir)?;
     let manifest_path = dir.join("plugin.json");
-    let json = serde_json::to_string_pretty(manifest)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-    fs::write(&manifest_path, json)?;
+    let json =
+        serde_json::to_string_pretty(manifest).map_err(|e| std::io::Error::other(e.to_string()))?;
+    crate::extensions::atomic_write_file(&manifest_path, json.as_bytes(), false)?;
 
     let skills_dir = dir.join("skills");
     for s in &manifest.skills {
@@ -785,7 +785,10 @@ pub fn discover_installed_plugins(plugins_dir: &Path) -> Vec<InstalledPlugin> {
         let Ok(meta) = fs::symlink_metadata(&manifest_path) else {
             continue;
         };
-        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > MAX_PLUGIN_MANIFEST_BYTES {
+        if meta.file_type().is_symlink()
+            || !meta.is_file()
+            || meta.len() > MAX_PLUGIN_MANIFEST_BYTES
+        {
             continue;
         }
         if let Ok(raw) = fs::read_to_string(&manifest_path) {

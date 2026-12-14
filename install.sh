@@ -3,7 +3,16 @@
 set -eu
 
 REPO="nuellpr/Dalang-Harness"
-BASE_URL="https://github.com/${REPO}/releases/latest/download"
+VERSION="${DALANG_VERSION:-latest}"
+if [ "$VERSION" = "latest" ]; then
+  BASE_URL="https://github.com/${REPO}/releases/latest/download"
+else
+  case "$VERSION" in
+    v*) ;;
+    *) VERSION="v${VERSION}" ;;
+  esac
+  BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+fi
 INSTALL_DIR="${DALANG_INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s)"
@@ -24,8 +33,8 @@ TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "Mengunduh ${ARCHIVE} dari GitHub Releases..."
-curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
-curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"
+curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
 
 EXPECTED="$(tr -d '\r' < "${TMP_DIR}/SHA256SUMS.txt" | awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f {print $1; exit}')"
 if [ -z "$EXPECTED" ]; then
@@ -54,8 +63,10 @@ if [ ! -f "${TMP_DIR}/extract/dalang" ]; then
   echo "Binary dalang tidak ditemukan di dalam arsip." >&2
   exit 1
 fi
-cp -f "${TMP_DIR}/extract/dalang" "${INSTALL_DIR}/dalang"
-chmod +x "${INSTALL_DIR}/dalang"
+STAGE_BIN="${INSTALL_DIR}/.dalang.tmp.$$"
+cp -f "${TMP_DIR}/extract/dalang" "${STAGE_BIN}"
+chmod +x "${STAGE_BIN}"
+mv -f "${STAGE_BIN}" "${INSTALL_DIR}/dalang"
 
 echo "Dalang Harness terpasang di: ${INSTALL_DIR}/dalang"
 case ":$PATH:" in

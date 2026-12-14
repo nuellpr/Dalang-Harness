@@ -30,11 +30,14 @@ def _request(
     path: str,
     body: dict | None = None,
     cookie: str | None = None,
+    extra_headers: dict | None = None,
 ) -> tuple[int, dict, dict]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Content-Type": "application/json"} if data is not None else {}
     if cookie:
         headers["Cookie"] = cookie
+    if extra_headers:
+        headers.update(extra_headers)
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
     try:
         with _OPENER.open(req, timeout=5) as resp:
@@ -105,7 +108,7 @@ def main() -> None:
                 assert st == 400 and body["attempts_remaining"] == 4
 
             st, body, hdrs = _request(base, "POST", "/api/auth/verify-otp", {"challenge_id": cid, "code": otp_code})
-            assert st == 201 and body["user"]["email"] == "nuel@example.com"
+            assert st == 201 and body["user"]["email"] == "nuel@example.com" and body["user"]["google_linked"] is False
             sid = _extract_sid(hdrs)
 
             # 3. Login also requires OTP
@@ -157,7 +160,7 @@ def main() -> None:
             st, body, hdrs = _request(
                 base, "POST", "/api/auth/verify-otp", {"challenge_id": g_cid, "code": g_otp_code}
             )
-            assert st == 200 and body["user"]["email"] == "googleuser@example.com"
+            assert st == 200 and body["user"]["email"] == "googleuser@example.com" and body["user"]["google_linked"] is True
             g_sid = _extract_sid(hdrs)
 
             st, me, _ = _request(base, "GET", "/api/auth/me", cookie=g_sid)
@@ -227,13 +230,13 @@ def main() -> None:
                 "/api/auth/reset-password",
                 {"challenge_id": reset_cid, "code": reset_code, "new_password": "NewPassword789!"},
             )
-            assert st == 200 and body["user"]["email"] == "googleuser@example.com"
+            assert st == 200 and body["user"]["email"] == "googleuser@example.com" and body["user"]["google_linked"] is True
             new_sid = _extract_sid(hdrs)
 
             st, body, _ = _request(
                 base, "POST", "/api/auth/profile", {"name": "Google Dev Updated"}, cookie=new_sid
             )
-            assert st == 200 and body["user"]["name"] == "Google Dev Updated"
+            assert st == 200 and body["user"]["name"] == "Google Dev Updated" and body["user"]["google_linked"] is True
 
             # Regression 1: reset challenge must be rejected at /api/auth/verify-otp
             st, body, _ = _request(
@@ -275,14 +278,135 @@ def main() -> None:
             st, _, _ = _request(base, "POST", "/api/auth/resend-otp", {"challenge_id": bad_reset_cid})
             assert st == 400
 
-            # Regression 4: X-Forwarded-For spoofing is ignored by _client_ip()
-            req_xff = urllib.request.Request(
-                f"{base}/api/auth/me",
-                headers={"X-Forwarded-For": "1.2.3.4"},
-                method="GET",
+            # Regression 4: X-Forwarded-For spoofing is ignored by _client_ip() for rate limiting
+            api._RATE_BUCKETS.clear()
+            got_429 = False
+            for i in range(25):
+                st_rl, _, _ = _request(
+                    base,
+                    "GET",
+                    "/api/auth/google/start?next=/plugins",
+                    extra_headers={"X-Forwarded-For": f"203.0.113.{i + 1}"},
+                )
+                if st_rl == 429:
+                    got_429 = True
+                    break
+            assert got_429, "Expected 429 rate limit despite rotating X-Forwarded-For headers"
+            api._RATE_BUCKETS.clear()
+
+            # Regression 5: _safe_next_path rejects CRLF, control chars, and non-ASCII
+            assert api._safe_next_path("/plugins") == "/plugins"
+            assert api._safe_next_path("/") == "/"
+            assert api._safe_next_path("/plugins\r\nSet-Cookie: evil=1") == "/plugins"
+            assert api._safe_next_path("/plugins\nX-Test: 1") == "/plugins"
+            assert api._safe_next_path("/plugins\x00evil") == "/plugins"
+            assert api._safe_next_path("/plugins\x7f") == "/plugins"
+            assert api._safe_next_path("/plugins/é") == "/plugins"
+            assert api._safe_next_path("//evil.com") == "/plugins"
+
+            # Regression 6: _check_same_origin verifies scheme matches request protocol
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/auth/logout",
+                {},
+                extra_headers={"Origin": f"https://127.0.0.1:{port}"},
             )
-            with urllib.request.urlopen(req_xff) as resp:
-                assert resp.status == 200
+            assert st == 403
+
+            # Regression 7: custom plugin transport validation
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/plugins/custom",
+                {
+                    "name": "Bad Transport",
+                    "kind": "mcp",
+                    "summary": "Testing invalid transport",
+                    "transport": "FTP",
+                    "endpoint": "ftp://example.com",
+                },
+                cookie=new_sid,
+            )
+            assert st == 400
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/plugins/custom",
+                {
+                    "name": "Good Transport",
+                    "kind": "mcp",
+                    "summary": "Testing valid HTTP transport",
+                    "transport": "HTTP",
+                    "endpoint": "https://example.com/mcp",
+                },
+                cookie=new_sid,
+            )
+            assert st == 201
+
+            # Regression 8: Google OAuth callback ?error= redirects to CLI loopback when state is CLI login
+            st, _, hdrs = _request(
+                base,
+                "GET",
+                "/api/auth/google/start?cli_port=54322&cli_state=CliErrState123456",
+            )
+            assert st == 302
+            cli_err_oauth_state = urllib.parse.parse_qs(urllib.parse.urlparse(hdrs["Location"]).query)["state"][0]
+            st, _, hdrs = _request(
+                base,
+                "GET",
+                f"/api/auth/google/callback?error=access_denied&state={cli_err_oauth_state}",
+            )
+            assert st == 302
+            err_cb = urllib.parse.urlparse(hdrs["Location"])
+            err_qs = urllib.parse.parse_qs(err_cb.query)
+            assert err_cb.scheme == "http" and err_cb.netloc == "127.0.0.1:54322"
+            assert err_qs["error"][0] == "access_denied" and err_qs["state"][0] == "CliErrState123456"
+
+            # Regression 9: _issue_otp_challenge enforces cooldown & reset lockout key consistency across endpoints
+            st, body, _ = _request(base, "POST", "/api/auth/forgot-password", {"email": "googleuser@example.com"})
+            assert st == 200
+            lock_reset_cid = body["challenge_id"]
+            lock_reset_code = sent_otps[-1][1]
+
+            # Immediate second forgot-password within cooldown must return 429
+            st, _, _ = _request(base, "POST", "/api/auth/forgot-password", {"email": "googleuser@example.com"})
+            assert st == 429
+
+            # 5 wrong attempts on reset-password lock reset:<email>
+            wrong_reset = "111111" if lock_reset_code != "111111" else "222222"
+            for attempt in range(1, 5):
+                st, body, _ = _request(
+                    base,
+                    "POST",
+                    "/api/auth/reset-password",
+                    {"challenge_id": lock_reset_cid, "code": wrong_reset, "new_password": "AnotherPassword1!"},
+                )
+                assert st == 400 and body["attempts_remaining"] == 5 - attempt
+            st, body, _ = _request(
+                base,
+                "POST",
+                "/api/auth/reset-password",
+                {"challenge_id": lock_reset_cid, "code": wrong_reset, "new_password": "AnotherPassword1!"},
+            )
+            assert st == 429 and body["attempts_remaining"] == 0
+
+            # Subsequent forgot-password must see the reset:<email> lockout and return 429
+            st, body, _ = _request(base, "POST", "/api/auth/forgot-password", {"email": "googleuser@example.com"})
+            assert st == 429 and body["attempts_remaining"] == 0
+
+            # And resend-otp for a reset challenge must also see the reset:<email> lockout
+            now_ts = int(time.time())
+            conn = api.open_db(db_path)
+            conn.execute(
+                "INSERT INTO otp_challenges(id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at) "
+                "VALUES ('dummy-reset-ch', 'reset', 'googleuser@example.com', 'Google Dev', NULL, 2, 'deadbeef', 0, ?, ?, ?)",
+                (now_ts - 120, now_ts + 300, now_ts - 120),
+            )
+            conn.commit()
+            conn.close()
+            st, body, _ = _request(base, "POST", "/api/auth/resend-otp", {"challenge_id": "dummy-reset-ch"})
+            assert st == 429 and body["attempts_remaining"] == 0
 
             st, _, _ = _request(
                 base,
@@ -302,8 +426,10 @@ def main() -> None:
             )
             assert st == 200 and body["deleted"] is True
 
-            st, me, _ = _request(base, "GET", "/api/auth/me", cookie=new_sid)
+            st, me, hdrs = _request(base, "GET", "/api/auth/me", cookie=new_sid)
             assert st == 200 and me["user"] is None
+            csp = hdrs.get("Content-Security-Policy") or hdrs.get("content-security-policy") or ""
+            assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp, f"Missing CSP header: {hdrs}"
 
             print("ALL_AUTH_OTP_GOOGLE_TESTS_PASSED")
         finally:

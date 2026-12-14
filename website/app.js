@@ -103,16 +103,22 @@ document.querySelectorAll('.copy-btn').forEach((btn) => {
     const el = id ? document.getElementById(id) : null;
     if (!el) return;
     const text = el.textContent ? el.textContent.trim() : '';
+    if (!btn.dataset.origLabel) {
+      btn.dataset.origLabel = btn.textContent || 'Salin';
+    }
+    const origLabel = btn.dataset.origLabel;
     try {
       await navigator.clipboard.writeText(text);
-      const prev = btn.textContent;
       btn.textContent = 'Tersalin!';
-      setTimeout(() => {
-        btn.textContent = prev || 'Salin';
-      }, 1400);
     } catch {
       btn.textContent = 'Gagal';
     }
+    clearTimeout(Number(btn.dataset.copyTimer || 0));
+    btn.dataset.copyTimer = String(
+      setTimeout(() => {
+        btn.textContent = origLabel;
+      }, 1400)
+    );
   });
 });
 

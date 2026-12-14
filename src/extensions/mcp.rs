@@ -128,7 +128,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "github".into(),
             name: "GitHub Official".into(),
             shelf: "Developer & Code".into(),
-            description: "Akses repositori, Pull Request, Issues, dan pencarian kode GitHub.".into(),
+            description: "Akses repositori, Pull Request, Issues, dan pencarian kode GitHub."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -148,7 +149,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "context7".into(),
             name: "Context7 Docs".into(),
             shelf: "Developer & Code".into(),
-            description: "Dokumentasi library & framework terbaru langsung dari sumber resmi.".into(),
+            description: "Dokumentasi library & framework terbaru langsung dari sumber resmi."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.context7.com/mcp".into(),
@@ -175,7 +177,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "filesystem".into(),
             name: "Scoped Filesystem".into(),
             shelf: "Developer & Code".into(),
-            description: "Operasi baca/pencarian direktori terbatas untuk integrasi MCP standar.".into(),
+            description: "Operasi baca/pencarian direktori terbatas untuk integrasi MCP standar."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -193,13 +196,20 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "vercel".into(),
             name: "Vercel".into(),
             shelf: "Developer & Code".into(),
-            description: "Kelola project, deployment, log runtime, dan dokumentasi resmi Vercel.".into(),
+            description: "Kelola project, deployment, log runtime, dan dokumentasi resmi Vercel."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.vercel.com".into(),
             },
             required_env: vec![],
-            oauth: Some(oauth_cfg("vercel", None, None, &["openid", "profile"], None)),
+            oauth: Some(oauth_cfg(
+                "vercel",
+                None,
+                None,
+                &["openid", "profile"],
+                None,
+            )),
             official: true,
         },
         McpMarketplaceEntry {
@@ -225,7 +235,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "sentry".into(),
             name: "Sentry".into(),
             shelf: "Developer & Code".into(),
-            description: "Inspeksi error, stack trace, dan release issue produksi di Sentry.".into(),
+            description: "Inspeksi error, stack trace, dan release issue produksi di Sentry."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.sentry.dev/mcp".into(),
@@ -276,7 +287,11 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
                 "atlassian",
                 Some("https://auth.atlassian.com/authorize"),
                 Some("https://auth.atlassian.com/oauth/token"),
-                &["read:jira-work", "read:confluence-content.all", "offline_access"],
+                &[
+                    "read:jira-work",
+                    "read:confluence-content.all",
+                    "offline_access",
+                ],
                 None,
             )),
             official: true,
@@ -318,7 +333,10 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-brave-search".into()],
+                args: vec![
+                    "-y".into(),
+                    "@modelcontextprotocol/server-brave-search".into(),
+                ],
             },
             required_env: vec!["BRAVE_API_KEY".into()],
             oauth: None,
@@ -328,7 +346,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "exa".into(),
             name: "Exa AI Search".into(),
             shelf: "Web & Search".into(),
-            description: "Riset mendalam dan pencarian semantik web/kode/makalah dengan Exa.".into(),
+            description: "Riset mendalam dan pencarian semantik web/kode/makalah dengan Exa."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.exa.ai/mcp".into(),
@@ -341,7 +360,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "firecrawl".into(),
             name: "Firecrawl".into(),
             shelf: "Web & Search".into(),
-            description: "Crawl situs web, ekstrak data terstruktur, dan konversi ke Markdown.".into(),
+            description: "Crawl situs web, ekstrak data terstruktur, dan konversi ke Markdown."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -355,7 +375,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "tavily".into(),
             name: "Tavily Search".into(),
             shelf: "Web & Search".into(),
-            description: "Pencarian web dan ekstraksi konten yang dioptimalkan untuk AI agent.".into(),
+            description: "Pencarian web dan ekstraksi konten yang dioptimalkan untuk AI agent."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -383,7 +404,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "perplexity".into(),
             name: "Perplexity Ask".into(),
             shelf: "Web & Search".into(),
-            description: "Riset web dengan sitasi real-time menggunakan Perplexity Sonar API.".into(),
+            description: "Riset web dengan sitasi real-time menggunakan Perplexity Sonar API."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -398,7 +420,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "cloudflare".into(),
             name: "Cloudflare Docs".into(),
             shelf: "Cloud & Data".into(),
-            description: "Dokumentasi Cloudflare Workers, D1, R2, Durable Objects, dan Zero Trust.".into(),
+            description: "Dokumentasi Cloudflare Workers, D1, R2, Durable Objects, dan Zero Trust."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://docs.mcp.cloudflare.com/mcp".into(),
@@ -463,7 +486,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "neon".into(),
             name: "Neon Postgres".into(),
             shelf: "Cloud & Data".into(),
-            description: "Kelola branch database serverless, skema, dan query Neon Postgres.".into(),
+            description: "Kelola branch database serverless, skema, dan query Neon Postgres."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.neon.tech/mcp".into(),
@@ -508,7 +532,11 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
-                args: vec!["-y".into(), "firebase-tools@latest".into(), "experimental:mcp".into()],
+                args: vec![
+                    "-y".into(),
+                    "firebase-tools@latest".into(),
+                    "experimental:mcp".into(),
+                ],
             },
             required_env: vec![],
             oauth: None,
@@ -594,7 +622,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "sequential-thinking".into(),
             name: "Sequential Thinking".into(),
             shelf: "Design & Productivity".into(),
-            description: "Alat penalaran bertahap terstruktur untuk pemecahan masalah kompleks.".into(),
+            description: "Alat penalaran bertahap terstruktur untuk pemecahan masalah kompleks."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -664,14 +693,21 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
                 url: "https://mcp.canva.com/mcp".into(),
             },
             required_env: vec![],
-            oauth: Some(oauth_cfg("canva", None, None, &["design:content:read"], None)),
+            oauth: Some(oauth_cfg(
+                "canva",
+                None,
+                None,
+                &["design:content:read"],
+                None,
+            )),
             official: true,
         },
         McpMarketplaceEntry {
             id: "google-workspace".into(),
             name: "Google Workspace (OAuth)".into(),
             shelf: "Design & Productivity".into(),
-            description: "Akses Gmail, Google Calendar, Docs, Sheets, dan Drive via OAuth 2.0.".into(),
+            description: "Akses Gmail, Google Calendar, Docs, Sheets, dan Drive via OAuth 2.0."
+                .into(),
             version: "official".into(),
             transport: McpTransport::Stdio {
                 command: "npx".into(),
@@ -702,7 +738,7 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             },
             required_env: vec![],
             oauth: Some(oauth_cfg(
-                "google-workspace",
+                "google-gmail",
                 Some("https://accounts.google.com/o/oauth2/v2/auth"),
                 Some("https://oauth2.googleapis.com/token"),
                 &["https://www.googleapis.com/auth/gmail.readonly"],
@@ -721,7 +757,7 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             },
             required_env: vec![],
             oauth: Some(oauth_cfg(
-                "google-workspace",
+                "google-calendar",
                 Some("https://accounts.google.com/o/oauth2/v2/auth"),
                 Some("https://oauth2.googleapis.com/token"),
                 &["https://www.googleapis.com/auth/calendar.readonly"],
@@ -733,7 +769,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "asana".into(),
             name: "Asana".into(),
             shelf: "Design & Productivity".into(),
-            description: "Kelola tugas, proyek, timeline, dan status tim Asana via remote MCP.".into(),
+            description: "Kelola tugas, proyek, timeline, dan status tim Asana via remote MCP."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.asana.com/sse".into(),
@@ -746,7 +783,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "zapier".into(),
             name: "Zapier".into(),
             shelf: "Automation & Business".into(),
-            description: "Hubungkan ribuan aplikasi dan jalankan otomatisasi Zapier via MCP.".into(),
+            description: "Hubungkan ribuan aplikasi dan jalankan otomatisasi Zapier via MCP."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.zapier.com/api/mcp/mcp".into(),
@@ -759,7 +797,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "intercom".into(),
             name: "Intercom".into(),
             shelf: "Automation & Business".into(),
-            description: "Telusuri percakapan pelanggan, kontak, dan tiket dukungan Intercom.".into(),
+            description: "Telusuri percakapan pelanggan, kontak, dan tiket dukungan Intercom."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.intercom.com/sse".into(),
@@ -778,14 +817,21 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
                 url: "https://mcp.hubspot.com".into(),
             },
             required_env: vec![],
-            oauth: Some(oauth_cfg("hubspot", None, None, &["crm.objects.contacts.read"], None)),
+            oauth: Some(oauth_cfg(
+                "hubspot",
+                None,
+                None,
+                &["crm.objects.contacts.read"],
+                None,
+            )),
             official: true,
         },
         McpMarketplaceEntry {
             id: "paypal".into(),
             name: "PayPal".into(),
             shelf: "Automation & Business".into(),
-            description: "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP.".into(),
+            description: "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.paypal.com/sse".into(),
@@ -804,7 +850,13 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
                 url: "https://mcp.squareup.com/sse".into(),
             },
             required_env: vec![],
-            oauth: Some(oauth_cfg("square", None, None, &["MERCHANT_PROFILE_READ"], None)),
+            oauth: Some(oauth_cfg(
+                "square",
+                None,
+                None,
+                &["MERCHANT_PROFILE_READ"],
+                None,
+            )),
             official: true,
         },
         McpMarketplaceEntry {
@@ -863,7 +915,8 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "honeycomb".into(),
             name: "Honeycomb".into(),
             shelf: "Developer & Code".into(),
-            description: "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.".into(),
+            description:
+                "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.".into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.honeycomb.io/mcp".into(),
@@ -876,13 +929,20 @@ pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
             id: "airtable".into(),
             name: "Airtable".into(),
             shelf: "Cloud & Data".into(),
-            description: "Baca skema base, cari record, dan perbarui tabel Airtable via MCP.".into(),
+            description: "Baca skema base, cari record, dan perbarui tabel Airtable via MCP."
+                .into(),
             version: "hosted".into(),
             transport: McpTransport::Http {
                 url: "https://mcp.airtable.com/mcp".into(),
             },
             required_env: vec![],
-            oauth: Some(oauth_cfg("airtable", None, None, &["data.records:read"], None)),
+            oauth: Some(oauth_cfg(
+                "airtable",
+                None,
+                None,
+                &["data.records:read"],
+                None,
+            )),
             official: true,
         },
     ]
@@ -970,7 +1030,10 @@ pub async fn search_official_mcp_registry(
     let url = if query.trim().is_empty() {
         format!("{base}?limit=20")
     } else {
-        format!("{base}?search={}&limit=20", percent_encode_query(query.trim()))
+        format!(
+            "{base}?search={}&limit=20",
+            percent_encode_query(query.trim())
+        )
     };
 
     let resp = client
@@ -1013,10 +1076,7 @@ pub async fn search_official_mcp_registry(
                 }
             }
             let ident = pkg.identifier.trim();
-            if ident.is_empty()
-                || ident.starts_with('-')
-                || has_shell_metachars(ident)
-            {
+            if ident.is_empty() || ident.starts_with('-') || has_shell_metachars(ident) {
                 continue;
             }
             match pkg.registry_type.to_ascii_lowercase().as_str() {
@@ -1049,7 +1109,10 @@ pub async fn search_official_mcp_registry(
 
         let entry = McpMarketplaceEntry {
             id: slug,
-            name: s.title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| s.name.clone()),
+            name: s
+                .title
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| s.name.clone()),
             shelf: "Official Registry".into(),
             description: s
                 .description
@@ -1217,7 +1280,10 @@ async fn read_line_capped<R: AsyncBufReadExt + Unpin>(
     }
 }
 
-async fn read_http_body_capped(mut resp: reqwest::Response, max_bytes: usize) -> Result<String, String> {
+async fn read_http_body_capped(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
     let mut buf = Vec::new();
     while let Some(chunk) = resp
         .chunk()
@@ -1498,6 +1564,21 @@ async fn probe_mcp_http(
         .ok_or_else(|| "Respons tools/list tidak memuat array result.tools".into())
 }
 
+fn is_safe_postgres_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "postgres" | "postgresql") {
+        return false;
+    }
+    !url.chars().any(|c| {
+        matches!(
+            c,
+            '|' | ';' | '>' | '<' | '^' | '`' | '"' | '!' | '(' | ')' | '\n' | '\r' | '\0'
+        ) || c.is_whitespace()
+    })
+}
+
 fn resolve_stdio_runtime_args(
     args: &[String],
     required_env: &[String],
@@ -1522,8 +1603,10 @@ fn resolve_stdio_runtime_args(
                     "MCP PostgreSQL memerlukan env {env_var} (mis. postgresql://user:pass@host:5432/db)."
                 )
             })?;
-        if has_shell_metachars(&url) {
-            return Err(format!("Nilai {env_var} mengandung karakter tidak diizinkan."));
+        if !is_safe_postgres_url(&url) {
+            return Err(format!(
+                "Nilai {env_var} bukan URL PostgreSQL yang valid atau mengandung karakter tidak diizinkan."
+            ));
         }
         effective_args.push(url);
     }
@@ -1678,11 +1761,7 @@ fn format_tool_call_result(val: &Value) -> Result<String, String> {
         }
         if !texts.is_empty() {
             let joined = texts.join("\n");
-            return if is_error {
-                Err(joined)
-            } else {
-                Ok(joined)
-            };
+            return if is_error { Err(joined) } else { Ok(joined) };
         }
     }
     let formatted = serde_json::to_string_pretty(result)
@@ -2116,9 +2195,23 @@ mod tests {
         let items = featured_mcp_marketplace();
         assert!(items.len() >= 30);
         let mut seen = HashSet::new();
-        for item in items {
-            assert!(seen.insert(item.id.clone()), "Duplicate MCP id: {}", item.id);
+        for item in &items {
+            assert!(
+                seen.insert(item.id.clone()),
+                "Duplicate MCP id: {}",
+                item.id
+            );
         }
+        let pid_of = |id: &str| {
+            items
+                .iter()
+                .find(|e| e.id == id)
+                .and_then(|e| e.oauth.as_ref())
+                .map(|o| o.provider_id.as_str())
+        };
+        assert_eq!(pid_of("google-workspace"), Some("google-workspace"));
+        assert_eq!(pid_of("gmail"), Some("google-gmail"));
+        assert_eq!(pid_of("google-calendar"), Some("google-calendar"));
     }
 
     #[tokio::test]
@@ -2179,5 +2272,20 @@ rl.on("close",()=>process.exit(3));"#,
                 "postgresql://user:pass@127.0.0.1:5432/appdb"
             ]
         );
+
+        let encoded_url =
+            "postgresql://user:p%40ss@127.0.0.1:5432/appdb?sslmode=require&connect_timeout=10";
+        crate::extensions::set_secret_overlay("DALANG_TEST_POSTGRES_URL_ARG", encoded_url);
+        let resolved_encoded = resolve_stdio_runtime_args(&base_args, &req_env).unwrap();
+        assert_eq!(
+            resolved_encoded.last().map(String::as_str),
+            Some(encoded_url)
+        );
+
+        crate::extensions::set_secret_overlay(
+            "DALANG_TEST_POSTGRES_URL_ARG",
+            "postgresql://user:pass@127.0.0.1:5432/appdb;whoami",
+        );
+        assert!(resolve_stdio_runtime_args(&base_args, &req_env).is_err());
     }
 }

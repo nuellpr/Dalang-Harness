@@ -105,10 +105,7 @@ pub fn validate_batch_with_options(
                         policy.validate_new_file_target(&p.relative_path)
                     {
                         if !seen.insert(norm.clone()) {
-                            rejected.push((
-                                norm.clone(),
-                                ProposalError::DuplicateTarget(norm),
-                            ));
+                            rejected.push((norm.clone(), ProposalError::DuplicateTarget(norm)));
                             continue;
                         }
                         let diff = TextDiff::from_lines("", &p.proposed_content);

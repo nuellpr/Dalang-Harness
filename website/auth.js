@@ -64,15 +64,17 @@
   }
 
   function updateResendBtn() {
-    const btn = document.getElementById('otp-resend-btn');
-    if (!btn) return;
-    if (state.resendSeconds > 0) {
-      btn.disabled = true;
-      btn.textContent = `Kirim ulang (${state.resendSeconds}d)`;
-    } else {
-      btn.disabled = false;
-      btn.textContent = 'Kirim ulang kode OTP';
-    }
+    ['otp-resend-btn', 'reset-resend-btn'].forEach((id) => {
+      const btn = document.getElementById(id);
+      if (!btn) return;
+      if (state.resendSeconds > 0) {
+        btn.disabled = true;
+        btn.textContent = `Kirim ulang (${state.resendSeconds}d)`;
+      } else {
+        btn.disabled = false;
+        btn.textContent = 'Kirim ulang kode OTP';
+      }
+    });
   }
 
   function ensureAuthModal() {
@@ -203,6 +205,7 @@
 
           <div class="otp-actions">
             <button type="button" class="btn btn-ghost btn-xs" id="forgot-back-btn">← Kembali ke Masuk</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="reset-resend-btn" hidden>Kirim ulang kode OTP</button>
           </div>
         </div>
       </div>
@@ -227,14 +230,19 @@
       ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 6);
     });
     document.getElementById('auth-forgot-link').addEventListener('click', () => {
+      stopResendTimer();
       document.getElementById('forgot-error').hidden = true;
       document.getElementById('reset-error').hidden = true;
       document.getElementById('forgot-email-form').hidden = false;
       document.getElementById('reset-confirm-form').hidden = true;
+      document.getElementById('reset-resend-btn').hidden = true;
+      document.getElementById('forgot-sub').textContent =
+        'Masukkan email akun Anda untuk menerima kode OTP 6 digit reset kata sandi.';
       document.getElementById('forgot-email-input').value = document.getElementById('auth-email').value.trim();
       showStep('forgot');
     });
     document.getElementById('forgot-back-btn').addEventListener('click', () => showStep('credentials'));
+    document.getElementById('reset-resend-btn').addEventListener('click', handleResendResetOtp);
     document.getElementById('forgot-email-form').addEventListener('submit', handleForgotEmailSubmit);
     document.getElementById('reset-confirm-form').addEventListener('submit', handleResetConfirmSubmit);
   }
@@ -264,7 +272,10 @@
     if (!gBtn || !gDiv) return;
     gBtn.hidden = !state.googleEnabled;
     gDiv.hidden = !state.googleEnabled;
-    const nextPath = window.location.pathname === '/plugins' ? '/plugins' : '/';
+    const nextPath =
+      window.location.pathname === '/plugins' || window.location.pathname === '/plugins.html'
+        ? '/plugins'
+        : '/';
     gBtn.setAttribute('href', `/api/auth/google/start?next=${encodeURIComponent(nextPath)}`);
   }
 
@@ -482,17 +493,47 @@
         return;
       }
       state.challengeId = data.challenge_id;
+      state.challengeEmail = email;
+      state.challengePurpose = 'reset';
       document.getElementById('forgot-sub').innerHTML = `Kode OTP reset telah dikirim ke <strong>${escapeHtml(
         email
       )}</strong>. Masukkan kode dan kata sandi baru Anda.`;
       document.getElementById('forgot-email-form').hidden = true;
       document.getElementById('reset-confirm-form').hidden = false;
+      document.getElementById('reset-resend-btn').hidden = false;
+      startResendTimer(data.resend_cooldown || 45);
       document.getElementById('reset-otp-input').focus();
     } catch {
       errEl.textContent = 'Gagal terhubung ke server.';
       errEl.hidden = false;
     } finally {
       btn.disabled = false;
+    }
+  }
+
+  async function handleResendResetOtp() {
+    const errEl = document.getElementById('reset-error');
+    errEl.hidden = true;
+    try {
+      const res = await fetch('/api/auth/resend-otp', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challenge_id: state.challengeId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Gagal mengirim ulang kode OTP reset.';
+        errEl.hidden = false;
+        return;
+      }
+      startResendTimer(data.resend_cooldown || 45);
+      document.getElementById('forgot-sub').innerHTML = `Kode OTP reset baru telah dikirim ulang ke <strong>${escapeHtml(
+        state.challengeEmail
+      )}</strong>.`;
+    } catch {
+      errEl.textContent = 'Gagal mengirim ulang kode OTP reset.';
+      errEl.hidden = false;
     }
   }
 
@@ -734,8 +775,8 @@
     if (!window.__dalangNavOutsideBound) {
       window.__dalangNavOutsideBound = true;
       document.addEventListener('click', () => {
-        const curDd = document.getElementById('nav-dropdown');
-        const curBtn = document.getElementById('nav-user-btn');
+        const curDd = document.getElementById('account-dropdown');
+        const curBtn = document.getElementById('account-menu-btn');
         if (curDd && !curDd.hidden) {
           curDd.hidden = true;
           if (curBtn) curBtn.setAttribute('aria-expanded', 'false');
@@ -817,6 +858,8 @@
     if (ev.key === 'Escape') {
       const modal = document.getElementById('auth-modal');
       if (modal && !modal.hidden) closeAuthModal();
+      const accModal = document.getElementById('account-modal');
+      if (accModal && !accModal.hidden) accModal.hidden = true;
     }
   });
 

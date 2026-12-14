@@ -40,7 +40,7 @@ impl BudgetView {
 
 pub fn format_micro_usd(micro_usd: i64) -> String {
     let usd = micro_usd as f64 / 1_000_000.0;
-    if micro_usd != 0 && micro_usd.abs() < 10_000 {
+    if micro_usd != 0 && micro_usd.unsigned_abs() < 10_000 {
         format!("USD {usd:.4}")
     } else {
         format!("USD {usd:.2}")
@@ -179,5 +179,11 @@ mod tests {
         assert!(view.last_request_cost_label.contains("tidak diketahui"));
         assert!(view.spent_label.contains("tidak lengkap"));
         assert!(!view.spent_label.contains("USD 0.00"));
+    }
+
+    #[test]
+    fn format_micro_usd_handles_i64_min_without_overflow() {
+        let s = format_micro_usd(i64::MIN);
+        assert!(s.starts_with("USD -"));
     }
 }

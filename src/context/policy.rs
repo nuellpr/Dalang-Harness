@@ -33,7 +33,11 @@ pub enum PolicyError {
     NotUtf8(String),
 
     #[error("Ukuran file '{path}' ({size} byte) melebihi batas {max} byte.")]
-    FileTooLarge { path: String, size: usize, max: usize },
+    FileTooLarge {
+        path: String,
+        size: usize,
+        max: usize,
+    },
 
     #[error("Kesalahan I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -53,8 +57,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Returns `true` if a path segment refers to a sensitive internal/secret entry
-/// (case-insensitive and stripping Windows trailing spaces/dots).
+/// (case-insensitive, stripping Windows trailing spaces/dots, and rejecting NTFS ADS `:`).
 pub fn is_sensitive_segment(seg: &str) -> bool {
+    if seg.contains(':') {
+        return true;
+    }
     let cleaned = seg.trim_end_matches([' ', '.']).to_ascii_lowercase();
     cleaned == ".git" || cleaned == ".dalang" || cleaned == ".env" || cleaned.starts_with(".env.")
 }
@@ -64,10 +71,13 @@ pub fn is_sensitive_rel_path(rel: &str) -> bool {
     rel.split(['/', '\\']).any(is_sensitive_segment)
 }
 
-/// Normalizes a relative path string to forward slashes without leading `./`.
+/// Normalizes a relative path string to forward slashes, collapsing `.` and empty (`//`) segments.
 pub fn normalize_rel_path(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
-    s.trim_start_matches("./").to_string()
+    s.split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Enforces project root boundaries, symlink containment, and explicit per-file read grants.
@@ -264,6 +274,14 @@ impl ContextPolicy {
     ) -> Result<ContextFileSnapshot, PolicyError> {
         let norm = normalize_rel_path(Path::new(relative_path));
         let canonical = self.validate_granted_target(&norm)?;
+        let meta_len = fs::metadata(&canonical)?.len();
+        if meta_len > self.max_file_bytes as u64 {
+            return Err(PolicyError::FileTooLarge {
+                path: norm,
+                size: usize::try_from(meta_len).unwrap_or(usize::MAX),
+                max: self.max_file_bytes,
+            });
+        }
         let bytes = fs::read(&canonical)?;
         if bytes.len() > self.max_file_bytes {
             return Err(PolicyError::FileTooLarge {
@@ -297,6 +315,7 @@ impl ContextPolicy {
         let gitignore = load_root_gitignore(&self.root);
         self.walk_dir(&self.root, &gitignore, &mut out);
         out.sort();
+        out.dedup();
         out
     }
 
@@ -354,7 +373,9 @@ impl ContextPolicy {
                 }
             } else if meta.file_type().is_symlink() || is_reparse_point {
                 if let Ok((_, rel)) = self.validate_candidate(&path) {
-                    if !is_sensitive_rel_path(&rel) {
+                    if !is_sensitive_rel_path(&rel)
+                        && !is_path_or_ancestor_gitignored(&rel, gitignore)
+                    {
                         out.push(rel);
                     }
                 }
@@ -401,6 +422,22 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+fn is_path_or_ancestor_gitignored(rel_path: &str, patterns: &[String]) -> bool {
+    let mut prefix = String::new();
+    let parts: Vec<&str> = rel_path.split('/').collect();
+    for (idx, part) in parts.iter().enumerate() {
+        if idx > 0 {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        let is_dir = idx + 1 < parts.len();
+        if is_gitignored(&prefix, part, is_dir, patterns) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_gitignored(rel_path: &str, name: &str, is_dir: bool, patterns: &[String]) -> bool {
@@ -487,8 +524,11 @@ mod tests {
     #[test]
     fn discover_respects_gitignore_and_common_build_dirs() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(".gitignore"), "# comment\n*.log\nout/\ncustom_secret.txt\n")
-            .unwrap();
+        fs::write(
+            dir.path().join(".gitignore"),
+            "# comment\n*.log\nout/\ncustom_secret.txt\n",
+        )
+        .unwrap();
         fs::create_dir_all(dir.path().join(".venv/lib")).unwrap();
         fs::create_dir_all(dir.path().join("out")).unwrap();
         fs::write(dir.path().join(".venv/lib/site.py"), "x = 1").unwrap();
@@ -517,7 +557,9 @@ mod tests {
 
         let policy = ContextPolicy::new(dir.path()).unwrap();
         assert!(policy.validate_new_file_target(".ENV").is_err());
-        assert!(policy.validate_new_file_target(".GIT/hooks/pre-commit").is_err());
+        assert!(policy
+            .validate_new_file_target(".GIT/hooks/pre-commit")
+            .is_err());
         assert!(policy.validate_new_file_target(".env.").is_err());
         let (_, norm) = policy.validate_new_file_target("sub/./a.txt").unwrap();
         assert_eq!(norm, "sub/a.txt");
@@ -537,5 +579,49 @@ mod tests {
         let policy = ContextPolicy::new(dir.path()).unwrap();
         let files = policy.discover_project_files();
         assert_eq!(files, vec!["src/nested/mod.rs"]);
+    }
+
+    #[test]
+    fn normalizes_dot_and_double_slash_rejects_ads_and_checks_size_before_read() {
+        assert_eq!(
+            normalize_rel_path(Path::new("././src//./mod.rs")),
+            "src/mod.rs"
+        );
+        assert_eq!(normalize_rel_path(Path::new("a\\b\\.\\c.txt")), "a/b/c.txt");
+        assert!(is_sensitive_segment("foo.txt:ads"));
+        assert!(is_sensitive_rel_path("sub/file.txt::$DATA"));
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("big.txt"), "0123456789abcdef").unwrap();
+
+        let mut policy = ContextPolicy::new(dir.path())
+            .unwrap()
+            .with_max_file_bytes(8);
+        assert!(policy.validate_new_file_target("note.txt:hidden").is_err());
+        assert!(policy.validate_new_file_target("sub/a.txt:$DATA").is_err());
+
+        policy.grant_file(Path::new("big.txt")).unwrap();
+        let err = policy.read_granted_file("././big.txt").unwrap_err();
+        assert!(matches!(
+            err,
+            PolicyError::FileTooLarge {
+                size: 16,
+                max: 8,
+                ..
+            }
+        ));
+
+        assert!(is_path_or_ancestor_gitignored(
+            "out/secret.txt",
+            &["out/".to_string()]
+        ));
+        assert!(is_path_or_ancestor_gitignored(
+            "sub/debug.log",
+            &["*.log".to_string()]
+        ));
+        assert!(!is_path_or_ancestor_gitignored(
+            "src/lib.rs",
+            &["out/".to_string(), "*.log".to_string()]
+        ));
     }
 }

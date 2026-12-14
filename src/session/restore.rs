@@ -10,12 +10,13 @@ use thiserror::Error;
 use crate::context::policy::{ContextPolicy, PolicyError};
 use crate::display_root;
 use crate::provider::{
-    ConversationHistory, DiffDecisionRecord, FileProposal, Message, ModelRef, ProviderError, Role,
-    ToolCall,
+    ConversationHistory, DiffDecisionRecord, FileProposal, Message, ModelRef, ProviderError,
+    ReasoningEffort, Role, ToolCall,
 };
 use crate::session::run::SessionRunner;
 
 const MIGRATION_001_SESSIONS: &str = include_str!("../../migrations/001_sessions.sql");
+const MIGRATION_003_USAGE_PRESERVE: &str = include_str!("../../migrations/003_usage_preserve.sql");
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -112,7 +113,21 @@ impl SessionStore {
             applied_migrations: RefCell::new(HashSet::new()),
         };
         store.apply_migration("001_sessions", MIGRATION_001_SESSIONS)?;
+        store.ensure_session_effort_column()?;
         Ok(store)
+    }
+
+    fn ensure_session_effort_column(&self) -> Result<(), StoreError> {
+        let mut stmt = self.conn.prepare("PRAGMA table_info(session)")?;
+        let has_col = stmt
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "active_effort");
+        if !has_col {
+            self.conn
+                .execute("ALTER TABLE session ADD COLUMN active_effort TEXT NULL", [])?;
+        }
+        Ok(())
     }
 
     pub fn conn(&self) -> &Connection {
@@ -147,7 +162,9 @@ impl SessionStore {
         match res {
             Ok(()) => {
                 self.conn.execute_batch("COMMIT;")?;
-                self.applied_migrations.borrow_mut().insert(name.to_string());
+                self.applied_migrations
+                    .borrow_mut()
+                    .insert(name.to_string());
                 Ok(())
             }
             Err(e) => {
@@ -194,35 +211,34 @@ impl SessionStore {
             )?;
         }
 
+        let effort_str = runner.active_effort.map(|e| e.as_str());
         let session_id = match existing_session_id {
             Some(sid) => {
                 let updated = tx.execute(
-                    "UPDATE session SET updated_at = datetime('now') WHERE id = ?1 AND project_id = ?2",
-                    params![sid, project_id],
+                    "UPDATE session SET updated_at = datetime('now'), active_effort = ?3 WHERE id = ?1 AND project_id = ?2",
+                    params![sid, project_id, effort_str],
                 )?;
                 if updated > 0 {
                     sid
                 } else {
                     tx.execute(
-                        "INSERT INTO session (project_id, updated_at) VALUES (?1, datetime('now'))",
-                        params![project_id],
+                        "INSERT INTO session (project_id, updated_at, active_effort) VALUES (?1, datetime('now'), ?2)",
+                        params![project_id, effort_str],
                     )?;
                     tx.last_insert_rowid()
                 }
             }
             None => {
                 tx.execute(
-                    "INSERT INTO session (project_id, updated_at) VALUES (?1, datetime('now'))",
-                    params![project_id],
+                    "INSERT INTO session (project_id, updated_at, active_effort) VALUES (?1, datetime('now'), ?2)",
+                    params![project_id, effort_str],
                 )?;
                 tx.last_insert_rowid()
             }
         };
 
-        tx.execute(
-            "DELETE FROM message WHERE session_id = ?1",
-            params![session_id],
-        )?;
+        let mut desired: Vec<(String, String, Option<String>)> =
+            Vec::with_capacity(runner.history.len());
         for msg in runner.history.messages() {
             let content = MessageContentJson {
                 text: msg.text.clone(),
@@ -235,9 +251,51 @@ impl SessionStore {
                 thinking_blocks: msg.thinking_blocks.clone(),
             };
             let content_json = serde_json::to_string(&content)?;
+            desired.push((
+                msg.role.as_str().to_string(),
+                content_json,
+                msg.model_ref.clone(),
+            ));
+        }
+
+        let existing: Vec<(String, String, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT role, content_json, model_ref FROM message WHERE session_id = ?1 ORDER BY id ASC",
+            )?;
+            let rows = stmt.query_map(params![session_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                out.push(row?);
+            }
+            out
+        };
+
+        let is_append_prefix = existing.len() <= desired.len()
+            && existing
+                .iter()
+                .zip(desired.iter())
+                .all(|(old, new)| old == new);
+
+        let to_insert = if is_append_prefix {
+            &desired[existing.len()..]
+        } else {
+            tx.execute(
+                "DELETE FROM message WHERE session_id = ?1",
+                params![session_id],
+            )?;
+            &desired[..]
+        };
+
+        for (role, content_json, model_ref) in to_insert {
             tx.execute(
                 "INSERT INTO message (session_id, role, content_json, model_ref) VALUES (?1, ?2, ?3, ?4)",
-                params![session_id, msg.role.as_str(), content_json, msg.model_ref],
+                params![session_id, role, content_json, model_ref],
             )?;
         }
 
@@ -328,24 +386,25 @@ impl SessionStore {
             return Ok(None);
         };
 
-        let exists: Option<i64> = self
+        let session_row: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
-                "SELECT id FROM session WHERE id = ?1 AND project_id = ?2",
+                "SELECT id, active_effort FROM session WHERE id = ?1 AND project_id = ?2",
                 params![session_id, project_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if exists.is_none() {
+        let Some((_, effort_opt)) = session_row else {
             return Ok(None);
-        }
+        };
 
         let model_ref = ModelRef::parse(&model_ref_str)?;
 
         let mut grant_stmt = self.conn.prepare(
             "SELECT relative_path FROM file_grant WHERE project_id = ?1 ORDER BY relative_path ASC",
         )?;
-        let grant_rows = grant_stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
+        let grant_rows =
+            grant_stmt.query_map(params![project_id], |row| row.get::<_, String>(0))?;
         for row in grant_rows {
             let rel = row?;
             let _ = policy.grant_file(Path::new(&rel));
@@ -382,6 +441,9 @@ impl SessionStore {
         }
 
         let mut runner = SessionRunner::new(model_ref, policy);
+        runner.active_effort = effort_opt
+            .as_deref()
+            .and_then(|s| ReasoningEffort::parse(s).ok());
         runner.history = ConversationHistory::from_messages(messages);
 
         Ok(Some(RestoredSession {
@@ -446,6 +508,18 @@ impl SessionStore {
     ) -> Result<bool, StoreError> {
         let policy = ContextPolicy::new(project_root)?;
         let root_key = display_root(policy.root());
+        let has_usage_event: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'usage_event'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if has_usage_event.is_some() {
+            self.apply_migration("003_usage_preserve", MIGRATION_003_USAGE_PRESERVE)?;
+        }
+
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -470,7 +544,7 @@ impl SessionStore {
                 |row| row.get(0),
             )
             .optional()?;
-        if has_archive.is_some() {
+        if has_usage_event.is_some() && has_archive.is_some() {
             tx.execute(
                 "INSERT INTO project_archived_usage
                     (project_id, archived_known_micro_usd, archived_events, archived_unknown_events, archived_input_tokens, archived_output_tokens)
@@ -533,15 +607,14 @@ mod tests {
         let mut policy = ContextPolicy::new(dir.path()).unwrap();
         policy.grant_file(Path::new("main.rs")).unwrap();
 
-        let mut runner = SessionRunner::new(ModelRef::new("anthropic", "claude-3-5-sonnet"), policy);
+        let mut runner =
+            SessionRunner::new(ModelRef::new("anthropic", "claude-3-5-sonnet"), policy);
         runner
             .history
             .push_user("Rapikan main.rs", vec!["main.rs".into()]);
-        runner.history.push_assistant(
-            "Siap dirapikan",
-            vec![],
-            "anthropic:claude-3-5-sonnet",
-        );
+        runner
+            .history
+            .push_assistant("Siap dirapikan", vec![], "anthropic:claude-3-5-sonnet");
 
         let mut store = SessionStore::open_in_memory().unwrap();
         let meta = store.save_session(&runner, None).unwrap();
@@ -608,8 +681,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = SessionStore::open_in_memory().unwrap();
         let policy = ContextPolicy::new(dir.path()).unwrap();
-        let mut runner = SessionRunner::new(ModelRef::new("anthropic", "claude-sonnet-4-0"), policy);
-        runner.history.push(crate::provider::Message::user("hi", vec![]));
+        let mut runner =
+            SessionRunner::new(ModelRef::new("anthropic", "claude-sonnet-4-0"), policy);
+        runner
+            .history
+            .push(crate::provider::Message::user("hi", vec![]));
         runner.history.push(crate::provider::Message {
             role: crate::provider::Role::Assistant,
             text: "ok".into(),
@@ -620,14 +696,19 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: None,
             tool_name: None,
-            thinking_blocks: vec![serde_json::json!({"type":"thinking","thinking":"x","signature":"s"})],
+            thinking_blocks: vec![
+                serde_json::json!({"type":"thinking","thinking":"x","signature":"s"}),
+            ],
         });
         let meta = store.save_session(&runner, None).unwrap();
         let restored = store
             .restore_by_id(dir.path(), meta.session_id)
             .unwrap()
             .unwrap();
-        assert_eq!(restored.runner.history.messages()[1].thinking_blocks.len(), 1);
+        assert_eq!(
+            restored.runner.history.messages()[1].thinking_blocks.len(),
+            1
+        );
     }
 
     #[test]
@@ -644,5 +725,103 @@ mod tests {
             store.project_id_for_root(dir.path()).unwrap(),
             Some(meta.project_id)
         );
+    }
+
+    #[test]
+    fn delete_session_archives_usage_even_before_usage_meter_init() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.history.push_user("sesi dengan usage", vec![]);
+        let meta = store.save_session(&runner, None).unwrap();
+
+        // Simulate legacy DB that has 002_usage applied but NOT 003_usage_preserve yet.
+        let mig_002 = include_str!("../../migrations/002_usage.sql");
+        store.apply_migration("002_usage", mig_002).unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO usage_event (session_id, request_ref, model_ref, input_tokens, output_tokens, estimated_micro_usd)
+                 VALUES (?1, 'req-legacy-1', 'openai:gpt-4o-mini', 1000, 500, 450)",
+                params![meta.session_id],
+            )
+            .unwrap();
+
+        // Deleting session BEFORE UsageMeter::new must archive usage instead of cascading it away.
+        assert!(store.delete_session(dir.path(), meta.session_id).unwrap());
+
+        let (archived_micro, archived_events, archived_in, archived_out): (i64, i64, i64, i64) =
+            store
+                .conn()
+                .query_row(
+                    "SELECT archived_known_micro_usd, archived_events, archived_input_tokens, archived_output_tokens
+                     FROM project_archived_usage WHERE project_id = ?1",
+                    params![meta.project_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+        assert_eq!(archived_micro, 450);
+        assert_eq!(archived_events, 1);
+        assert_eq!(archived_in, 1000);
+        assert_eq!(archived_out, 500);
+    }
+
+    #[test]
+    fn incremental_save_preserves_existing_message_ids_and_persists_active_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.active_effort = Some(ReasoningEffort::High);
+        runner.history.push_user("Turn 1", vec![]);
+        runner
+            .history
+            .push_assistant("Reply 1", vec![], "openai:gpt-4o-mini");
+
+        let meta = store.save_session(&runner, None).unwrap();
+        let ids_before: Vec<i64> = {
+            let mut stmt = store
+                .conn()
+                .prepare("SELECT id FROM message WHERE session_id = ?1 ORDER BY id ASC")
+                .unwrap();
+            stmt.query_map(params![meta.session_id], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(ids_before.len(), 2);
+
+        // Append a new turn; existing message row IDs must stay unchanged (no delete+reinsert).
+        runner.history.push_user("Turn 2", vec![]);
+        store.save_session(&runner, Some(meta.session_id)).unwrap();
+        let ids_after: Vec<i64> = {
+            let mut stmt = store
+                .conn()
+                .prepare("SELECT id FROM message WHERE session_id = ?1 ORDER BY id ASC")
+                .unwrap();
+            stmt.query_map(params![meta.session_id], |r| r.get(0))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(ids_after.len(), 3);
+        assert_eq!(&ids_after[..2], &ids_before[..]);
+
+        let restored = store
+            .restore_by_id(dir.path(), meta.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.runner.active_effort, Some(ReasoningEffort::High));
+        assert_eq!(restored.runner.history.len(), 3);
+
+        // Compaction rewrites history; save_session must fall back to replace cleanly.
+        assert!(runner.compact_history(1) > 0);
+        store.save_session(&runner, Some(meta.session_id)).unwrap();
+        let restored_compact = store
+            .restore_by_id(dir.path(), meta.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored_compact.runner.history.len(), runner.history.len());
     }
 }

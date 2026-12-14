@@ -133,9 +133,9 @@ pub fn normalize_provider_name(raw: &str) -> Result<String, ProviderError> {
 }
 
 pub fn env_var_for_provider(provider_name: &str) -> String {
-    if provider_name == PRIMARY_PROVIDER_NAME {
+    if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
         "DALANG_OPENAI_API_KEY".to_string()
-    } else if provider_name == SECONDARY_PROVIDER_NAME {
+    } else if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
         "DALANG_ANTHROPIC_API_KEY".to_string()
     } else {
         format!(
@@ -366,9 +366,10 @@ fn classify_model_effort(raw: &RawModelItem) -> EffortCapability {
     }
 
     // 2. OpenRouter / LiteLLM `supported_parameters` or capability flags.
-    let param_supports_reasoning = raw.supported_parameters.iter().any(|p| {
-        p.eq_ignore_ascii_case("reasoning") || p.eq_ignore_ascii_case("reasoning_effort")
-    });
+    let param_supports_reasoning = raw
+        .supported_parameters
+        .iter()
+        .any(|p| p.eq_ignore_ascii_case("reasoning") || p.eq_ignore_ascii_case("reasoning_effort"));
     let cap_reasoning = raw
         .capabilities
         .as_ref()
@@ -511,16 +512,16 @@ fn classify_model_effort(raw: &RawModelItem) -> EffortCapability {
 }
 
 fn parse_models_payload(body: &str) -> Result<Vec<DiscoveredModel>, ProviderError> {
-    let items: Vec<RawModelItem> =
-        if let Ok(env) = serde_json::from_str::<RawModelsEnvelope>(body) {
-            env.data
-        } else if let Ok(list) = serde_json::from_str::<Vec<RawModelItem>>(body) {
-            list
-        } else {
-            return Err(ProviderError::InvalidResponse(
-                "Format JSON /models tidak dikenali (harus memuat array 'data').".into(),
-            ));
-        };
+    let items: Vec<RawModelItem> = if let Ok(env) = serde_json::from_str::<RawModelsEnvelope>(body)
+    {
+        env.data
+    } else if let Ok(list) = serde_json::from_str::<Vec<RawModelItem>>(body) {
+        list
+    } else {
+        return Err(ProviderError::InvalidResponse(
+            "Format JSON /models tidak dikenali (harus memuat array 'data').".into(),
+        ));
+    };
 
     let mut models = Vec::new();
     for raw in items {
@@ -625,9 +626,10 @@ pub async fn discover_openai_models(
         )));
     }
 
-    let body = resp.text().await.map_err(|e| {
-        ProviderError::InvalidResponse(format!("Gagal membaca body /models: {e}"))
-    })?;
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| ProviderError::InvalidResponse(format!("Gagal membaca body /models: {e}")))?;
     let models = parse_models_payload(&body)?;
     if models.is_empty() {
         return Err(ProviderError::InvalidResponse(
@@ -724,8 +726,11 @@ impl ProviderRegistry {
         if self.config_dir.as_os_str().is_empty() {
             return;
         }
-        let _ = fs::create_dir_all(&self.config_dir);
-        let _ = fs::write(self.config_dir.join("default_model.txt"), model.as_id());
+        let _ = crate::extensions::atomic_write_file(
+            &self.config_dir.join("default_model.txt"),
+            model.as_id().as_bytes(),
+            false,
+        );
     }
 
     /// Chooses the best starting `provider:model` for a new project using saved user preferences
@@ -776,13 +781,13 @@ impl ProviderRegistry {
         if let Some(entry) = self.get(provider_name) {
             return Some(entry.base_url.clone());
         }
-        if provider_name == PRIMARY_PROVIDER_NAME {
+        if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
             return Some(
                 crate::extensions::resolve_secret_env("DALANG_OPENAI_BASE_URL")
                     .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
             );
         }
-        if provider_name == SECONDARY_PROVIDER_NAME {
+        if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
             return Some(
                 crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_BASE_URL")
                     .unwrap_or_else(|| "https://api.anthropic.com/v1".to_string()),
@@ -800,13 +805,13 @@ impl ProviderRegistry {
                 }
             }
         }
-        if provider_name == PRIMARY_PROVIDER_NAME {
+        if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
             return crate::extensions::resolve_secret_env("DALANG_OPENAI_API_KEY")
                 .or_else(|| crate::extensions::resolve_secret_env("OPENAI_API_KEY"))
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty());
         }
-        if provider_name == SECONDARY_PROVIDER_NAME {
+        if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
             return crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_API_KEY")
                 .or_else(|| crate::extensions::resolve_secret_env("ANTHROPIC_API_KEY"))
                 .map(|v| v.trim().to_string())
@@ -855,9 +860,7 @@ impl ProviderRegistry {
                     &clean_url,
                 )
                 .map_err(|e| {
-                    ProviderError::InvalidResponse(format!(
-                        "Gagal menyimpan base URL ke .env: {e}"
-                    ))
+                    ProviderError::InvalidResponse(format!("Gagal menyimpan base URL ke .env: {e}"))
                 })?;
             }
         }
@@ -877,9 +880,7 @@ impl ProviderRegistry {
         }
 
         self.save_metadata().map_err(|e| {
-            ProviderError::InvalidResponse(format!(
-                "Gagal menyimpan providers.json: {e}"
-            ))
+            ProviderError::InvalidResponse(format!("Gagal menyimpan providers.json: {e}"))
         })?;
         Ok(self.get(&name).expect("just inserted"))
     }
@@ -950,7 +951,7 @@ impl ProviderRegistry {
             )?));
         }
 
-        match model.provider.as_str() {
+        match model.provider.to_ascii_lowercase().as_str() {
             PRIMARY_PROVIDER_NAME => Ok(Box::new(PrimaryProvider::from_env()?)),
             SECONDARY_PROVIDER_NAME => Ok(Box::new(SecondaryProvider::from_env()?)),
             other => Err(ProviderError::UnsupportedProvider(format!(
@@ -1123,7 +1124,10 @@ mod tests {
 
         reg.set_default_model(&ModelRef::new("bagunweb_def_test", "gpt-6.2-astra"));
         let reloaded = ProviderRegistry::load_from(dir.path().to_path_buf());
-        assert_eq!(reloaded.default_model().as_id(), "bagunweb_def_test:gpt-6.2-astra");
+        assert_eq!(
+            reloaded.default_model().as_id(),
+            "bagunweb_def_test:gpt-6.2-astra"
+        );
     }
 
     #[tokio::test]
@@ -1154,5 +1158,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("401"));
+    }
+
+    #[test]
+    fn builtin_provider_matching_is_case_insensitive() {
+        assert_eq!(env_var_for_provider("OpenAI"), "DALANG_OPENAI_API_KEY");
+        assert_eq!(
+            env_var_for_provider("ANTHROPIC"),
+            "DALANG_ANTHROPIC_API_KEY"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        assert!(reg.provider_base_url("OpenAI").is_some());
+        assert!(reg.provider_base_url("Anthropic").is_some());
+
+        let res = reg.resolve_adapter(&ModelRef::new("OpenAI", "gpt-4o-mini"));
+        assert!(!matches!(res, Err(ProviderError::UnsupportedProvider(_))));
+        let res2 = reg.resolve_adapter(&ModelRef::new("ANTHROPIC", "claude-sonnet-4-0"));
+        assert!(!matches!(res2, Err(ProviderError::UnsupportedProvider(_))));
     }
 }

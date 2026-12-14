@@ -15,6 +15,7 @@ pub const SECONDARY_PROVIDER_NAME: &str = "anthropic";
 const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
+const MAX_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 /// Secondary provider adapter (Anthropic Messages API format).
 /// API keys are read from environment variables and redacted from Debug output.
@@ -186,7 +187,10 @@ fn build_anthropic_payload(request: &ProviderRequest, stream: bool) -> Anthropic
                 });
             }
             Role::Assistant => {
-                if msg.text.is_empty() && msg.tool_calls.is_empty() && msg.thinking_blocks.is_empty() {
+                if msg.text.is_empty()
+                    && msg.tool_calls.is_empty()
+                    && msg.thinking_blocks.is_empty()
+                {
                     continue;
                 }
                 let mut blocks = msg.thinking_blocks.clone();
@@ -314,8 +318,8 @@ fn transient_retry_delay(
     if attempt >= 2 {
         return None;
     }
-    let is_retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || matches!(status.as_u16(), 502..=504);
+    let is_retryable =
+        status == reqwest::StatusCode::TOO_MANY_REQUESTS || matches!(status.as_u16(), 502..=504);
     if !is_retryable {
         return None;
     }
@@ -334,8 +338,11 @@ fn anthropic_thinking_for(
 ) -> (u32, Option<AnthropicThinking>) {
     let lower = model_name.to_ascii_lowercase();
     if lower.starts_with("claude-3-5-")
+        || lower.starts_with("claude-3.5-")
+        || lower.starts_with("claude-3-sonnet")
         || lower.starts_with("claude-3-haiku")
         || lower.starts_with("claude-3-opus")
+        || lower.starts_with("claude-instant")
         || lower.starts_with("claude-2")
     {
         return (DEFAULT_MAX_TOKENS, None);
@@ -624,9 +631,16 @@ impl ProviderAdapter for SecondaryProvider {
 
         if content_type.contains("application/json") && !content_type.contains("event-stream") {
             let body: AnthropicResponse = resp.json().await.map_err(|e| {
-                ProviderError::InvalidResponse(format!("JSON respons penyedia kedua tidak valid: {e}"))
+                ProviderError::InvalidResponse(format!(
+                    "JSON respons penyedia kedua tidak valid: {e}"
+                ))
             })?;
             let (text, native_tool_calls, thinking_blocks) = extract_anthropic_blocks(body.content);
+            if text.is_empty() && native_tool_calls.is_empty() {
+                return Err(ProviderError::InvalidResponse(
+                    "Respons penyedia kedua tidak memuat blok teks".into(),
+                ));
+            }
             if !text.is_empty() {
                 let _ = delta_tx.send(text.clone());
             }
@@ -670,8 +684,18 @@ impl ProviderAdapter for SecondaryProvider {
                 ProviderError::Http(format!("Gagal membaca stream penyedia kedua: {e}"))
             }
         })? {
+            if raw_buf.len().saturating_add(chunk.len()) > MAX_STREAM_BUFFER_BYTES {
+                return Err(ProviderError::InvalidResponse(
+                    "Buffer stream mentah penyedia kedua melebihi batas maksimum 16 MiB.".into(),
+                ));
+            }
             raw_buf.extend_from_slice(&chunk);
             append_utf8_stream_chunk(&mut raw_buf, &mut line_buf);
+            if line_buf.len() > MAX_STREAM_BUFFER_BYTES {
+                return Err(ProviderError::InvalidResponse(
+                    "Buffer baris stream penyedia kedua melebihi batas maksimum 16 MiB.".into(),
+                ));
+            }
 
             while let Some(nl) = line_buf.find('\n') {
                 let line = line_buf[..nl].trim_end_matches('\r').trim().to_string();
@@ -727,7 +751,10 @@ impl ProviderAdapter for SecondaryProvider {
         let thinking_blocks: Vec<serde_json::Value> = thinking_accums
             .into_values()
             .filter_map(|blk| match blk {
-                StreamThinkingBlock::Thinking { thinking, signature } => {
+                StreamThinkingBlock::Thinking {
+                    thinking,
+                    signature,
+                } => {
                     if thinking.is_empty() && signature.is_empty() {
                         return None;
                     }
@@ -743,6 +770,12 @@ impl ProviderAdapter for SecondaryProvider {
                 StreamThinkingBlock::Redacted(v) => Some(v),
             })
             .collect();
+
+        if full_text.is_empty() && native_tool_calls.is_empty() {
+            return Err(ProviderError::InvalidResponse(
+                "Stream penyedia kedua selesai tanpa teks atau pemanggilan tool.".into(),
+            ));
+        }
 
         let proposals = extract_proposals(&full_text);
         let tool_calls = extract_mcp_tool_calls(&full_text);
@@ -795,7 +828,9 @@ fn process_anthropic_sse_line(
             )));
         }
         Some("message_start") => {
-            let base = val.pointer("/message/usage/input_tokens").and_then(|v| v.as_u64());
+            let base = val
+                .pointer("/message/usage/input_tokens")
+                .and_then(|v| v.as_u64());
             let cc = val
                 .pointer("/message/usage/cache_creation_input_tokens")
                 .and_then(|v| v.as_u64());
@@ -851,6 +886,12 @@ fn process_anthropic_sse_line(
             if delta_type == Some("text_delta") {
                 if let Some(txt) = val.pointer("/delta/text").and_then(|v| v.as_str()) {
                     if !txt.is_empty() {
+                        if full_text.len().saturating_add(txt.len()) > MAX_STREAM_BUFFER_BYTES {
+                            return Err(ProviderError::InvalidResponse(
+                                "Respons teks stream penyedia kedua melebihi batas maksimum 16 MiB."
+                                    .into(),
+                            ));
+                        }
                         full_text.push_str(txt);
                         let _ = delta_tx.send(txt.to_string());
                     }
@@ -1027,7 +1068,12 @@ mod tests {
             model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
             history: vec![
                 Message::user("Cek file", vec![]),
-                Message::assistant_with_tools("", res.native_tool_calls, vec![], "anthropic:claude-3-5-sonnet"),
+                Message::assistant_with_tools(
+                    "",
+                    res.native_tool_calls,
+                    vec![],
+                    "anthropic:claude-3-5-sonnet",
+                ),
                 Message::tool_result("toolu_01", "list_files", "main.rs\nCargo.toml"),
             ],
             context_files: vec![],
@@ -1044,7 +1090,10 @@ mod tests {
         assert_eq!(sent2["messages"][1]["content"][0]["type"], "tool_use");
         assert_eq!(sent2["messages"][2]["role"], "user");
         assert_eq!(sent2["messages"][2]["content"][0]["type"], "tool_result");
-        assert_eq!(sent2["messages"][2]["content"][0]["tool_use_id"], "toolu_01");
+        assert_eq!(
+            sent2["messages"][2]["content"][0]["tool_use_id"],
+            "toolu_01"
+        );
     }
 
     #[tokio::test]
@@ -1112,12 +1161,16 @@ mod tests {
 
     #[tokio::test]
     async fn skips_thinking_on_claude_35_preserves_redacted_order_and_merges_assistant() {
-        assert!(anthropic_thinking_for("claude-3-5-sonnet-20241022", Some(ReasoningEffort::High))
-            .1
-            .is_none());
-        assert!(anthropic_thinking_for("claude-sonnet-4-0", Some(ReasoningEffort::High))
-            .1
-            .is_some());
+        assert!(
+            anthropic_thinking_for("claude-3-5-sonnet-20241022", Some(ReasoningEffort::High))
+                .1
+                .is_none()
+        );
+        assert!(
+            anthropic_thinking_for("claude-sonnet-4-0", Some(ReasoningEffort::High))
+                .1
+                .is_some()
+        );
 
         let server = MockServer::start().await;
         let sse = concat!(
@@ -1167,5 +1220,63 @@ mod tests {
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[1]["role"], "assistant");
         assert_eq!(msgs[1]["content"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn excludes_legacy_claude_thinking_and_rejects_empty_stream_and_json_fallback() {
+        for legacy in [
+            "claude-3-sonnet-20240229",
+            "claude-3.5-sonnet-20241022",
+            "claude-instant-1.2",
+        ] {
+            assert!(
+                anthropic_thinking_for(legacy, Some(ReasoningEffort::High))
+                    .1
+                    .is_none(),
+                "expected thinking disabled for {legacy}"
+            );
+        }
+
+        let sse_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: {\"type\":\"message_stop\"}\n\n"),
+            )
+            .mount(&sse_server)
+            .await;
+        let adapter = SecondaryProvider::with_config("ant-key", sse_server.uri(), 50_000).unwrap();
+        let req = ProviderRequest {
+            request_ref: "req-empty-sse".into(),
+            model: ModelRef::new("anthropic", "claude-sonnet-4-0"),
+            history: vec![Message::user("hi", vec![])],
+            context_files: vec![],
+            reasoning_effort: None,
+            system_preamble: None,
+            tools: vec![],
+        };
+        let (tx, _) = tokio::sync::mpsc::unbounded_channel();
+        assert!(matches!(
+            adapter.send_stream(&req, tx).await.unwrap_err(),
+            ProviderError::InvalidResponse(_)
+        ));
+
+        let json_server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/messages"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "content": [] })),
+            )
+            .mount(&json_server)
+            .await;
+        let adapter_json =
+            SecondaryProvider::with_config("ant-key", json_server.uri(), 50_000).unwrap();
+        let (tx2, _) = tokio::sync::mpsc::unbounded_channel();
+        assert!(matches!(
+            adapter_json.send_stream(&req, tx2).await.unwrap_err(),
+            ProviderError::InvalidResponse(_)
+        ));
     }
 }

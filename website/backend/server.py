@@ -869,6 +869,8 @@ def _format_duration_id(seconds: int) -> str:
 def _safe_next_path(raw: str | None) -> str:
     if not raw or not raw.startswith("/") or raw.startswith("//") or "\\" in raw:
         return "/plugins"
+    if any(ord(c) < 32 or ord(c) >= 127 for c in raw):
+        return "/plugins"
     return raw[:120]
 
 
@@ -1093,6 +1095,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
     otp_sender: Callable[[str, str, str, str], None] = staticmethod(send_otp_email_via_resend)
     google_exchanger: Callable[[str, str, str], dict[str, Any]] = staticmethod(exchange_google_code)
 
+    def setup(self) -> None:
+        self.request.settimeout(15)
+        super().setup()
+
     def log_message(self, format: str, *args: Any) -> None:
         print(f"[dalang-api] {self.client_address[0]} {self.command} {self.path} :: {format % args}")
 
@@ -1121,7 +1127,8 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
             return True
         host = self.headers.get("Host", "")
         parsed = urlparse(origin)
-        return parsed.netloc == host
+        expected_scheme = "https" if self._is_https() else "http"
+        return parsed.scheme == expected_scheme and parsed.netloc == host
 
     def _read_json(self) -> dict[str, Any] | None:
         try:
@@ -1155,6 +1162,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
         if extra_headers:
             for k, v in extra_headers:
                 self.send_header(k, v)
@@ -1262,7 +1270,8 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         user_id: int | None = None,
     ) -> dict[str, Any] | None:
         now = int(time.time())
-        failed, locked_until = self._get_lockout_state(conn, email, now)
+        lock_key = f"reset:{email}" if purpose == "reset" else email
+        failed, locked_until = self._get_lockout_state(conn, lock_key, now)
         if locked_until > now:
             rem = locked_until - now
             self._send_json(
@@ -1274,6 +1283,16 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 },
             )
             return None
+
+        existing_ch = conn.execute(
+            "SELECT last_sent_at FROM otp_challenges WHERE email = ? AND purpose = ? AND expires_at > ? ORDER BY last_sent_at DESC LIMIT 1",
+            (email, purpose, now),
+        ).fetchone()
+        if existing_ch:
+            wait = OTP_RESEND_COOLDOWN_SECS - (now - int(existing_ch["last_sent_at"]))
+            if wait > 0:
+                self._send_json(429, {"error": f"Tunggu {wait} detik sebelum meminta kode OTP baru."})
+                return None
 
         code = f"{secrets.randbelow(1_000_000):06d}"
         challenge_id = secrets.token_urlsafe(24)
@@ -1430,6 +1449,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         conn = open_db(self.db_path)
         try:
             if path == "/api/auth/google/start":
+                if not _check_rate_limit(f"google_start:{self._client_ip()}", limit=20, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 next_path = _safe_next_path((qs.get("next") or ["/plugins"])[0])
                 cli_port_raw = (qs.get("cli_port") or [""])[0].strip()
                 cli_state_raw = (qs.get("cli_state") or [""])[0].strip()
@@ -1485,6 +1507,24 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 code = (qs.get("code") or [""])[0]
                 state = (qs.get("state") or [""])[0]
                 if err_param:
+                    if state:
+                        now = int(time.time())
+                        row = conn.execute(
+                            "SELECT next_path, expires_at, cli_port, cli_state FROM oauth_states WHERE state_hash = ?",
+                            (_hash_token(state),),
+                        ).fetchone()
+                        conn.execute("DELETE FROM oauth_states WHERE state_hash = ?", (_hash_token(state),))
+                        conn.commit()
+                        if row and int(row["expires_at"]) > now:
+                            if row["cli_port"] is not None and row["cli_state"]:
+                                self._send_redirect(
+                                    f"http://127.0.0.1:{int(row['cli_port'])}/callback?error={urllib.parse.quote(err_param)}&state={urllib.parse.quote(str(row['cli_state']))}"
+                                )
+                                return
+                            next_path = _safe_next_path(row["next_path"])
+                            sep = "&" if "?" in next_path else "?"
+                            self._send_redirect(f"{next_path}{sep}auth_error={urllib.parse.quote(err_param)}")
+                            return
                     self._send_redirect(f"/plugins?auth_error={urllib.parse.quote(err_param)}")
                     return
                 if not code or not state:
@@ -1619,7 +1659,8 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if not ch or int(ch["expires_at"]) <= now:
                     self._send_json(404, {"error": "Sesi OTP tidak ditemukan atau sudah kedaluwarsa."})
                     return
-                failed, locked_until = self._get_lockout_state(conn, ch["email"], now)
+                lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
+                failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                 if locked_until > now:
                     rem = locked_until - now
                     self._send_json(
@@ -1886,11 +1927,11 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         conn.commit()
                         self._send_json(409, {"error": "Email sudah terdaftar. Silakan masuk."})
                         return
-                    user_obj = {"id": user_id, "name": ch["name"], "email": email, "created_at": now}
+                    user_obj = {"id": user_id, "name": ch["name"], "email": email, "google_linked": False, "created_at": now}
                     status_code = 201
                 else:
                     u = conn.execute(
-                        "SELECT id, name, email, created_at FROM users WHERE id = ?",
+                        "SELECT id, name, email, google_sub, created_at FROM users WHERE id = ?",
                         (ch["user_id"],),
                     ).fetchone()
                     if not u:
@@ -1899,7 +1940,13 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         return
                     conn.execute("UPDATE users SET email_verified = 1 WHERE id = ?", (u["id"],))
                     user_id = int(u["id"])
-                    user_obj = {"id": user_id, "name": u["name"], "email": u["email"], "created_at": u["created_at"]}
+                    user_obj = {
+                        "id": user_id,
+                        "name": u["name"],
+                        "email": u["email"],
+                        "google_linked": bool(u["google_sub"]),
+                        "created_at": u["created_at"],
+                    }
                     status_code = 200
 
                 token = self._create_session(conn, user_id)
@@ -1926,7 +1973,8 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     conn.commit()
                     self._send_json(400, {"error": "Sesi OTP sudah kedaluwarsa. Ulangi proses masuk/daftar."})
                     return
-                failed, locked_until = self._get_lockout_state(conn, ch["email"], now)
+                lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
+                failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                 if locked_until > now:
                     rem = locked_until - now
                     self._send_json(
@@ -2109,14 +2157,22 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     (lock_key, now),
                 )
                 u = conn.execute(
-                    "SELECT id, name, email, created_at FROM users WHERE id = ?",
+                    "SELECT id, name, email, google_sub, created_at FROM users WHERE id = ?",
                     (ch["user_id"],),
                 ).fetchone()
                 token = self._create_session(conn, int(u["id"]))
                 conn.commit()
                 self._send_json(
                     200,
-                    {"user": {"id": u["id"], "name": u["name"], "email": u["email"], "created_at": u["created_at"]}},
+                    {
+                        "user": {
+                            "id": u["id"],
+                            "name": u["name"],
+                            "email": u["email"],
+                            "google_linked": bool(u["google_sub"]),
+                            "created_at": u["created_at"],
+                        }
+                    },
                     extra_headers=[self._cookie_header(token, SESSION_TTL_SECS)],
                 )
                 return
@@ -2180,6 +2236,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/cli-token":
+                if not _check_rate_limit(f"cli_token:{self._client_ip()}", limit=15, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 token = self._create_session(conn, user["id"])
                 conn.commit()
                 self._send_json(
@@ -2221,7 +2280,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
                 conn.commit()
                 updated = conn.execute(
-                    "SELECT id, name, email, created_at FROM users WHERE id = ?",
+                    "SELECT id, name, email, google_sub, created_at FROM users WHERE id = ?",
                     (user["id"],),
                 ).fetchone()
                 self._send_json(
@@ -2231,6 +2290,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                             "id": updated["id"],
                             "name": updated["name"],
                             "email": updated["email"],
+                            "google_linked": bool(updated["google_sub"]),
                             "created_at": updated["created_at"],
                         }
                     },
@@ -2316,6 +2376,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/plugins/custom":
+                if not _check_rate_limit(f"plugin_custom:{self._client_ip()}", limit=20, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 name = str(data.get("name", "")).strip()
                 kind = str(data.get("kind", "mcp")).strip().lower()
                 category = str(data.get("category", "Developer")).strip()[:40] or "Developer"
@@ -2329,6 +2392,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
                 if kind not in ("mcp", "plugin", "skill"):
                     self._send_json(400, {"error": "Tipe harus salah satu dari: mcp, plugin, skill."})
+                    return
+                if transport not in ("HTTP", "Stdio", "SKILL.md"):
+                    self._send_json(400, {"error": "Transport harus salah satu dari: HTTP, Stdio, SKILL.md."})
                     return
                 if len(summary) < 4 or len(summary) > 180:
                     self._send_json(400, {"error": "Ringkasan harus 4–180 karakter."})

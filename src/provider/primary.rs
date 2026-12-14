@@ -13,6 +13,7 @@ use crate::provider::{
 
 pub const PRIMARY_PROVIDER_NAME: &str = "openai";
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+const MAX_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 /// Primary provider adapter (OpenAI Chat Completions compatible).
 /// API keys are read from environment variables and redacted from Debug output.
@@ -422,8 +423,8 @@ fn transient_retry_delay(
     if attempt >= 2 {
         return None;
     }
-    let is_retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || matches!(status.as_u16(), 502..=504);
+    let is_retryable =
+        status == reqwest::StatusCode::TOO_MANY_REQUESTS || matches!(status.as_u16(), 502..=504);
     if !is_retryable {
         return None;
     }
@@ -669,8 +670,18 @@ impl ProviderAdapter for PrimaryProvider {
                 ProviderError::Http(format!("Gagal membaca stream penyedia utama: {e}"))
             }
         })? {
+            if raw_buf.len().saturating_add(chunk.len()) > MAX_STREAM_BUFFER_BYTES {
+                return Err(ProviderError::InvalidResponse(
+                    "Buffer stream mentah penyedia utama melebihi batas maksimum 16 MiB.".into(),
+                ));
+            }
             raw_buf.extend_from_slice(&chunk);
             append_utf8_stream_chunk(&mut raw_buf, &mut line_buf);
+            if line_buf.len() > MAX_STREAM_BUFFER_BYTES {
+                return Err(ProviderError::InvalidResponse(
+                    "Buffer baris stream penyedia utama melebihi batas maksimum 16 MiB.".into(),
+                ));
+            }
 
             let mut stream_done = false;
             while let Some(nl) = line_buf.find('\n') {
@@ -706,6 +717,14 @@ impl ProviderAdapter for PrimaryProvider {
                             }
                             if let Some(delta) = choice.delta.content {
                                 if !delta.is_empty() {
+                                    if full_text.len().saturating_add(delta.len())
+                                        > MAX_STREAM_BUFFER_BYTES
+                                    {
+                                        return Err(ProviderError::InvalidResponse(
+                                            "Respons teks stream penyedia utama melebihi batas maksimum 16 MiB."
+                                                .into(),
+                                        ));
+                                    }
                                     full_text.push_str(&delta);
                                     let _ = delta_tx.send(delta);
                                 }
@@ -740,6 +759,14 @@ impl ProviderAdapter for PrimaryProvider {
                         }
                         if let Some(delta) = choice.delta.content {
                             if !delta.is_empty() {
+                                if full_text.len().saturating_add(delta.len())
+                                    > MAX_STREAM_BUFFER_BYTES
+                                {
+                                    return Err(ProviderError::InvalidResponse(
+                                        "Respons teks stream penyedia utama melebihi batas maksimum 16 MiB."
+                                            .into(),
+                                    ));
+                                }
                                 full_text.push_str(&delta);
                                 let _ = delta_tx.send(delta);
                             }
@@ -774,6 +801,12 @@ impl ProviderAdapter for PrimaryProvider {
                 name: t.name,
                 arguments: args,
             });
+        }
+
+        if full_text.is_empty() && native_tool_calls.is_empty() {
+            return Err(ProviderError::InvalidResponse(
+                "Stream penyedia utama selesai tanpa teks atau pemanggilan tool.".into(),
+            ));
         }
 
         let proposals = extract_proposals(&full_text);
@@ -844,7 +877,10 @@ mod tests {
         let req = ProviderRequest {
             request_ref: "req-big".into(),
             model: ModelRef::new("openai", "gpt-4o-mini"),
-            history: vec![Message::user("Pesan ini lebih dari sepuluh karakter", vec![])],
+            history: vec![Message::user(
+                "Pesan ini lebih dari sepuluh karakter",
+                vec![],
+            )],
             context_files: vec![],
             reasoning_effort: None,
             system_preamble: None,
@@ -866,7 +902,8 @@ mod tests {
             .mount(&server)
             .await;
 
-        let adapter = PrimaryProvider::with_named_config("bangunweb", "k", server.uri(), 50_000).unwrap();
+        let adapter =
+            PrimaryProvider::with_named_config("bangunweb", "k", server.uri(), 50_000).unwrap();
         assert_eq!(adapter.provider_name(), "bangunweb");
 
         let req_with = ProviderRequest {
@@ -986,7 +1023,12 @@ mod tests {
             model: ModelRef::new("openai", "gpt-6.2-sol"),
             history: vec![
                 Message::user("Baca main.rs", vec![]),
-                Message::assistant_with_tools("", res.native_tool_calls.clone(), vec![], "openai:gpt-6.2-sol"),
+                Message::assistant_with_tools(
+                    "",
+                    res.native_tool_calls.clone(),
+                    vec![],
+                    "openai:gpt-6.2-sol",
+                ),
                 Message::tool_result("call_abc", "read_file", "fn main() {}"),
             ],
             context_files: vec![],
@@ -1103,5 +1145,33 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let resp = adapter.send_stream(&req, tx).await.unwrap();
         assert_eq!(resp.text, "Halo dunia");
+    }
+
+    #[tokio::test]
+    async fn send_stream_empty_response_returns_invalid_response() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string("data: [DONE]\n\n"),
+            )
+            .mount(&server)
+            .await;
+
+        let adapter = PrimaryProvider::with_config("key", server.uri(), 50_000).unwrap();
+        let req = ProviderRequest {
+            request_ref: "r-empty".into(),
+            model: ModelRef::new("openai", "gpt-4o-mini"),
+            history: vec![Message::user("halo", vec![])],
+            context_files: vec![],
+            reasoning_effort: None,
+            system_preamble: None,
+            tools: vec![],
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let err = adapter.send_stream(&req, tx).await.unwrap_err();
+        assert!(matches!(err, ProviderError::InvalidResponse(_)));
     }
 }

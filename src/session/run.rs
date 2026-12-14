@@ -107,25 +107,27 @@ impl SessionRunner {
         while split_at > 0 && messages[split_at].role != Role::User {
             split_at -= 1;
         }
-        if split_at == 0 && messages[0].role != Role::User {
-            return 0;
-        }
         if split_at == 0 {
             return 0;
         }
         let older = &messages[..split_at];
         let recent = messages[split_at..].to_vec();
 
-        let mut summary_lines = Vec::with_capacity(older.len() + 1);
-        summary_lines.push(format!(
-            "Ringkasan {} pesan sebelumnya (dipadatkan eksplisit oleh pengguna):",
-            older.len()
-        ));
+        const MAX_SUMMARY_BULLETS: usize = 30;
+        const MAX_SUMMARY_CHARS: usize = 4_000;
+
+        let mut bullets = Vec::with_capacity(older.len());
         for msg in older {
-            if msg.role == Role::System
-                && msg.text.starts_with("Ringkasan ")
-            {
-                summary_lines.push(msg.text.clone());
+            if msg.role == Role::System && msg.text.starts_with("Ringkasan ") {
+                for line in msg.text.lines().skip(1) {
+                    let trimmed = line.trim();
+                    if !trimmed.is_empty()
+                        && !trimmed.starts_with("Ringkasan ")
+                        && !trimmed.starts_with("- (...")
+                    {
+                        bullets.push(trimmed.to_string());
+                    }
+                }
                 continue;
             }
             let preview: String = msg
@@ -136,12 +138,30 @@ impl SessionRunner {
                 .chars()
                 .take(120)
                 .collect();
-            summary_lines.push(format!("- [{}] {}", msg.role.as_str(), preview));
+            bullets.push(format!("- [{}] {}", msg.role.as_str(), preview));
+        }
+
+        let mut summary_lines = Vec::new();
+        summary_lines.push(format!(
+            "Ringkasan {} pesan sebelumnya (dipadatkan eksplisit oleh pengguna):",
+            older.len()
+        ));
+        if bullets.len() > MAX_SUMMARY_BULLETS {
+            let dropped = bullets.len() - MAX_SUMMARY_BULLETS;
+            summary_lines.push(format!("- (... {dropped} entri lama diringkas ...)"));
+            bullets = bullets.split_off(dropped);
+        }
+        summary_lines.extend(bullets);
+
+        let mut summary_text = summary_lines.join("\n");
+        if summary_text.chars().count() > MAX_SUMMARY_CHARS {
+            summary_text = summary_text.chars().take(MAX_SUMMARY_CHARS).collect();
+            summary_text.push_str("\n- (... ringkasan dipotong ...)");
         }
 
         let summary_msg = Message {
             role: Role::System,
-            text: summary_lines.join("\n"),
+            text: summary_text,
             context_paths: Vec::new(),
             proposals: Vec::new(),
             decisions: Vec::new(),
@@ -183,7 +203,8 @@ impl SessionRunner {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        format!("req-{nanos}-{}", self.request_seq)
+        let pid = std::process::id();
+        format!("req-{pid}-{nanos}-{}", self.request_seq)
     }
 
     pub fn preview(&self) -> Result<PayloadPreview, PolicyError> {
@@ -236,10 +257,8 @@ impl SessionRunner {
         }
 
         let snapshots = self.policy.read_all_granted()?;
-        let context_paths: Vec<String> = snapshots
-            .iter()
-            .map(|s| s.relative_path.clone())
-            .collect();
+        let context_paths: Vec<String> =
+            snapshots.iter().map(|s| s.relative_path.clone()).collect();
 
         let user_msg = Message::user(trimmed.to_string(), context_paths);
         let mut outgoing_history = self.history.messages().to_vec();
@@ -442,7 +461,10 @@ mod tests {
             .submit_task(&adapter, "Ubah file ini", &mut signal)
             .await
             .unwrap_err();
-        assert!(matches!(err, SessionError::Provider(ProviderError::Cancelled)));
+        assert!(matches!(
+            err,
+            SessionError::Provider(ProviderError::Cancelled)
+        ));
         assert!(runner.history.is_empty());
         assert_eq!(fs::read_to_string(&file).unwrap(), "asli");
     }
@@ -514,7 +536,10 @@ mod tests {
             .submit_task_streaming(&adapter, "Halo", &mut signal, dtx)
             .await
             .unwrap_err();
-        assert!(matches!(err, SessionError::Provider(ProviderError::Timeout)));
+        assert!(matches!(
+            err,
+            SessionError::Provider(ProviderError::Timeout)
+        ));
     }
 
     #[test]
@@ -549,5 +574,31 @@ mod tests {
         assert_eq!(runner.history.messages()[1].text, "Turn 2");
         assert_eq!(runner.history.messages()[2].role, Role::Assistant);
         assert_eq!(runner.history.messages()[3].role, Role::Tool);
+    }
+
+    #[test]
+    fn repeated_compact_history_bounds_summary_and_request_ref_includes_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+
+        let r1 = runner.next_request_ref();
+        let pid_prefix = format!("req-{}-", std::process::id());
+        assert!(r1.starts_with(&pid_prefix), "expected pid prefix in {r1}");
+
+        for round in 0..25 {
+            for j in 0..4 {
+                runner.history.push_user(
+                    format!("Round {round} message {j} with some detail"),
+                    vec![],
+                );
+            }
+            runner.compact_history(2);
+        }
+
+        let summary = &runner.history.messages()[0].text;
+        assert_eq!(summary.matches("Ringkasan ").count(), 1);
+        assert!(summary.lines().count() <= 33);
+        assert!(summary.chars().count() <= 4_100);
     }
 }

@@ -49,9 +49,7 @@ pub(crate) fn set_secret_overlay(key: &str, value: &str) {
 use crate::extensions::mcp::{
     featured_mcp_marketplace, McpMarketplaceEntry, McpServerConfig, McpToolInfo,
 };
-use crate::extensions::oauth::{
-    resolve_valid_oauth_token_from, OAuthTokenRecord, OAuthTokenStore,
-};
+use crate::extensions::oauth::{resolve_valid_oauth_token_from, OAuthTokenRecord, OAuthTokenStore};
 use crate::extensions::plugins::{
     discover_installed_plugins, featured_plugin_catalog, install_plugin, uninstall_plugin,
     InstalledPlugin, PluginManifest,
@@ -84,8 +82,7 @@ fn backfill_curated_mcp_defaults(
         }
     }
     if server.id == "sqlite" {
-        if let crate::extensions::mcp::McpTransport::Stdio { command, args } =
-            &mut server.transport
+        if let crate::extensions::mcp::McpTransport::Stdio { command, args } = &mut server.transport
         {
             if command == "uvx" && args.first().map(String::as_str) == Some("mcp-server-sqlite") {
                 *command = "npx".into();
@@ -160,7 +157,10 @@ impl ExtensionManager {
             Ok(raw) => match serde_json::from_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(_) => {
-                    let _ = fs::copy(&state_path, config_dir.join("extensions_state.json.corrupt.bak"));
+                    let _ = fs::copy(
+                        &state_path,
+                        config_dir.join("extensions_state.json.corrupt.bak"),
+                    );
                     ExtensionEnableState::default()
                 }
             },
@@ -242,7 +242,10 @@ impl ExtensionManager {
             }
         }
         for s in &mut discovered {
-            if matches!(s.origin, skills::SkillOrigin::Global) {
+            if matches!(
+                s.origin,
+                skills::SkillOrigin::Global | skills::SkillOrigin::Project
+            ) {
                 s.enabled = self.enabled_skills.contains(&s.id);
             }
         }
@@ -365,11 +368,7 @@ impl ExtensionManager {
             .expect("just installed")
     }
 
-    pub fn add_custom_mcp(
-        &mut self,
-        cfg: McpServerConfig,
-        secret_env_pairs: &[(String, String)],
-    ) {
+    pub fn add_custom_mcp(&mut self, cfg: McpServerConfig, secret_env_pairs: &[(String, String)]) {
         self.write_secret_envs(secret_env_pairs);
         if let Some(existing) = self.mcp_servers.iter_mut().find(|s| s.id == cfg.id) {
             *existing = cfg;
@@ -402,7 +401,11 @@ impl ExtensionManager {
         if let Some(srv) = self.mcp_servers.iter_mut().find(|s| s.id == id) {
             srv.discovered_tools = tools;
             let _ = self.save_mcp_json();
-        } else if let Some(mut srv) = self.effective_mcp_servers().into_iter().find(|s| s.id == id) {
+        } else if let Some(mut srv) = self
+            .effective_mcp_servers()
+            .into_iter()
+            .find(|s| s.id == id)
+        {
             srv.discovered_tools = tools;
             self.mcp_servers.push(srv);
             let _ = self.save_mcp_json();
@@ -421,7 +424,10 @@ impl ExtensionManager {
             .into_iter()
             .find(|p| p.id == plugin_id)
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::NotFound, "Plugin tidak ditemukan di katalog")
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "Plugin tidak ditemukan di katalog",
+                )
             })?;
         let plugins_dir = self.config_dir.join("plugins");
         install_plugin(&plugins_dir, &manifest)?;
@@ -452,6 +458,15 @@ impl ExtensionManager {
             let mut changed = false;
             for srv in &mut self.mcp_servers {
                 if bundled_mcp_ids.contains(&srv.id) {
+                    if !now_enabled
+                        && self.plugins.iter().any(|p| {
+                            p.manifest.id != plugin_id
+                                && self.enabled_plugins.contains(&p.manifest.id)
+                                && p.manifest.mcp_servers.iter().any(|m| m.id == srv.id)
+                        })
+                    {
+                        continue;
+                    }
                     srv.enabled = now_enabled;
                     changed = true;
                 }
@@ -476,14 +491,30 @@ impl ExtensionManager {
             .plugins
             .iter()
             .find(|p| p.manifest.id == plugin_id)
-            .map(|p| p.manifest.mcp_servers.iter().map(|m| m.id.clone()).collect())
+            .map(|p| {
+                p.manifest
+                    .mcp_servers
+                    .iter()
+                    .map(|m| m.id.clone())
+                    .collect()
+            })
             .unwrap_or_default();
         let plugins_dir = self.config_dir.join("plugins");
         uninstall_plugin(&plugins_dir, plugin_id)?;
         self.enabled_plugins.remove(plugin_id);
         if !bundled_mcp_ids.is_empty() {
+            let still_used_by_other_plugin: HashSet<String> = self
+                .plugins
+                .iter()
+                .filter(|p| {
+                    p.manifest.id != plugin_id && self.enabled_plugins.contains(&p.manifest.id)
+                })
+                .flat_map(|p| p.manifest.mcp_servers.iter().map(|m| m.id.clone()))
+                .collect();
             let before = self.mcp_servers.len();
-            self.mcp_servers.retain(|s| !bundled_mcp_ids.contains(&s.id));
+            self.mcp_servers.retain(|s| {
+                !bundled_mcp_ids.contains(&s.id) || still_used_by_other_plugin.contains(&s.id)
+            });
             if self.mcp_servers.len() != before {
                 let _ = self.save_mcp_json();
             }
@@ -637,7 +668,9 @@ impl ExtensionManager {
                     let desc: String = s.description.chars().take(200).collect();
                     let line = format!("- {} ({}): {}\n", s_name, s.origin.label(), desc);
                     if block.len() + line.len() > MAX_SKILLS_PREAMBLE_CHARS {
-                        block.push_str("- ... (skill lainnya diringkas untuk menjaga batas konteks)\n");
+                        block.push_str(
+                            "- ... (skill lainnya diringkas untuk menjaga batas konteks)\n",
+                        );
                         break;
                     }
                     block.push_str(&line);
@@ -665,7 +698,9 @@ impl ExtensionManager {
                     entry.push_str(&format!("  Tools: {}\n", tool_names.join(", ")));
                 }
                 if block.len() + entry.len() > MAX_MCP_PREAMBLE_CHARS {
-                    block.push_str("- ... (server MCP lainnya diringkas untuk menjaga batas konteks)\n");
+                    block.push_str(
+                        "- ... (server MCP lainnya diringkas untuk menjaga batas konteks)\n",
+                    );
                     break;
                 }
                 block.push_str(&entry);
@@ -735,9 +770,16 @@ impl ExtensionManager {
     }
 }
 
-pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8], secret_mode: bool) -> std::io::Result<()> {
+pub(crate) fn atomic_write_file(
+    path: &Path,
+    bytes: &[u8],
+    secret_mode: bool,
+) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "Path tidak memiliki parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Path tidak memiliki parent",
+        )
     })?;
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
@@ -805,9 +847,7 @@ fn unique_native_mcp_tool_name(
 }
 
 pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::io::Result<()> {
-    if key.is_empty()
-        || key.contains(['=', '\0', '\r', '\n'])
-        || value.contains(['\0', '\r', '\n'])
+    if key.is_empty() || key.contains(['=', '\0', '\r', '\n']) || value.contains(['\0', '\r', '\n'])
     {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -873,8 +913,8 @@ pub struct WebSyncSummary {
 }
 
 pub fn save_web_sync_config(config_dir: &Path, cfg: &WebSyncConfig) -> std::io::Result<()> {
-    let json = serde_json::to_string_pretty(cfg)
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
+    let json =
+        serde_json::to_string_pretty(cfg).map_err(|e| std::io::Error::other(e.to_string()))?;
     let protected = oauth::protect_secret_bytes(json.as_bytes())?;
     atomic_write_file(&config_dir.join("web_sync.json"), &protected, true)
 }
@@ -912,7 +952,9 @@ fn is_safe_web_url(url: &str) -> bool {
 fn validate_web_sync_base_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if !is_safe_web_url(trimmed) {
-        return Err("URL web Dalang harus menggunakan HTTPS (atau localhost untuk pengujian).".into());
+        return Err(
+            "URL web Dalang harus menggunakan HTTPS (atau localhost untuk pengujian).".into(),
+        );
     }
     Ok(trimmed.to_string())
 }
@@ -931,7 +973,10 @@ pub async fn verify_web_login_details(base_url: &str, token: &str) -> Result<Web
         .await
         .map_err(|e| format!("Gagal terhubung ke {base}: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("Server menolak autentikasi (HTTP {}).", resp.status().as_u16()));
+        return Err(format!(
+            "Server menolak autentikasi (HTTP {}).",
+            resp.status().as_u16()
+        ));
     }
     let body: serde_json::Value = resp
         .json()
@@ -988,7 +1033,7 @@ where
         .local_addr()
         .map_err(|e| format!("Gagal membaca port lokal: {e}"))?
         .port();
-    let state = oauth::generate_state();
+    let state = oauth::generate_state()?;
     let auth_url = format!(
         "{base}/api/auth/google/start?cli_port={port}&cli_state={}",
         oauth::percent_encode(&state)
@@ -1175,7 +1220,12 @@ pub async fn sync_plugins_from_web(
 
     for item in payload.plugins {
         if item.personal {
-            if let Some(ep) = item.endpoint.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(ep) = item
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if (item.kind == "mcp" || item.kind == "plugin") && is_safe_web_url(ep) {
                     if mgr.is_mcp_installed(&item.id) {
                         summary.skipped.push(item.id);
@@ -1212,7 +1262,12 @@ pub async fn sync_plugins_from_web(
                     let desc = item
                         .summary
                         .unwrap_or_else(|| format!("Personal web skill ({ep})"));
-                    let body = format!("# {}\n\n{}\n\nReferensi: {}\n", item.name.unwrap_or_else(|| slug.to_string()), desc, ep);
+                    let body = format!(
+                        "# {}\n\n{}\n\nReferensi: {}\n",
+                        item.name.unwrap_or_else(|| slug.to_string()),
+                        desc,
+                        ep
+                    );
                     if mgr.create_skill(slug, &desc, &body).is_ok() {
                         summary.installed_plugins.push(format!("skill:{slug}"));
                     } else {
@@ -1312,7 +1367,8 @@ mod tests {
         assert!(env_raw.contains("GITHUB_PERSONAL_ACCESS_TOKEN=ghp_secret_never_in_json"));
 
         mgr.install_catalog_plugin("security-hardening").unwrap();
-        mgr.create_skill("my-lint", "Cek lint", "Selalu jalankan clippy.").unwrap();
+        mgr.create_skill("my-lint", "Cek lint", "Selalu jalankan clippy.")
+            .unwrap();
 
         let (mcps, plugins, skills) = mgr.active_counts();
         assert_eq!(mcps, 1);
@@ -1377,7 +1433,9 @@ mod tests {
         );
 
         let defs = mgr.native_mcp_tool_definitions();
-        assert!(defs.iter().any(|d| d.name == "mcp__context7__resolve-library-id"));
+        assert!(defs
+            .iter()
+            .any(|d| d.name == "mcp__context7__resolve-library-id"));
         let reloaded = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
         assert!(reloaded
             .native_mcp_tool_definitions()
@@ -1498,7 +1556,10 @@ mod tests {
     fn secret_overlay_overrides_process_env() {
         let key = "DALANG_TEST_OVERLAY_PRECEDENCE_KEY";
         set_secret_overlay(key, "new-rotated-secret");
-        assert_eq!(resolve_secret_env(key).as_deref(), Some("new-rotated-secret"));
+        assert_eq!(
+            resolve_secret_env(key).as_deref(),
+            Some("new-rotated-secret")
+        );
     }
 
     #[tokio::test]
@@ -1551,5 +1612,142 @@ mod tests {
         assert!(cfg.google_linked);
         assert_eq!(cfg.token, "web_sess_abc");
         assert_eq!(cfg.email.as_deref(), Some("dev@example.com"));
+    }
+
+    #[test]
+    fn project_skills_can_be_toggled_enabled_and_injected_in_preamble() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let proj_dir = tempfile::tempdir().unwrap();
+        let dalang_skill = proj_dir
+            .path()
+            .join(".dalang")
+            .join("skills")
+            .join("proj-a");
+        let agents_skill = proj_dir
+            .path()
+            .join(".agents")
+            .join("skills")
+            .join("proj-b");
+        fs::create_dir_all(&dalang_skill).unwrap();
+        fs::create_dir_all(&agents_skill).unwrap();
+        fs::write(
+            dalang_skill.join("SKILL.md"),
+            "---\nname: Project Skill A\ndescription: Skill A\n---\nIkuti aturan A.",
+        )
+        .unwrap();
+        fs::write(
+            agents_skill.join("SKILL.md"),
+            "---\nname: Project Skill B\ndescription: Skill B\n---\nIkuti aturan B.",
+        )
+        .unwrap();
+
+        let mut mgr = ExtensionManager::load_from(
+            cfg_dir.path().to_path_buf(),
+            Some(proj_dir.path().to_path_buf()),
+            vec![],
+        );
+        assert_eq!(mgr.skills.len(), 2);
+        assert!(mgr.skills.iter().all(|s| !s.enabled));
+
+        assert_eq!(mgr.toggle_skill("proj-a"), Some(true));
+        assert!(
+            mgr.skills
+                .iter()
+                .find(|s| s.id == "proj-a")
+                .unwrap()
+                .enabled
+        );
+        assert!(mgr.enable_skill_by_name("Project Skill B"));
+        assert!(
+            mgr.skills
+                .iter()
+                .find(|s| s.id == "proj-b")
+                .unwrap()
+                .enabled
+        );
+
+        let preamble = mgr.build_system_preamble().unwrap();
+        assert!(preamble.contains("Ikuti aturan A."));
+        assert!(preamble.contains("Ikuti aturan B."));
+
+        // Reloading from disk preserves enabled state for project skills.
+        let reloaded = ExtensionManager::load_from(
+            cfg_dir.path().to_path_buf(),
+            Some(proj_dir.path().to_path_buf()),
+            vec![],
+        );
+        assert!(reloaded.skills.iter().all(|s| s.enabled));
+    }
+
+    #[test]
+    fn toggle_and_uninstall_plugin_preserves_shared_mcp_from_other_enabled_plugin() {
+        let cfg_dir = tempfile::tempdir().unwrap();
+        let plugins_dir = cfg_dir.path().join("plugins");
+        let shared_mcp = McpServerConfig {
+            id: "shared-mcp".into(),
+            name: "Shared MCP".into(),
+            description: "Shared".into(),
+            category: "Dev".into(),
+            transport: crate::extensions::mcp::McpTransport::Http {
+                url: "https://example.com/mcp".into(),
+            },
+            required_env: vec![],
+            oauth: None,
+            enabled: true,
+            discovered_tools: vec![],
+        };
+        let p1 = PluginManifest {
+            id: "plugin-one".into(),
+            name: "Plugin One".into(),
+            version: "1.0.0".into(),
+            category: "Dev".into(),
+            description: "One".into(),
+            mcp_servers: vec![shared_mcp.clone()],
+            skills: vec![],
+            oauth: None,
+        };
+        let p2 = PluginManifest {
+            id: "plugin-two".into(),
+            name: "Plugin Two".into(),
+            version: "1.0.0".into(),
+            category: "Dev".into(),
+            description: "Two".into(),
+            mcp_servers: vec![shared_mcp.clone()],
+            skills: vec![],
+            oauth: None,
+        };
+        install_plugin(&plugins_dir, &p1).unwrap();
+        install_plugin(&plugins_dir, &p2).unwrap();
+
+        let mut mgr = ExtensionManager::load_from(cfg_dir.path().to_path_buf(), None, vec![]);
+        mgr.add_custom_mcp(shared_mcp, &[]);
+        assert_eq!(mgr.toggle_plugin("plugin-one"), Some(true));
+        assert_eq!(mgr.toggle_plugin("plugin-two"), Some(true));
+
+        // Disabling plugin-one must NOT disable shared-mcp while plugin-two is still enabled.
+        assert_eq!(mgr.toggle_plugin("plugin-one"), Some(false));
+        assert!(
+            mgr.mcp_servers
+                .iter()
+                .find(|s| s.id == "shared-mcp")
+                .unwrap()
+                .enabled
+        );
+
+        // Uninstalling plugin-one must NOT delete shared-mcp while plugin-two is still enabled.
+        mgr.uninstall_plugin("plugin-one").unwrap();
+        assert!(mgr.mcp_servers.iter().any(|s| s.id == "shared-mcp"));
+
+        // Disabling and uninstalling the last plugin disables and removes shared-mcp.
+        assert_eq!(mgr.toggle_plugin("plugin-two"), Some(false));
+        assert!(
+            !mgr.mcp_servers
+                .iter()
+                .find(|s| s.id == "shared-mcp")
+                .unwrap()
+                .enabled
+        );
+        mgr.uninstall_plugin("plugin-two").unwrap();
+        assert!(!mgr.mcp_servers.iter().any(|s| s.id == "shared-mcp"));
     }
 }

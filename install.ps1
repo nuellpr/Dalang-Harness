@@ -1,11 +1,19 @@
 # Dalang Harness Windows Installer (downloads prebuilt binary + verifies SHA-256)
+param(
+    [string]$Version = "latest"
+)
 $ErrorActionPreference = "Stop"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $Repo = "nuellpr/Dalang-Harness"
 $Target = "x86_64-pc-windows-msvc"
 $ArchiveName = "dalang-$Target.zip"
-$BaseUrl = "https://github.com/$Repo/releases/latest/download"
+if ([string]::IsNullOrWhiteSpace($Version) -or $Version -eq "latest") {
+    $BaseUrl = "https://github.com/$Repo/releases/latest/download"
+} else {
+    $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
+    $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
+}
 $InstallDir = Join-Path $env:LOCALAPPDATA "dalang\bin"
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("dalang-install-" + [Guid]::NewGuid().ToString("N"))
@@ -19,7 +27,7 @@ try {
     Invoke-WebRequest -Uri "$BaseUrl/$ArchiveName" -OutFile $ZipPath -UseBasicParsing
     Invoke-WebRequest -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath -UseBasicParsing
 
-    $ExpectedLine = Get-Content $SumsPath | Where-Object { $_ -match ([regex]::Escape($ArchiveName) + '$') } | Select-Object -First 1
+    $ExpectedLine = Get-Content $SumsPath | Where-Object { $_ -match ('^[0-9a-fA-F]{64}\s+\*?' + [regex]::Escape($ArchiveName) + '$') } | Select-Object -First 1
     if (-not $ExpectedLine) {
         throw "Checksum untuk $ArchiveName tidak ditemukan di SHA256SUMS.txt."
     }
@@ -38,7 +46,18 @@ try {
         throw "Binary dalang.exe tidak ditemukan di dalam arsip."
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    Copy-Item -Path $BinSrc -Destination (Join-Path $InstallDir "dalang.exe") -Force
+    $DestBin = Join-Path $InstallDir "dalang.exe"
+    $OldBin = Join-Path $InstallDir "dalang.exe.old"
+    $StageBin = Join-Path $InstallDir ("dalang.exe.tmp." + [Guid]::NewGuid().ToString("N"))
+    Copy-Item -Path $BinSrc -Destination $StageBin -Force
+    if (Test-Path $OldBin) {
+        Remove-Item -Path $OldBin -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path $DestBin) {
+        Move-Item -Path $DestBin -Destination $OldBin -Force
+    }
+    Move-Item -Path $StageBin -Destination $DestBin -Force
+    Remove-Item -Path $OldBin -Force -ErrorAction SilentlyContinue
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
     if (-not $UserPath) { $UserPath = "" }

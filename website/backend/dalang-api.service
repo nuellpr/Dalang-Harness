@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=www-data
-Group=www-data
+User=dalang-api
+Group=dalang-api
 WorkingDirectory=/opt/dalang-web
 Environment=DALANG_API_HOST=127.0.0.1
 Environment=DALANG_API_PORT=8787

@@ -75,8 +75,8 @@ impl PricingTable {
         }
 
         let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let map: HashMap<String, PricingOverrideEntry> =
-            serde_json::from_str(&raw).map_err(|e| format!("Format pricing.json tidak valid: {e}"))?;
+        let map: HashMap<String, PricingOverrideEntry> = serde_json::from_str(&raw)
+            .map_err(|e| format!("Format pricing.json tidak valid: {e}"))?;
         let mut applied = 0usize;
         for (model_ref, entry) in map {
             let input = entry.input_micro_usd_per_million.or_else(|| {
@@ -188,21 +188,37 @@ impl<'a> UsageMeter<'a> {
         Ok(())
     }
 
-    /// Partially updates project budget and/or warning percentage without clearing omitted fields.
+    /// Atomically updates project budget and/or warning percentage without clearing omitted fields.
     pub fn update_project_budget(
         &self,
         project_id: i64,
         budget_micro_usd: Option<i64>,
         warn_pct: Option<u8>,
     ) -> Result<(), StoreError> {
-        let (cur_budget, cur_warn): (Option<i64>, Option<i64>) = self.store.conn().query_row(
-            "SELECT budget_micro_usd, warn_pct FROM project WHERE id = ?1",
-            params![project_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+        if let Some(b) = budget_micro_usd {
+            if b <= 0 {
+                return Err(StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Anggaran proyek harus lebih besar dari 0",
+                )));
+            }
+        }
+        if let Some(w) = warn_pct {
+            if !(1..=100).contains(&w) {
+                return Err(StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Ambang peringatan anggaran harus antara 1% dan 100%",
+                )));
+            }
+        }
+        self.store.conn().execute(
+            "UPDATE project
+             SET budget_micro_usd = COALESCE(?1, budget_micro_usd),
+                 warn_pct = COALESCE(?2, warn_pct)
+             WHERE id = ?3",
+            params![budget_micro_usd, warn_pct.map(i64::from), project_id],
         )?;
-        let next_budget = budget_micro_usd.or(cur_budget);
-        let next_warn = warn_pct.or_else(|| cur_warn.and_then(|v| u8::try_from(v).ok()));
-        self.set_project_budget(project_id, next_budget, next_warn)
+        Ok(())
     }
 
     /// Inserts a usage event deduplicated by `request_ref`. Duplicate IDs are ignored and do not
@@ -223,8 +239,12 @@ impl<'a> UsageMeter<'a> {
                 session_id,
                 request_ref,
                 model_ref,
-                usage.input_tokens.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
-                usage.output_tokens.map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+                usage
+                    .input_tokens
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
+                usage
+                    .output_tokens
+                    .map(|v| i64::try_from(v).unwrap_or(i64::MAX)),
                 estimated,
             ],
         )?;
@@ -306,21 +326,16 @@ impl<'a> UsageMeter<'a> {
                 ))
             },
         );
-        let (arch_known, arch_events, arch_unknown, arch_in, arch_out): (
-            i64,
-            i64,
-            i64,
-            i64,
-            i64,
-        ) = match arch_res {
-            Ok(vals) => vals,
-            Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
-                if msg.contains("no such table") =>
-            {
-                (0, 0, 0, 0, 0)
-            }
-            Err(err) => return Err(err.into()),
-        };
+        let (arch_known, arch_events, arch_unknown, arch_in, arch_out): (i64, i64, i64, i64, i64) =
+            match arch_res {
+                Ok(vals) => vals,
+                Err(rusqlite::Error::SqliteFailure(_, Some(msg)))
+                    if msg.contains("no such table") =>
+                {
+                    (0, 0, 0, 0, 0)
+                }
+                Err(err) => return Err(err.into()),
+            };
 
         tx.commit()?;
 
@@ -421,7 +436,50 @@ mod tests {
             input_tokens: Some(1_000_000),
             output_tokens: Some(1_000_000),
         };
-        assert_eq!(table.estimate_micro_usd("openai:gpt-4o-mini", usage), Some(1_250_000));
-        assert_eq!(table.estimate_micro_usd("custom:my-model", usage), Some(2_500_000));
+        assert_eq!(
+            table.estimate_micro_usd("openai:gpt-4o-mini", usage),
+            Some(1_250_000)
+        );
+        assert_eq!(
+            table.estimate_micro_usd("custom:my-model", usage),
+            Some(2_500_000)
+        );
+    }
+
+    #[test]
+    fn update_project_budget_is_atomic_and_preserves_omitted_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = crate::context::policy::ContextPolicy::new(dir.path()).unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let runner = crate::session::run::SessionRunner::new(
+            crate::provider::ModelRef::new("openai", "gpt-4o-mini"),
+            policy,
+        );
+        let meta = store.save_session(&runner, None).unwrap();
+        let meter = UsageMeter::new(&store, PricingTable::with_defaults()).unwrap();
+
+        meter
+            .update_project_budget(meta.project_id, Some(2_000_000), Some(75))
+            .unwrap();
+        meter
+            .update_project_budget(meta.project_id, None, Some(90))
+            .unwrap();
+        let s1 = meter.project_summary(meta.project_id).unwrap();
+        assert_eq!(s1.budget_micro_usd, Some(2_000_000));
+        assert_eq!(s1.warn_pct, Some(90));
+
+        meter
+            .update_project_budget(meta.project_id, Some(5_000_000), None)
+            .unwrap();
+        let s2 = meter.project_summary(meta.project_id).unwrap();
+        assert_eq!(s2.budget_micro_usd, Some(5_000_000));
+        assert_eq!(s2.warn_pct, Some(90));
+
+        assert!(meter
+            .update_project_budget(meta.project_id, Some(0), None)
+            .is_err());
+        assert!(meter
+            .update_project_budget(meta.project_id, None, Some(101))
+            .is_err());
     }
 }

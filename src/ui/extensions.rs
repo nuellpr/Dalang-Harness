@@ -40,7 +40,7 @@ impl ExtensionsTab {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ExtensionsModal {
     EnvSecretPrompt {
         entry: Box<McpMarketplaceEntry>,
@@ -65,13 +65,68 @@ pub enum ExtensionsModal {
     },
 }
 
+impl std::fmt::Debug for ExtensionsModal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EnvSecretPrompt {
+                entry,
+                missing_vars,
+                idx,
+                collected,
+                current_input: _,
+            } => {
+                let collected_keys: Vec<&str> = collected.iter().map(|(k, _)| k.as_str()).collect();
+                f.debug_struct("EnvSecretPrompt")
+                    .field("entry", entry)
+                    .field("missing_vars", missing_vars)
+                    .field("idx", idx)
+                    .field("collected_keys", &collected_keys)
+                    .field("current_input", &"[REDACTED]")
+                    .finish()
+            }
+            Self::NewCustomMcp {
+                field_idx,
+                name,
+                transport_kind,
+                target,
+                env_var,
+                env_val: _,
+            } => f
+                .debug_struct("NewCustomMcp")
+                .field("field_idx", field_idx)
+                .field("name", name)
+                .field("transport_kind", transport_kind)
+                .field("target", target)
+                .field("env_var", env_var)
+                .field("env_val", &"[REDACTED]")
+                .finish(),
+            Self::NewSkill {
+                field_idx,
+                slug,
+                description,
+                instructions,
+            } => f
+                .debug_struct("NewSkill")
+                .field("field_idx", field_idx)
+                .field("slug", slug)
+                .field("description", description)
+                .field("instructions", instructions)
+                .finish(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtensionsAction {
     None,
     Close,
     SyncPreamble(String),
-    SearchOnlineRegistry { query: String },
-    ProbeMcpServer { server: McpServerConfig },
+    SearchOnlineRegistry {
+        query: String,
+    },
+    ProbeMcpServer {
+        server: McpServerConfig,
+    },
     StartOAuthLogin {
         label: String,
         oauth: OAuthConfig,
@@ -95,6 +150,30 @@ struct PluginRow {
     mcp_count: usize,
     skill_count: usize,
     oauth: Option<OAuthConfig>,
+    oauth_resource_url: Option<String>,
+}
+
+fn plugin_oauth_resource_url(
+    servers: &[McpServerConfig],
+    oauth: Option<&OAuthConfig>,
+) -> Option<String> {
+    if let Some(pid) = oauth.map(|o| o.provider_id.as_str()) {
+        if let Some(url) = servers.iter().find_map(|m| {
+            let matches = m.id == pid || m.oauth.as_ref().is_some_and(|o| o.provider_id == pid);
+            if matches {
+                if let McpTransport::Http { url } = &m.transport {
+                    return Some(url.clone());
+                }
+            }
+            None
+        }) {
+            return Some(url);
+        }
+    }
+    servers.iter().find_map(|m| match &m.transport {
+        McpTransport::Http { url } => Some(url.clone()),
+        _ => None,
+    })
 }
 
 struct SkillRow {
@@ -180,6 +259,8 @@ impl ExtensionsViewState {
     fn combined_plugins(&self, mgr: &ExtensionManager) -> Vec<PluginRow> {
         let mut items = Vec::new();
         for p in &mgr.plugins {
+            let oauth_resource_url =
+                plugin_oauth_resource_url(&p.manifest.mcp_servers, p.manifest.oauth.as_ref());
             items.push(PluginRow {
                 id: p.manifest.id.clone(),
                 name: p.manifest.name.clone(),
@@ -190,10 +271,13 @@ impl ExtensionsViewState {
                 mcp_count: p.manifest.mcp_servers.len(),
                 skill_count: p.manifest.skills.len(),
                 oauth: p.manifest.oauth.clone(),
+                oauth_resource_url,
             });
         }
         for cat in mgr.plugin_catalog() {
             if !items.iter().any(|x| x.id == cat.id) {
+                let oauth_resource_url =
+                    plugin_oauth_resource_url(&cat.mcp_servers, cat.oauth.as_ref());
                 items.push(PluginRow {
                     id: cat.id,
                     name: cat.name,
@@ -204,6 +288,7 @@ impl ExtensionsViewState {
                     mcp_count: cat.mcp_servers.len(),
                     skill_count: cat.skills.len(),
                     oauth: cat.oauth,
+                    oauth_resource_url,
                 });
             }
         }
@@ -271,6 +356,55 @@ impl ExtensionsViewState {
             ExtensionsTab::McpInstalled => self.filtered_installed_mcps(mgr).len(),
             ExtensionsTab::Plugins => self.combined_plugins(mgr).len(),
             ExtensionsTab::Skills => self.combined_skills(mgr).len(),
+        }
+    }
+
+    pub fn handle_paste(&mut self, text: &str) {
+        let single_line: String = text
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect();
+        if let Some(modal) = &mut self.modal {
+            match modal {
+                ExtensionsModal::EnvSecretPrompt { current_input, .. } => {
+                    current_input.push_str(&single_line);
+                }
+                ExtensionsModal::NewCustomMcp {
+                    field_idx,
+                    name,
+                    target,
+                    env_var,
+                    env_val,
+                    ..
+                } => match *field_idx {
+                    0 => name.push_str(&single_line),
+                    1 => {}
+                    2 => target.push_str(&single_line),
+                    3 => env_var.push_str(&single_line),
+                    _ => env_val.push_str(&single_line),
+                },
+                ExtensionsModal::NewSkill {
+                    field_idx,
+                    slug,
+                    description,
+                    instructions,
+                } => match *field_idx {
+                    0 => slug.push_str(&single_line),
+                    1 => description.push_str(&single_line),
+                    _ => {
+                        let normalized = text
+                            .replace("\r\n", "\n")
+                            .replace('\r', "\n")
+                            .replace('\0', "");
+                        instructions.push_str(&normalized);
+                    }
+                },
+            }
+            return;
+        }
+        if self.loading_label.is_none() && !single_line.is_empty() {
+            self.filter.push_str(&single_line);
+            self.cursor = 0;
         }
     }
 
@@ -459,7 +593,9 @@ impl ExtensionsViewState {
                 return self.handle_primary_toggle(mgr, false)
             }
             KeyCode::Enter => return self.handle_primary_toggle(mgr, true),
-            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            KeyCode::Char(c)
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 self.filter.push(c);
                 self.cursor = 0;
             }
@@ -484,7 +620,11 @@ impl ExtensionsViewState {
                         let msg = format!(
                             "MCP '{}' {}.",
                             entry.name,
-                            if enabled { "diaktifkan" } else { "dinonaktifkan" }
+                            if enabled {
+                                "diaktifkan"
+                            } else {
+                                "dinonaktifkan"
+                            }
                         );
                         self.notice = Some(msg.clone());
                         return ExtensionsAction::SyncPreamble(msg);
@@ -558,7 +698,11 @@ impl ExtensionsViewState {
                     let msg = format!(
                         "MCP '{}' {}.",
                         srv.name,
-                        if enabled { "diaktifkan" } else { "dinonaktifkan" }
+                        if enabled {
+                            "diaktifkan"
+                        } else {
+                            "dinonaktifkan"
+                        }
                     );
                     self.notice = Some(msg.clone());
                     return ExtensionsAction::SyncPreamble(msg);
@@ -578,14 +722,17 @@ impl ExtensionsViewState {
                         if !mgr.is_oauth_connected(&oauth.provider_id) {
                             let label = item.name.clone();
                             let plugin_id = item.id.clone();
-                            self.loading_label = Some(format!(
-                                "Menunggu login OAuth '{}' di browser...",
-                                label
-                            ));
+                            let resource_url = if oauth.authorize_url.is_none() {
+                                item.oauth_resource_url.clone()
+                            } else {
+                                None
+                            };
+                            self.loading_label =
+                                Some(format!("Menunggu login OAuth '{}' di browser...", label));
                             return ExtensionsAction::StartOAuthLogin {
                                 label,
                                 oauth,
-                                resource_url: None,
+                                resource_url,
                                 install_mcp: None,
                                 install_plugin_id: Some(plugin_id),
                             };
@@ -643,7 +790,11 @@ impl ExtensionsViewState {
                     let msg = format!(
                         "Skill '{}' {}.",
                         item.name,
-                        if now { "aktif di sesi" } else { "dinonaktifkan" }
+                        if now {
+                            "aktif di sesi"
+                        } else {
+                            "dinonaktifkan"
+                        }
                     );
                     self.notice = Some(msg.clone());
                     return ExtensionsAction::SyncPreamble(msg);
@@ -668,7 +819,10 @@ impl ExtensionsViewState {
                 Some((e.name, oauth, res_url))
             }
             ExtensionsTab::McpInstalled => {
-                let m = self.filtered_installed_mcps(mgr).get(self.cursor).cloned()?;
+                let m = self
+                    .filtered_installed_mcps(mgr)
+                    .get(self.cursor)
+                    .cloned()?;
                 let oauth = m.oauth?;
                 let res_url = match m.transport {
                     McpTransport::Http { url } => Some(url),
@@ -680,7 +834,12 @@ impl ExtensionsViewState {
                 let plugins = self.combined_plugins(mgr);
                 let p = plugins.get(self.cursor)?;
                 let oauth = p.oauth.clone()?;
-                Some((p.name.clone(), oauth, None))
+                let res_url = if oauth.authorize_url.is_none() {
+                    p.oauth_resource_url.clone()
+                } else {
+                    None
+                };
+                Some((p.name.clone(), oauth, res_url))
             }
             ExtensionsTab::Skills => {
                 let skills = self.combined_skills(mgr);
@@ -737,7 +896,9 @@ impl ExtensionsViewState {
                     }
                     self.modal = Some(modal);
                 }
-                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                KeyCode::Char(c)
+                    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     current_input.push(c);
                     self.modal = Some(modal);
                 }
@@ -843,7 +1004,9 @@ impl ExtensionsViewState {
                     };
                     self.modal = Some(modal);
                 }
-                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                KeyCode::Char(c)
+                    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     match *field_idx {
                         0 => name.push(c),
                         1 => {
@@ -917,7 +1080,9 @@ impl ExtensionsViewState {
                         }
                     }
                 }
-                KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                KeyCode::Char(c)
+                    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     match *field_idx {
                         0 => slug.push(c),
                         1 => description.push(c),
@@ -963,9 +1128,15 @@ pub fn render_extensions_panel(
         }
     };
     let tabs_line = Line::from(vec![
-        tab_span(ExtensionsTab::McpMarket, format!("[1] MCP Market ({market_cnt})")),
+        tab_span(
+            ExtensionsTab::McpMarket,
+            format!("[1] MCP Market ({market_cnt})"),
+        ),
         Span::raw("  "),
-        tab_span(ExtensionsTab::McpInstalled, format!("[2] MCP Aktif ({mcp_cnt})")),
+        tab_span(
+            ExtensionsTab::McpInstalled,
+            format!("[2] MCP Aktif ({mcp_cnt})"),
+        ),
         Span::raw("  "),
         tab_span(ExtensionsTab::Plugins, format!("[3] Plugins ({plug_cnt})")),
         Span::raw("  "),
@@ -990,9 +1161,7 @@ pub fn render_extensions_panel(
             Line::from(""),
             Line::from(Span::styled(
                 format!("  {spin} {loading}"),
-                Style::default()
-                    .fg(FLAME_GOLD)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
             )),
         ])
         .block(
@@ -1027,7 +1196,11 @@ pub fn render_extensions_panel(
                 .map(|(idx, e)| {
                     let prefix = if idx == state.cursor { "▸ " } else { "  " };
                     let installed = mgr.is_mcp_installed(&e.id);
-                    let badge = if installed { "[TERPASANG]" } else { "[PASANG]   " };
+                    let badge = if installed {
+                        "[TERPASANG]"
+                    } else {
+                        "[PASANG]   "
+                    };
                     let bcolor = if installed { Color::Green } else { TERRACOTTA };
                     let oauth_tag = match &e.oauth {
                         Some(o) if mgr.is_oauth_connected(&o.provider_id) => " [OAuth ✓]",
@@ -1035,9 +1208,7 @@ pub fn render_extensions_panel(
                         None => "",
                     };
                     let nstyle = if idx == state.cursor {
-                        Style::default()
-                            .fg(FLAME_GOLD)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Color::White)
                     };
@@ -1054,7 +1225,10 @@ pub fn render_extensions_panel(
             let title = if state.filter.is_empty() {
                 "MCP Marketplace (ketik cari · Ctrl+O cari Online Registry)".to_string()
             } else {
-                format!("MCP Marketplace · filter: '{}' (Ctrl+O cari Online)", state.filter)
+                format!(
+                    "MCP Marketplace · filter: '{}' (Ctrl+O cari Online)",
+                    state.filter
+                )
             };
             frame.render_widget(
                 List::new(items).block(
@@ -1151,9 +1325,7 @@ pub fn render_extensions_panel(
                     let tag = if m.enabled { "[AKTIF]" } else { "[OFF]  " };
                     let color = if m.enabled { Color::Green } else { SLATE_BASE };
                     let nstyle = if idx == state.cursor {
-                        Style::default()
-                            .fg(FLAME_GOLD)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Color::White)
                     };
@@ -1198,9 +1370,7 @@ pub fn render_extensions_panel(
                         Line::from(""),
                         Line::from(Span::styled(
                             format!("Tools Terdeteksi ({}):", m.discovered_tools.len()),
-                            Style::default()
-                                .fg(TERRACOTTA)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                         )),
                     ];
                     if m.discovered_tools.is_empty() {
@@ -1255,9 +1425,7 @@ pub fn render_extensions_panel(
                         None => "",
                     };
                     let nstyle = if idx == state.cursor {
-                        Style::default()
-                            .fg(FLAME_GOLD)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Color::White)
                     };
@@ -1265,7 +1433,10 @@ pub fn render_extensions_panel(
                         Span::styled(format!("{prefix}{tag} "), Style::default().fg(color)),
                         Span::styled(format!("{:<22}", p.name), nstyle),
                         Span::styled(
-                            format!(" ({} MCP · {} Skill){}", p.mcp_count, p.skill_count, oauth_tag),
+                            format!(
+                                " ({} MCP · {} Skill){}",
+                                p.mcp_count, p.skill_count, oauth_tag
+                            ),
                             Style::default().fg(SLATE_BASE),
                         ),
                     ]))
@@ -1337,7 +1508,13 @@ pub fn render_extensions_panel(
                 }
                 None => vec![Line::from("Tidak ada plugin cocok dengan filter.")],
             };
-            render_detail_box(frame, cols[1], "Detail Bundle Plugin", detail, &state.notice);
+            render_detail_box(
+                frame,
+                cols[1],
+                "Detail Bundle Plugin",
+                detail,
+                &state.notice,
+            );
         }
         ExtensionsTab::Skills => {
             let list = state.combined_skills(mgr);
@@ -1356,9 +1533,7 @@ pub fn render_extensions_panel(
                         ("[ ]       ", SLATE_BASE)
                     };
                     let nstyle = if idx == state.cursor {
-                        Style::default()
-                            .fg(FLAME_GOLD)
-                            .add_modifier(Modifier::BOLD)
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                     } else {
                         Style::default().fg(Color::White)
                     };
@@ -1452,14 +1627,12 @@ fn render_detail_box(
         )));
     }
 
-    let widget = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(SLATE_BASE))
-                .title(title),
-        );
+    let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(SLATE_BASE))
+            .title(title),
+    );
     frame.render_widget(widget, area);
 }
 
@@ -1514,9 +1687,7 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
             let f = |i: usize, lbl: &str, val: &str| {
                 let m = if *field_idx == i { "▸ " } else { "  " };
                 let st = if *field_idx == i {
-                    Style::default()
-                        .fg(FLAME_GOLD)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(SLATE_LIGHT)
                 };
@@ -1551,9 +1722,7 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
             let f = |i: usize, lbl: &str, val: &str| {
                 let m = if *field_idx == i { "▸ " } else { "  " };
                 let st = if *field_idx == i {
-                    Style::default()
-                        .fg(FLAME_GOLD)
-                        .add_modifier(Modifier::BOLD)
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(SLATE_LIGHT)
                 };
@@ -1586,14 +1755,12 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
         )));
     }
 
-    let widget = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(TERRACOTTA))
-                .title(title),
-        );
+    let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(TERRACOTTA))
+            .title(title),
+    );
     frame.render_widget(widget, area);
 }
 
@@ -1639,5 +1806,75 @@ mod tests {
         let action = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, &mut mgr);
         assert!(state.modal.is_none());
         assert!(matches!(action, ExtensionsAction::ProbeMcpServer { .. }));
+    }
+
+    #[test]
+    fn plugin_oauth_passes_bundled_http_mcp_resource_url_on_install_and_ctrl_l() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mgr = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
+        let mut state = ExtensionsViewState::open(ExtensionsTab::Plugins);
+        state.filter = "nextjs-vercel-suite".into();
+
+        let ctrl_l = state.handle_key(KeyCode::Char('l'), KeyModifiers::CONTROL, &mut mgr);
+        match ctrl_l {
+            ExtensionsAction::StartOAuthLogin {
+                oauth,
+                resource_url,
+                ..
+            } => {
+                assert_eq!(oauth.provider_id, "vercel");
+                assert_eq!(resource_url.as_deref(), Some("https://mcp.vercel.com"));
+            }
+            other => panic!("expected StartOAuthLogin from Ctrl+L, got {other:?}"),
+        }
+
+        state.loading_label = None;
+        let install = state.handle_key(KeyCode::Enter, KeyModifiers::NONE, &mut mgr);
+        match install {
+            ExtensionsAction::StartOAuthLogin {
+                resource_url,
+                install_plugin_id,
+                ..
+            } => {
+                assert_eq!(install_plugin_id.as_deref(), Some("nextjs-vercel-suite"));
+                assert_eq!(resource_url.as_deref(), Some("https://mcp.vercel.com"));
+            }
+            other => panic!("expected StartOAuthLogin from install, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn extensions_modal_redacts_secrets_in_debug_and_handles_paste() {
+        let mut state = ExtensionsViewState::open(ExtensionsTab::McpInstalled);
+        state.modal = Some(ExtensionsModal::NewCustomMcp {
+            field_idx: 4,
+            name: "my-mcp".into(),
+            transport_kind: "http".into(),
+            target: "https://example.com/mcp".into(),
+            env_var: "MY_SECRET_TOKEN".into(),
+            env_val: String::new(),
+        });
+        state.handle_paste("tok-top-secret-999\n");
+        let dbg = format!("{:?}", state.modal);
+        assert!(!dbg.contains("tok-top-secret-999"));
+        assert!(dbg.contains("[REDACTED]"));
+        if let Some(ExtensionsModal::NewCustomMcp { env_val, .. }) = &state.modal {
+            assert_eq!(env_val, "tok-top-secret-999");
+        } else {
+            panic!("expected NewCustomMcp modal");
+        }
+
+        state.modal = Some(ExtensionsModal::NewSkill {
+            field_idx: 2,
+            slug: "my-skill".into(),
+            description: "desc".into(),
+            instructions: String::new(),
+        });
+        state.handle_paste("line1\r\nline2");
+        if let Some(ExtensionsModal::NewSkill { instructions, .. }) = &state.modal {
+            assert_eq!(instructions, "line1\nline2");
+        } else {
+            panic!("expected NewSkill modal");
+        }
     }
 }

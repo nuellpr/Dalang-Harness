@@ -13,7 +13,10 @@ use crate::ui::SPINNER_FRAMES;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderWizardStage {
     Form,
-    Loading { provider_name: String, base_url: String },
+    Loading {
+        provider_name: String,
+        base_url: String,
+    },
     ModelSelect,
 }
 
@@ -36,7 +39,7 @@ pub enum ProviderAction {
 }
 
 /// Interactive state for `/provider` (3-field OpenAI-compatible setup) and `/models` (live model + effort picker).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ProviderWizardState {
     pub stage: ProviderWizardStage,
     pub field_idx: usize,
@@ -51,6 +54,25 @@ pub struct ProviderWizardState {
     pub cursor: usize,
     /// `None` = auto/default (or fixed when model doesn't support reasoning_effort).
     pub selected_effort: Option<ReasoningEffort>,
+}
+
+impl std::fmt::Debug for ProviderWizardState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderWizardState")
+            .field("stage", &self.stage)
+            .field("field_idx", &self.field_idx)
+            .field("name_input", &self.name_input)
+            .field("base_url_input", &self.base_url_input)
+            .field("api_key_input", &"[REDACTED]")
+            .field("error_message", &self.error_message)
+            .field("active_provider_name", &self.active_provider_name)
+            .field("active_base_url", &self.active_base_url)
+            .field("models", &self.models)
+            .field("filter", &self.filter)
+            .field("cursor", &self.cursor)
+            .field("selected_effort", &self.selected_effort)
+            .finish()
+    }
 }
 
 impl ProviderWizardState {
@@ -128,9 +150,7 @@ impl ProviderWizardState {
         self.cursor = 0;
         self.error_message = None;
         self.stage = ProviderWizardStage::ModelSelect;
-        self.selected_effort = self
-            .current_model()
-            .and_then(|m| m.effort.default_level);
+        self.selected_effort = self.current_model().and_then(|m| m.effort.default_level);
     }
 
     pub fn set_error(&mut self, msg: String) {
@@ -152,10 +172,7 @@ impl ProviderWizardState {
                     || m.family
                         .as_deref()
                         .is_some_and(|f| f.to_ascii_lowercase().contains(&q))
-                    || m.effort
-                        .intrinsic_label
-                        .to_ascii_lowercase()
-                        .contains(&q)
+                    || m.effort.intrinsic_label.to_ascii_lowercase().contains(&q)
             })
             .map(|(i, _)| i)
             .collect()
@@ -210,6 +227,29 @@ impl ProviderWizardState {
             pos - 1
         };
         self.selected_effort = options[next];
+    }
+
+    pub fn handle_paste(&mut self, text: &str) {
+        let sanitized: String = text
+            .chars()
+            .filter(|c| !matches!(c, '\r' | '\n' | '\0'))
+            .collect();
+        if sanitized.is_empty() {
+            return;
+        }
+        match self.stage {
+            ProviderWizardStage::Form => match self.field_idx {
+                0 => self.name_input.push_str(&sanitized),
+                1 => self.base_url_input.push_str(&sanitized),
+                _ => self.api_key_input.push_str(&sanitized),
+            },
+            ProviderWizardStage::ModelSelect => {
+                self.filter.push_str(&sanitized);
+                self.cursor = 0;
+                self.clamp_effort_for_current();
+            }
+            ProviderWizardStage::Loading { .. } => {}
+        }
     }
 
     pub fn handle_key(
@@ -339,11 +379,15 @@ impl ProviderWizardState {
                     typed_new_key,
                 };
             }
-            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => match self.field_idx {
-                0 => self.name_input.push(c),
-                1 => self.base_url_input.push(c),
-                _ => self.api_key_input.push(c),
-            },
+            KeyCode::Char(c)
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                match self.field_idx {
+                    0 => self.name_input.push(c),
+                    1 => self.base_url_input.push(c),
+                    _ => self.api_key_input.push(c),
+                }
+            }
             _ => {}
         }
         ProviderAction::None
@@ -397,7 +441,8 @@ impl ProviderWizardState {
             }
             KeyCode::Enter => {
                 if let Some(model) = self.current_model() {
-                    let chosen_model = ModelRef::new(self.active_provider_name.clone(), model.id.clone());
+                    let chosen_model =
+                        ModelRef::new(self.active_provider_name.clone(), model.id.clone());
                     let chosen_effort = if model.effort.supports_selectable_effort() {
                         self.selected_effort
                     } else {
@@ -409,7 +454,9 @@ impl ProviderWizardState {
                     };
                 }
             }
-            KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            KeyCode::Char(c)
+                if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 self.filter.push(c);
                 self.cursor = 0;
                 self.clamp_effort_for_current();
@@ -437,10 +484,10 @@ pub fn render_provider_panel(
             let p = Paragraph::new(vec![
                 Line::from(""),
                 Line::from(Span::styled(
-                    format!("  {spin} Memuat daftar model & effort asli untuk '{provider_name}'..."),
-                    Style::default()
-                        .fg(FLAME_GOLD)
-                        .add_modifier(Modifier::BOLD),
+                    format!(
+                        "  {spin} Memuat daftar model & effort asli untuk '{provider_name}'..."
+                    ),
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
                     format!("    GET {base_url}/models"),
@@ -481,9 +528,7 @@ fn render_form(
 
     let field_style = |idx: usize| {
         if state.field_idx == idx {
-            Style::default()
-                .fg(FLAME_GOLD)
-                .add_modifier(Modifier::BOLD)
+            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(SLATE_LIGHT)
         }
@@ -564,9 +609,7 @@ fn render_form(
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled(
             "  Provider tersimpan:",
-            Style::default()
-                .fg(TERRACOTTA)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
         )));
         for entry in registry.entries() {
             let key_tag = if registry.has_api_key(&entry.name) {
@@ -587,14 +630,12 @@ fn render_form(
         }
     }
 
-    let widget = Paragraph::new(lines)
-        .wrap(Wrap { trim: false })
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(TERRACOTTA))
-                .title("Pengaturan Provider OpenAI-Compatible (/provider)"),
-        );
+    let widget = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+        Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(TERRACOTTA))
+            .title("Pengaturan Provider OpenAI-Compatible (/provider)"),
+    );
     frame.render_widget(widget, area);
 }
 
@@ -621,11 +662,13 @@ fn render_model_select(frame: &mut Frame, area: Rect, state: &ProviderWizardStat
             let m = &state.models[model_idx];
             let badge = m.effort.compact_badge();
             let ctx = m.context_summary();
-            let prefix = if vis_idx == state.cursor { "▸ " } else { "  " };
+            let prefix = if vis_idx == state.cursor {
+                "▸ "
+            } else {
+                "  "
+            };
             let id_style = if vis_idx == state.cursor {
-                Style::default()
-                    .fg(FLAME_GOLD)
-                    .add_modifier(Modifier::BOLD)
+                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
             };
@@ -740,9 +783,7 @@ fn render_model_select(frame: &mut Frame, area: Rect, state: &ProviderWizardStat
                 Line::from(""),
                 Line::from(Span::styled(
                     "Effort Sesungguhnya:",
-                    Style::default()
-                        .fg(TERRACOTTA)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                 )),
                 Line::from(Span::styled(
                     format!("  {}", m.effort.intrinsic_label),
@@ -884,5 +925,19 @@ mod tests {
                 effort: Some(ReasoningEffort::Low),
             }
         );
+    }
+
+    #[test]
+    fn provider_wizard_redacts_api_key_in_debug_and_accepts_paste() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        let mut wiz = ProviderWizardState::open_form(&reg, "custom");
+        wiz.field_idx = 2;
+        wiz.handle_paste("sk-super-secret-value\r\n");
+        assert_eq!(wiz.api_key_input, "sk-super-secret-value");
+
+        let dbg = format!("{wiz:?}");
+        assert!(!dbg.contains("sk-super-secret-value"));
+        assert!(dbg.contains("[REDACTED]"));
     }
 }

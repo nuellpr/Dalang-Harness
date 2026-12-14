@@ -210,11 +210,16 @@ pub fn apply_single_proposal(
     })?;
 
     if proposal.is_new_file {
-        temp.persist_noclobber(&target_path).map_err(|e| ApplyError::Io {
-            path: proposal.relative_path.clone(),
-            source: e.error,
-        })?;
+        temp.persist_noclobber(&target_path)
+            .map_err(|e| ApplyError::Io {
+                path: proposal.relative_path.clone(),
+                source: e.error,
+            })?;
     } else {
+        #[cfg(unix)]
+        if let Some(ref perms) = existing_perms {
+            let _ = temp.as_file().set_permissions(perms.clone());
+        }
         #[cfg(windows)]
         #[allow(clippy::permissions_set_readonly_false)]
         if let Some(ref perms) = existing_perms {
@@ -228,6 +233,7 @@ pub fn apply_single_proposal(
             path: proposal.relative_path.clone(),
             source: e.error,
         })?;
+        #[cfg(windows)]
         if let Some(perms) = existing_perms {
             let _ = fs::set_permissions(&target_path, perms);
         }
@@ -243,7 +249,8 @@ pub fn undo_applied_changes(
 ) -> Result<Vec<String>, ApplyError> {
     let mut validated = Vec::with_capacity(entries.len());
     for entry in entries {
-        let (canonical, _) = policy.validate_candidate(std::path::Path::new(&entry.relative_path))?;
+        let (canonical, _) =
+            policy.validate_candidate(std::path::Path::new(&entry.relative_path))?;
         let current_bytes = fs::read(&canonical).map_err(|source| ApplyError::Io {
             path: entry.relative_path.clone(),
             source,
@@ -268,6 +275,13 @@ pub fn undo_applied_changes(
     let mut reverted = Vec::with_capacity(validated.len());
     for (canonical, perms, entry) in validated {
         if entry.was_new_file {
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
+            if perms.readonly() {
+                let mut writable = perms.clone();
+                writable.set_readonly(false);
+                let _ = fs::set_permissions(&canonical, writable);
+            }
             fs::remove_file(&canonical).map_err(|source| ApplyError::Io {
                 path: entry.relative_path.clone(),
                 source,
@@ -281,19 +295,27 @@ pub fn undo_applied_changes(
                 path: entry.relative_path.clone(),
                 source,
             })?;
-            let _ = temp.as_file().set_permissions(perms);
-            temp.write_all(prev.as_bytes()).map_err(|source| ApplyError::Io {
-                path: entry.relative_path.clone(),
-                source,
-            })?;
+            temp.write_all(prev.as_bytes())
+                .map_err(|source| ApplyError::Io {
+                    path: entry.relative_path.clone(),
+                    source,
+                })?;
             temp.as_file().sync_all().map_err(|source| ApplyError::Io {
                 path: entry.relative_path.clone(),
                 source,
             })?;
+            #[cfg(windows)]
+            #[allow(clippy::permissions_set_readonly_false)]
+            if perms.readonly() {
+                let mut writable = perms.clone();
+                writable.set_readonly(false);
+                let _ = fs::set_permissions(&canonical, writable);
+            }
             temp.persist(&canonical).map_err(|e| ApplyError::Io {
                 path: entry.relative_path.clone(),
                 source: e.error,
             })?;
+            let _ = fs::set_permissions(&canonical, perms);
         }
         reverted.push(entry.relative_path.clone());
     }
@@ -301,10 +323,7 @@ pub fn undo_applied_changes(
 }
 
 /// Applies ONLY proposals marked `ReviewDecision::Accepted` in `panel`.
-pub fn apply_reviewed_changes(
-    policy: &ContextPolicy,
-    panel: &ReviewPanelState,
-) -> ApplyReport {
+pub fn apply_reviewed_changes(policy: &ContextPolicy, panel: &ReviewPanelState) -> ApplyReport {
     let mut report = ApplyReport::default();
     for item in &panel.items {
         let rel = item.proposal.relative_path.clone();
@@ -476,5 +495,64 @@ mod tests {
         assert!(matches!(err, ApplyError::Conflict { .. }));
         // a.txt must NOT have been reverted since b.txt conflicted
         assert_eq!(fs::read_to_string(&a).unwrap(), "a2\n");
+    }
+
+    #[test]
+    fn undo_handles_readonly_files_on_windows_and_unix() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = dir.path().join("ro.txt");
+        fs::write(&existing, "before\n").unwrap();
+
+        let mut ro_perms = fs::metadata(&existing).unwrap().permissions();
+        ro_perms.set_readonly(true);
+        fs::set_permissions(&existing, ro_perms).unwrap();
+
+        let mut policy = ContextPolicy::new(dir.path()).unwrap();
+        policy.grant_file(Path::new("ro.txt")).unwrap();
+        let snaps = policy.read_all_granted().unwrap();
+
+        let (valid, blocked) = crate::change::proposal::validate_batch_with_options(
+            &policy,
+            &snaps,
+            &[
+                FileProposal {
+                    relative_path: "ro.txt".into(),
+                    proposed_content: "after\n".into(),
+                    rationale: None,
+                },
+                FileProposal {
+                    relative_path: "new_ro.txt".into(),
+                    proposed_content: "fresh\n".into(),
+                    rationale: None,
+                },
+            ],
+            true,
+        );
+        assert!(blocked.is_empty());
+
+        let mut panel = ReviewPanelState::new(valid, blocked);
+        panel.set_decision("ro.txt", ReviewDecision::Accepted);
+        panel.set_decision("new_ro.txt", ReviewDecision::Accepted);
+        let report = apply_reviewed_changes(&policy, &panel);
+        assert!(report.all_accepted_succeeded());
+
+        let new_path = dir.path().join("new_ro.txt");
+        let mut new_perms = fs::metadata(&new_path).unwrap().permissions();
+        new_perms.set_readonly(true);
+        fs::set_permissions(&new_path, new_perms).unwrap();
+
+        let undo = report.undo_entries(&panel);
+        let reverted = undo_applied_changes(&policy, &undo).unwrap();
+        assert_eq!(reverted.len(), 2);
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "before\n");
+        assert!(!new_path.exists());
+
+        // Clear readonly before tempdir cleanup.
+        #[allow(clippy::permissions_set_readonly_false)]
+        {
+            let mut cleanup_perms = fs::metadata(&existing).unwrap().permissions();
+            cleanup_perms.set_readonly(false);
+            let _ = fs::set_permissions(&existing, cleanup_perms);
+        }
     }
 }

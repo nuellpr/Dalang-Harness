@@ -113,9 +113,7 @@ fn is_table_separator(trimmed: &str) -> bool {
     !cells.is_empty()
         && cells.iter().all(|c| {
             let t = c.trim();
-            !t.is_empty()
-                && t.contains('-')
-                && t.chars().all(|ch| ch == '-' || ch == ':')
+            !t.is_empty() && t.contains('-') && t.chars().all(|ch| ch == '-' || ch == ':')
         })
 }
 
@@ -170,11 +168,7 @@ fn format_compact_file_link(label: &str, target: &str) -> String {
     clean_label.to_string()
 }
 
-fn push_heading_content(
-    content: &str,
-    default_style: Style,
-    spans: &mut Vec<Span<'static>>,
-) {
+fn push_heading_content(content: &str, default_style: Style, spans: &mut Vec<Span<'static>>) {
     let trimmed = content.trim();
     if let Some(badge_rest) = trimmed.strip_prefix('[') {
         if let Some(close) = badge_rest.find(']') {
@@ -208,10 +202,7 @@ fn push_heading_content(
     spans.extend(parse_inline_spans_styled(trimmed, default_style));
 }
 
-fn parse_inline_with_leading_severity(
-    text: &str,
-    base_style: Style,
-) -> Vec<Span<'static>> {
+fn parse_inline_with_leading_severity(text: &str, base_style: Style) -> Vec<Span<'static>> {
     let trimmed = text.trim_start();
     if let Some((word, rest)) = trimmed.split_once(':') {
         if !word.contains(' ') {
@@ -233,12 +224,39 @@ fn spans_display_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|s| s.content.chars().count()).sum()
 }
 
+fn truncate_spans(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
+    if spans_display_width(&spans) <= max_width {
+        return spans;
+    }
+    if max_width == 0 {
+        return Vec::new();
+    }
+    let keep = max_width.saturating_sub(1);
+    let mut out = Vec::new();
+    let mut remaining = keep;
+    let mut last_style = Style::default();
+    for span in spans {
+        if remaining == 0 {
+            break;
+        }
+        last_style = span.style;
+        let count = span.content.chars().count();
+        if count <= remaining {
+            remaining -= count;
+            out.push(span);
+        } else {
+            let truncated: String = span.content.chars().take(remaining).collect();
+            out.push(Span::styled(truncated, span.style));
+            break;
+        }
+    }
+    out.push(Span::styled("…", last_style));
+    out
+}
+
 fn render_table_block(rows: &[&str], out: &mut Vec<Line<'static>>) {
     let header = split_table_cells(rows[0]);
-    let data_rows: Vec<Vec<String>> = rows[2..]
-        .iter()
-        .map(|r| split_table_cells(r))
-        .collect();
+    let data_rows: Vec<Vec<String>> = rows[2..].iter().map(|r| split_table_cells(r)).collect();
     let col_count = header
         .len()
         .max(data_rows.iter().map(|r| r.len()).max().unwrap_or(0));
@@ -281,7 +299,7 @@ fn render_table_block(rows: &[&str], out: &mut Vec<Line<'static>>) {
         ];
         for (idx, w) in widths.iter().enumerate() {
             let raw = cells.get(idx).map(String::as_str).unwrap_or("");
-            let cell_spans = parse_inline_spans_styled(raw, cell_style);
+            let cell_spans = truncate_spans(parse_inline_spans_styled(raw, cell_style), *w);
             let used = spans_display_width(&cell_spans);
             spans.extend(cell_spans);
             if *w > used {
@@ -299,9 +317,7 @@ fn render_table_block(rows: &[&str], out: &mut Vec<Line<'static>>) {
     out.push(border_line("╭", "┬", "╮"));
     out.push(render_row(
         &header,
-        Style::default()
-            .fg(FLAME_GOLD)
-            .add_modifier(Modifier::BOLD),
+        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
     ));
     out.push(border_line("├", "┼", "┤"));
     for row in &data_rows {
@@ -353,9 +369,13 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                     let path = serde_json::from_str::<serde_json::Value>(special_buf.trim())
                         .ok()
                         .and_then(|v| {
-                            v.get("relative_path")
-                                .and_then(|p| p.as_str())
-                                .map(str::to_string)
+                            if let Some(arr) = v.as_array() {
+                                Some(format!("{} file", arr.len()))
+                            } else {
+                                v.get("relative_path")
+                                    .and_then(|p| p.as_str())
+                                    .map(str::to_string)
+                            }
                         })
                         .unwrap_or_else(|| "file".into());
                     out.push(Line::from(vec![
@@ -371,18 +391,24 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                     let label = serde_json::from_str::<serde_json::Value>(special_buf.trim())
                         .ok()
                         .map(|v| {
-                            let s = v.get("server_id").and_then(|x| x.as_str()).unwrap_or("mcp");
-                            let t = v.get("tool_name").and_then(|x| x.as_str()).unwrap_or("tool");
-                            format!("{s}.{t}")
+                            if let Some(arr) = v.as_array() {
+                                format!("{} panggilan tool", arr.len())
+                            } else {
+                                let s =
+                                    v.get("server_id").and_then(|x| x.as_str()).unwrap_or("mcp");
+                                let t = v
+                                    .get("tool_name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("tool");
+                                format!("{s}.{t}")
+                            }
                         })
                         .unwrap_or_else(|| "mcp.tool".into());
                     out.push(Line::from(vec![
                         Span::raw("  "),
                         Span::styled(
                             format!("▸ [Permintaan Tool MCP: {label} — menunggu persetujuan]"),
-                            Style::default()
-                                .fg(FLAME_GOLD)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                         ),
                     ]));
                 } else {
@@ -442,9 +468,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
             ];
             push_heading_content(
                 h,
-                Style::default()
-                    .fg(FLAME_GOLD)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                 &mut spans,
             );
             out.push(Line::from(spans));
@@ -464,9 +488,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
             ];
             push_heading_content(
                 h,
-                Style::default()
-                    .fg(TERRACOTTA)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                 &mut spans,
             );
             out.push(Line::from(spans));
@@ -503,10 +525,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                 Span::raw(format!("  {extra_indent}")),
                 Span::styled(glyph, Style::default().fg(glyph_color)),
             ];
-            spans.extend(parse_inline_with_leading_severity(
-                bullet,
-                Style::default(),
-            ));
+            spans.extend(parse_inline_with_leading_severity(bullet, Style::default()));
             out.push(Line::from(spans));
         } else if let Some((num, rest)) = parse_numbered_item(trimmed) {
             let leading_spaces = raw_line.len() - raw_line.trim_start().len();
@@ -515,9 +534,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                 Span::raw(format!("  {extra_indent}")),
                 Span::styled(
                     format!("{num}. "),
-                    Style::default()
-                        .fg(FLAME_GOLD)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                 ),
             ];
             spans.extend(parse_inline_with_leading_severity(rest, Style::default()));
@@ -656,9 +673,7 @@ fn parse_inline_spans_styled(line: &str, base_style: Style) -> Vec<Span<'static>
                 let code: String = chars[i + 1..i + 1 + end].iter().collect();
                 spans.push(Span::styled(
                     format!(" {code} "),
-                    Style::default()
-                        .fg(FLAME_GOLD)
-                        .bg(Color::Rgb(36, 40, 48)),
+                    Style::default().fg(FLAME_GOLD).bg(Color::Rgb(36, 40, 48)),
                 ));
                 i += end + 2;
                 continue;
@@ -670,9 +685,7 @@ fn parse_inline_spans_styled(line: &str, base_style: Style) -> Vec<Span<'static>
                 let close_idx = i + 1 + rel_close;
                 let label: String = chars[i + 1..close_idx].iter().collect();
                 if close_idx + 1 < chars.len() && chars[close_idx + 1] == '(' {
-                    if let Some(rel_paren) =
-                        chars[close_idx + 2..].iter().position(|&c| c == ')')
-                    {
+                    if let Some(rel_paren) = chars[close_idx + 2..].iter().position(|&c| c == ')') {
                         let paren_idx = close_idx + 2 + rel_paren;
                         let target: String = chars[close_idx + 2..paren_idx].iter().collect();
                         flush_plain(&mut plain, &mut spans);
@@ -694,9 +707,7 @@ fn parse_inline_spans_styled(line: &str, base_style: Style) -> Vec<Span<'static>
                             let compact = format_compact_file_link(&label, t_trim);
                             spans.push(Span::styled(
                                 format!(" {compact} "),
-                                Style::default()
-                                    .fg(Color::Cyan)
-                                    .bg(Color::Rgb(26, 36, 46)),
+                                Style::default().fg(Color::Cyan).bg(Color::Rgb(26, 36, 46)),
                             ));
                         } else {
                             spans.push(Span::styled(
@@ -781,7 +792,12 @@ mod tests {
     fn flatten_lines(lines: &[Line<'_>]) -> String {
         lines
             .iter()
-            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>())
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -818,5 +834,31 @@ mod tests {
         assert!(flattened.contains("▎ Catatan keamanan"));
         assert!(flattened.contains("╭─"));
         assert!(flattened.contains("╰─"));
+    }
+
+    #[test]
+    fn truncates_wide_table_cells_and_summarizes_array_special_blocks() {
+        let long_cell = "a".repeat(70);
+        let md = format!(
+            "| Col |\n| --- |\n| {long_cell} |\n\
+             ```dalang-proposal\n[{{\"relative_path\":\"a.rs\"}},{{\"relative_path\":\"b.rs\"}}]\n```\n\
+             ```dalang-mcp\n[{{\"server_id\":\"s\",\"tool_name\":\"t1\"}},{{\"server_id\":\"s\",\"tool_name\":\"t2\"}}]\n```"
+        );
+        let lines = render_markdown_lines(&md);
+        let top_width = lines[0]
+            .spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>();
+        let data_width = lines[3]
+            .spans
+            .iter()
+            .map(|s| s.content.chars().count())
+            .sum::<usize>();
+        assert_eq!(top_width, data_width);
+        let flattened = flatten_lines(&lines);
+        assert!(flattened.contains("…"));
+        assert!(flattened.contains("[Usulan Diff: 2 file"));
+        assert!(flattened.contains("[Permintaan Tool MCP: 2 panggilan tool"));
     }
 }

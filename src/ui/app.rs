@@ -62,29 +62,92 @@ const MAX_AGENT_STEPS: usize = 12;
 const MAX_YOLO_STEPS: usize = 48;
 
 const SLASH_COMMANDS: [(&str, &str); 25] = [
-    ("/plan", "Beralih ke mode PLAN (read-only: analisis & arsitektur; atau tekan Tab)"),
-    ("/build", "Kembali ke mode BUILD (akses penuh edit, shell, & MCP; atau tekan Tab)"),
-    ("/provider", "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)"),
-    ("/models", "Pilih model & effort sesungguhnya dari provider aktif (F6)"),
-    ("/effort ", "Atur level reasoning effort: auto|low|medium|high|xhigh|max"),
-    ("/auto", "Toggle auto-approve edit_file/write_file selama sesi ini"),
-    ("/yolo", "Toggle mode full-auto: auto-approve edit, shell aman, MCP, & lanjut langkah tanpa tekan y"),
-    ("/market", "Buka MCP Marketplace (kurasi provider besar + Official MCP Registry) (F7)"),
-    ("/mcp", "Kelola server MCP terpasang, probe JSON-RPC tools/list, tambah kustom"),
-    ("/plugins", "Pasang & aktifkan bundle Plugin (MCP + Skills sekaligus) (F8)"),
-    ("/skills", "Kelola & buat SKILL.md proyek/global untuk konteks sesi (F9)"),
-    ("/skill ", "Aktifkan cepat satu skill ke sesi, mis. /skill code-review"),
-    ("/oauth", "Buka Extensions Hub untuk login/kelola koneksi OAuth 2.0 + PKCE"),
-    ("/sync", "Sinkronkan plugin & MCP aktif dari akun dalangharness.web.id"),
-    ("/files", "Pilih/cabut file konteks baca & lihat pratinjau payload (F2)"),
-    ("/review", "Tinjau usulan diff per file (termasuk file baru) & terapkan (F3)"),
-    ("/undo", "Batalkan batch perubahan diff terakhir secara aman (cek hash)"),
-    ("/sessions", "Pilih, lanjutkan, atau hapus riwayat sesi proyek (F10)"),
-    ("/prune ", "Pangkas sesi lama proyek, mis. /prune 10 (sisakan 10 terbaru)"),
+    (
+        "/plan",
+        "Beralih ke mode PLAN (read-only: analisis & arsitektur; atau tekan Tab)",
+    ),
+    (
+        "/build",
+        "Kembali ke mode BUILD (akses penuh edit, shell, & MCP; atau tekan Tab)",
+    ),
+    (
+        "/provider",
+        "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)",
+    ),
+    (
+        "/models",
+        "Pilih model & effort sesungguhnya dari provider aktif (F6)",
+    ),
+    (
+        "/effort ",
+        "Atur level reasoning effort: auto|low|medium|high|xhigh|max",
+    ),
+    (
+        "/auto",
+        "Toggle auto-approve edit_file/write_file selama sesi ini",
+    ),
+    (
+        "/yolo",
+        "Toggle mode full-auto: auto-approve edit, shell aman, MCP, & lanjut langkah tanpa tekan y",
+    ),
+    (
+        "/market",
+        "Buka MCP Marketplace (kurasi provider besar + Official MCP Registry) (F7)",
+    ),
+    (
+        "/mcp",
+        "Kelola server MCP terpasang, probe JSON-RPC tools/list, tambah kustom",
+    ),
+    (
+        "/plugins",
+        "Pasang & aktifkan bundle Plugin (MCP + Skills sekaligus) (F8)",
+    ),
+    (
+        "/skills",
+        "Kelola & buat SKILL.md proyek/global untuk konteks sesi (F9)",
+    ),
+    (
+        "/skill ",
+        "Aktifkan cepat satu skill ke sesi, mis. /skill code-review",
+    ),
+    (
+        "/oauth",
+        "Buka Extensions Hub untuk login/kelola koneksi OAuth 2.0 + PKCE",
+    ),
+    (
+        "/sync",
+        "Sinkronkan plugin & MCP aktif dari akun dalangharness.web.id",
+    ),
+    (
+        "/files",
+        "Pilih/cabut file konteks baca & lihat pratinjau payload (F2)",
+    ),
+    (
+        "/review",
+        "Tinjau usulan diff per file (termasuk file baru) & terapkan (F3)",
+    ),
+    (
+        "/undo",
+        "Batalkan batch perubahan diff terakhir secara aman (cek hash)",
+    ),
+    (
+        "/sessions",
+        "Pilih, lanjutkan, atau hapus riwayat sesi proyek (F10)",
+    ),
+    (
+        "/prune ",
+        "Pangkas sesi lama proyek, mis. /prune 10 (sisakan 10 terbaru)",
+    ),
     ("/model ", "Pindah cepat ke <provider>:<model>"),
-    ("/budget ", "Lihat atau atur anggaran, mis. /budget 1.0 80 (F4)"),
+    (
+        "/budget ",
+        "Lihat atau atur anggaran, mis. /budget 1.0 80 (F4)",
+    ),
     ("/compact", "Padatkan riwayat pesan lama secara eksplisit"),
-    ("/doctor", "Cek kesehatan provider, autentikasi, ekstensi, model, & konteks"),
+    (
+        "/doctor",
+        "Cek kesehatan provider, autentikasi, ekstensi, model, & konteks",
+    ),
     ("/new", "Mulai sesi baru yang bersih untuk proyek ini"),
     ("/exit", "Keluar dari Dalang (alias /quit)"),
 ];
@@ -215,6 +278,7 @@ struct AppState {
     workspace_files: Vec<String>,
     agent_step_count: usize,
     pending_tool_queue: VecDeque<ToolCall>,
+    active_tool_calls: Vec<(String, String)>,
     pending_tool_approval: Option<PendingToolApproval>,
     tool_approval_scroll: u16,
     pending_continue_steps: bool,
@@ -233,7 +297,7 @@ struct AppState {
     market_gen: u64,
     probe_gen: u64,
     cached_payload_preview: Option<PayloadPreview>,
-    md_cache: HashMap<u64, Vec<Line<'static>>>,
+    md_cache: HashMap<u64, (String, Vec<Line<'static>>)>,
     tick: usize,
     delta_rx: mpsc::UnboundedReceiver<String>,
     delta_tx: mpsc::UnboundedSender<String>,
@@ -295,8 +359,16 @@ fn format_tool_call_summary(tc: &ToolCall) -> String {
             }
         }
         "git_diff" => {
-            let staged = tc.arguments.get("staged").and_then(|v| v.as_bool()).unwrap_or(false);
-            let path = tc.arguments.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let staged = tc
+                .arguments
+                .get("staged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let path = tc
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             match (staged, path.is_empty()) {
                 (true, true) => "--staged".to_string(),
                 (true, false) => format!("--staged {path}"),
@@ -401,6 +473,7 @@ impl AppState {
             workspace_files: Vec::new(),
             agent_step_count: 0,
             pending_tool_queue: VecDeque::new(),
+            active_tool_calls: Vec::new(),
             pending_tool_approval: None,
             tool_approval_scroll: 0,
             pending_continue_steps: false,
@@ -624,11 +697,7 @@ impl AppState {
         self.view = ActiveView::Provider;
     }
 
-    fn apply_selected_model(
-        &mut self,
-        target: ModelRef,
-        effort: Option<ReasoningEffort>,
-    ) {
+    fn apply_selected_model(&mut self, target: ModelRef, effort: Option<ReasoningEffort>) {
         let adapter = match self.registry.resolve_adapter(&target) {
             Ok(a) => a,
             Err(err) => {
@@ -644,7 +713,8 @@ impl AppState {
                     self.pending_switch = Some((conf, effort));
                 }
                 Err(err) => {
-                    self.status_notice = format!("Gagal membaca file konteks untuk pindah model: {err}");
+                    self.status_notice =
+                        format!("Gagal membaca file konteks untuk pindah model: {err}");
                 }
             }
             self.view = ActiveView::Chat;
@@ -687,6 +757,7 @@ impl AppState {
         self.readonly_tool_running = None;
         self.shell_call_running = false;
         self.mcp_call_running = false;
+        self.active_tool_calls.clear();
         self.streaming_text.clear();
         self.pending_tool_queue.clear();
         self.queued_prompts.clear();
@@ -743,13 +814,20 @@ impl AppState {
         }
         let auto_granted = resolve_at_file_mentions(&task, &mut self.runner.policy);
         let ctx_paths = self.runner.policy.granted_paths();
+        let saved_task = task.clone();
         self.runner.history.push_user(task, ctx_paths);
         self.agent_step_count = 0;
         self.pending_tool_queue.clear();
         if !auto_granted.is_empty() {
             self.status_notice = format!("@file ditambahkan: {}", auto_granted.join(", "));
         }
-        self.dispatch_agent_step();
+        if !self.dispatch_agent_step() {
+            self.runner.history.messages_mut().pop();
+            if self.input.is_empty() {
+                self.input = saved_task;
+                self.input_cursor = self.input.chars().count();
+            }
+        }
     }
 
     fn try_dequeue_next_prompt(&mut self) {
@@ -770,16 +848,16 @@ impl AppState {
         }
     }
 
-    fn dispatch_agent_step(&mut self) {
+    fn dispatch_agent_step(&mut self) -> bool {
         if self.in_flight.is_some() {
-            return;
+            return true;
         }
         self.sync_preamble();
         let adapter = match self.registry.resolve_adapter(&self.runner.active_model) {
             Ok(a) => a,
             Err(err) => {
                 self.status_notice = format!("{err}");
-                return;
+                return false;
             }
         };
         let max_chars = adapter.max_context_chars().max(1);
@@ -821,6 +899,7 @@ impl AppState {
                 .await;
             let _ = tx.send(InFlightResult { gen_id, result });
         });
+        true
     }
 
     fn process_next_queued_tool(&mut self) {
@@ -839,8 +918,11 @@ impl AppState {
             if let Some((srv, orig_tool)) = self.extensions.resolve_native_mcp_tool(&tc.name) {
                 let server_id = srv.id.clone();
                 if self.auto_approve_all {
+                    self.active_tool_calls
+                        .push((tc.id.clone(), tc.name.clone()));
                     self.mcp_call_running = true;
-                    self.status_notice = format!("Menjalankan tool MCP '{server_id}.{orig_tool}' (YOLO)...");
+                    self.status_notice =
+                        format!("Menjalankan tool MCP '{server_id}.{orig_tool}' (YOLO)...");
                     let tx = self.mcp_call_tx.clone();
                     let session_gen = self.session_gen;
                     let native_id = tc.id;
@@ -876,7 +958,10 @@ impl AppState {
                 ToolKind::ReadOnly => {
                     let mut batch = vec![tc];
                     while let Some(next_tc) = self.pending_tool_queue.front() {
-                        if self.extensions.resolve_native_mcp_tool(&next_tc.name).is_none()
+                        if self
+                            .extensions
+                            .resolve_native_mcp_tool(&next_tc.name)
+                            .is_none()
                             && matches!(classify_tool(&next_tc.name), ToolKind::ReadOnly)
                         {
                             if let Some(popped) = self.pending_tool_queue.pop_front() {
@@ -891,6 +976,8 @@ impl AppState {
                     let session_gen = self.session_gen;
                     if batch.len() == 1 {
                         let single = batch.remove(0);
+                        self.active_tool_calls
+                            .push((single.id.clone(), single.name.clone()));
                         self.readonly_tool_running = Some(single.name.clone());
                         self.status_notice = format!("▸ Menjalankan {}...", single.name);
                         let mut policy = self.runner.policy.clone();
@@ -910,6 +997,10 @@ impl AppState {
                             });
                         });
                     } else {
+                        for item in &batch {
+                            self.active_tool_calls
+                                .push((item.id.clone(), item.name.clone()));
+                        }
                         let count = batch.len();
                         let label = format!("{count} tool paralel");
                         self.readonly_tool_running = Some(label.clone());
@@ -983,6 +1074,7 @@ impl AppState {
                                 match action.apply(&mut self.runner.policy) {
                                     Ok((msg, undo)) => {
                                         self.push_undo_batch(vec![undo]);
+                                        self.refresh_workspace_files();
                                         self.status_notice = format!("Auto-edit diterapkan: {rel}");
                                         self.runner.history.push(
                                             crate::provider::Message::tool_result(
@@ -1006,14 +1098,15 @@ impl AppState {
                                     action.proposal.relative_path
                                 );
                                 self.tool_approval_scroll = 0;
-                                self.pending_tool_approval = Some(PendingToolApproval::Write(action));
+                                self.pending_tool_approval =
+                                    Some(PendingToolApproval::Write(action));
                                 return;
                             }
                         }
                         Err(err) => {
-                            self.runner.history.push(crate::provider::Message::tool_result(
-                                tc.id, tc.name, err,
-                            ));
+                            self.runner
+                                .history
+                                .push(crate::provider::Message::tool_result(tc.id, tc.name, err));
                         }
                     }
                 }
@@ -1027,11 +1120,13 @@ impl AppState {
                         .to_string();
                     let timeout_secs = tc.arguments.get("timeout_secs").and_then(|v| v.as_u64());
                     if cmd.is_empty() {
-                        self.runner.history.push(crate::provider::Message::tool_result(
-                            tc.id,
-                            tc.name,
-                            "Error: argumen 'command' wajib diisi.",
-                        ));
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
+                                tc.id,
+                                tc.name,
+                                "Error: argumen 'command' wajib diisi.",
+                            ));
                     } else if let CommandSafetyVerdict::Block(reason) = assess_shell_command(&cmd) {
                         self.status_notice = format!("Perintah shell diblokir: {reason}");
                         self.runner.history.push(crate::provider::Message::tool_result(
@@ -1040,6 +1135,8 @@ impl AppState {
                             format!("Error: perintah diblokir oleh kebijakan keamanan shell ({reason})."),
                         ));
                     } else if self.auto_approve_all {
+                        self.active_tool_calls
+                            .push((tc.id.clone(), "run_command".to_string()));
                         self.shell_call_running = true;
                         self.status_notice = format!("Menjalankan shell (YOLO): {cmd}");
                         let root = self.runner.policy.root().to_path_buf();
@@ -1070,11 +1167,13 @@ impl AppState {
                     }
                 }
                 ToolKind::Unknown => {
-                    self.runner.history.push(crate::provider::Message::tool_result(
-                        tc.id,
-                        tc.name.clone(),
-                        format!("Error: tool '{}' tidak dikenal.", tc.name),
-                    ));
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            tc.id,
+                            tc.name.clone(),
+                            format!("Error: tool '{}' tidak dikenal.", tc.name),
+                        ));
                 }
             }
         }
@@ -1118,8 +1217,9 @@ impl AppState {
                 Ok(token) => {
                     let provider_id = token.provider_id.clone();
                     if let Err(err) = self.extensions.save_oauth_token(token) {
-                        self.ext_view.notice =
-                            Some(format!("Gagal menyimpan token OAuth '{provider_id}': {err}"));
+                        self.ext_view.notice = Some(format!(
+                            "Gagal menyimpan token OAuth '{provider_id}': {err}"
+                        ));
                         continue;
                     }
                     if let Some(entry) = oauth_res.install_mcp {
@@ -1159,7 +1259,10 @@ impl AppState {
                                     .map(|p| p.manifest.mcp_servers.clone())
                                     .unwrap_or_default();
                                 let msg = if bundled_mcps.is_empty() {
-                                    format!("OAuth '{}' terhubung & plugin terpasang.", oauth_res.label)
+                                    format!(
+                                        "OAuth '{}' terhubung & plugin terpasang.",
+                                        oauth_res.label
+                                    )
                                 } else {
                                     format!(
                                         "OAuth '{}' terhubung & plugin terpasang. Memindai {} MCP bawaan...",
@@ -1206,6 +1309,7 @@ impl AppState {
         }
 
         while let Ok(sync_res) = self.web_sync_rx.try_recv() {
+            changed = true;
             match sync_res {
                 Ok(summary) => {
                     let root = self.runner.policy.root().to_path_buf();
@@ -1242,9 +1346,8 @@ impl AppState {
                     let n = entries.len();
                     self.ext_view.online_market_results = entries;
                     self.ext_view.cursor = 0;
-                    self.ext_view.notice = Some(format!(
-                        "{n} server dimuat dari Official MCP Registry."
-                    ));
+                    self.ext_view.notice =
+                        Some(format!("{n} server dimuat dari Official MCP Registry."));
                 }
                 Err(err) => {
                     self.ext_view.notice = Some(format!("Gagal cari registry: {err}"));
@@ -1280,7 +1383,10 @@ impl AppState {
             if res.gen_id != self.session_gen {
                 continue;
             }
-            let running_label = self.readonly_tool_running.take().unwrap_or_else(|| "tool".into());
+            let running_label = self
+                .readonly_tool_running
+                .take()
+                .unwrap_or_else(|| "tool".into());
             for rel in res.granted_paths {
                 let _ = self.runner.policy.grant_file(Path::new(&rel));
             }
@@ -1297,9 +1403,12 @@ impl AppState {
                 }
             }
             for (tc_id, tc_name, output) in res.items {
-                self.runner.history.push(crate::provider::Message::tool_result(
-                    tc_id, tc_name, output,
-                ));
+                self.active_tool_calls.retain(|(id, _)| id != &tc_id);
+                self.runner
+                    .history
+                    .push(crate::provider::Message::tool_result(
+                        tc_id, tc_name, output,
+                    ));
             }
             self.status_notice = format!("▸ {running_label} selesai");
             self.auto_scroll = true;
@@ -1312,11 +1421,15 @@ impl AppState {
                 continue;
             }
             self.shell_call_running = false;
-            self.runner.history.push(crate::provider::Message::tool_result(
-                sh_res.tool_call_id,
-                "run_command",
-                sh_res.output,
-            ));
+            self.active_tool_calls
+                .retain(|(id, _)| id != &sh_res.tool_call_id);
+            self.runner
+                .history
+                .push(crate::provider::Message::tool_result(
+                    sh_res.tool_call_id,
+                    "run_command",
+                    sh_res.output,
+                ));
             self.auto_scroll = true;
             self.process_next_queued_tool();
         }
@@ -1328,12 +1441,11 @@ impl AppState {
             }
             self.mcp_call_running = false;
             if let Some((tc_id, tc_name)) = call_res.native_tool_call {
+                self.active_tool_calls.retain(|(id, _)| id != &tc_id);
                 let content = match call_res.result {
                     Ok(output) => {
-                        self.status_notice = format!(
-                            "▸ {}.{} selesai",
-                            call_res.server_id, call_res.tool_name
-                        );
+                        self.status_notice =
+                            format!("▸ {}.{} selesai", call_res.server_id, call_res.tool_name);
                         output.chars().take(6000).collect()
                     }
                     Err(err) => {
@@ -1346,7 +1458,9 @@ impl AppState {
                 };
                 self.runner
                     .history
-                    .push(crate::provider::Message::tool_result(tc_id, tc_name, content));
+                    .push(crate::provider::Message::tool_result(
+                        tc_id, tc_name, content,
+                    ));
                 self.auto_scroll = true;
                 self.process_next_queued_tool();
                 continue;
@@ -1542,7 +1656,8 @@ impl AppState {
                                     let session_gen = self.session_gen;
                                     tokio::spawn(async move {
                                         let result =
-                                            call_mcp_tool(&srv, &req.tool_name, req.arguments).await;
+                                            call_mcp_tool(&srv, &req.tool_name, req.arguments)
+                                                .await;
                                         let _ = tx.send(McpCallResult {
                                             gen_id: session_gen,
                                             server_id: req.server_id,
@@ -1590,10 +1705,7 @@ impl AppState {
             "BELUM DIATUR"
         };
         let effort_info = match self.registry.find_model(&self.runner.active_model) {
-            Some(m) => format!(
-                "{} (sumber: {})",
-                m.effort.intrinsic_label, m.effort.source
-            ),
+            Some(m) => format!("{} (sumber: {})", m.effort.intrinsic_label, m.effort.source),
             None => "belum dimuat — jalankan /models atau /provider".into(),
         };
         let est_chars = self.runner.history.estimated_chars();
@@ -1644,8 +1756,7 @@ impl AppState {
                 "Auto-edit AKTIF untuk sesi ini (edit_file/write_file otomatis diterapkan; run_command tetap butuh izin)."
                     .into()
             } else {
-                "Auto-edit NONAKTIF (semua perubahan file meminta konfirmasi diff)."
-                    .into()
+                "Auto-edit NONAKTIF (semua perubahan file meminta konfirmasi diff).".into()
             };
             return;
         }
@@ -1757,7 +1868,8 @@ impl AppState {
                     }
                 }
             } else {
-                self.status_notice = "Tidak ada perubahan diff yang bisa di-undo pada sesi ini.".into();
+                self.status_notice =
+                    "Tidak ada perubahan diff yang bisa di-undo pada sesi ini.".into();
             }
             return;
         }
@@ -1843,7 +1955,8 @@ impl AppState {
             let val = arg.trim().to_ascii_lowercase();
             if matches!(val.as_str(), "auto" | "default" | "none") {
                 self.runner.active_effort = None;
-                self.registry.set_saved_effort(&self.runner.active_model, None);
+                self.registry
+                    .set_saved_effort(&self.runner.active_model, None);
                 self.status_notice = "Effort diubah ke auto (default model).".into();
                 return;
             }
@@ -1885,14 +1998,16 @@ impl AppState {
             if let Some(usd_str) = parts.first() {
                 if let Ok(usd) = usd_str.parse::<f64>() {
                     if !usd.is_finite() || usd <= 0.0 {
-                        self.status_notice = "Anggaran harus berupa angka positif yang valid.".into();
+                        self.status_notice =
+                            "Anggaran harus berupa angka positif yang valid.".into();
                         return;
                     }
                     let warn = match parts.get(1) {
                         Some(p) => match p.parse::<u8>() {
                             Ok(w) if (1..=100).contains(&w) => Some(w),
                             _ => {
-                                self.status_notice = "Persentase peringatan harus antara 1 dan 100.".into();
+                                self.status_notice =
+                                    "Persentase peringatan harus antara 1 dan 100.".into();
                                 return;
                             }
                         },
@@ -1963,11 +2078,13 @@ impl AppState {
 
     fn drain_pending_tool_queue_cancelled(&mut self) {
         while let Some(rem) = self.pending_tool_queue.pop_front() {
-            self.runner.history.push(crate::provider::Message::tool_result(
-                rem.id,
-                rem.name,
-                "Dibatalkan oleh pengguna.",
-            ));
+            self.runner
+                .history
+                .push(crate::provider::Message::tool_result(
+                    rem.id,
+                    rem.name,
+                    "Dibatalkan oleh pengguna.",
+                ));
         }
     }
 
@@ -1987,6 +2104,14 @@ impl AppState {
     }
 
     fn handle_paste(&mut self, text: &str) {
+        if self.view == ActiveView::Provider {
+            self.provider_wizard.handle_paste(text);
+            return;
+        }
+        if self.view == ActiveView::Extensions {
+            self.ext_view.handle_paste(text);
+            return;
+        }
         if self.view != ActiveView::Chat
             || self.pending_continue_steps
             || self.pending_switch.is_some()
@@ -2009,6 +2134,7 @@ impl AppState {
                 self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
                 self.streaming_text.clear();
                 self.pending_tool_queue.clear();
+                self.active_tool_calls.clear();
                 self.queued_prompts.clear();
                 self.pending_tool_approval = None;
                 self.status_notice = "Permintaan dibatalkan".into();
@@ -2024,29 +2150,35 @@ impl AppState {
                 match pending {
                     PendingToolApproval::Write(action) => {
                         let rel = action.proposal.relative_path;
-                        self.runner.history.push(crate::provider::Message::tool_result(
-                            action.tool_call_id,
-                            action.tool_name,
-                            format!("Ditolak oleh pengguna untuk '{rel}'."),
-                        ));
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
+                                action.tool_call_id,
+                                action.tool_name,
+                                format!("Ditolak oleh pengguna untuk '{rel}'."),
+                            ));
                     }
                     PendingToolApproval::Shell { tool_call_id, .. } => {
-                        self.runner.history.push(crate::provider::Message::tool_result(
-                            tool_call_id,
-                            "run_command",
-                            "Ditolak oleh pengguna.",
-                        ));
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
+                                tool_call_id,
+                                "run_command",
+                                "Ditolak oleh pengguna.",
+                            ));
                     }
                 }
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Persetujuan tool dibatalkan.".into();
             } else if let Some((_, req)) = self.pending_mcp_call.take() {
                 if let Some((tc_id, tc_name)) = self.pending_mcp_native_call.take() {
-                    self.runner.history.push(crate::provider::Message::tool_result(
-                        tc_id,
-                        tc_name,
-                        "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
-                    ));
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            tc_id,
+                            tc_name,
+                            "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
+                        ));
                 }
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = format!(
@@ -2066,6 +2198,15 @@ impl AppState {
                 self.readonly_tool_running = None;
                 self.mcp_call_running = false;
                 self.session_gen = self.session_gen.wrapping_add(1);
+                for (tc_id, tc_name) in std::mem::take(&mut self.active_tool_calls) {
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            tc_id,
+                            tc_name,
+                            "Dibatalkan oleh pengguna.",
+                        ));
+                }
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Eksekusi tool dibatalkan.".into();
             } else {
@@ -2103,6 +2244,7 @@ impl AppState {
                             match res {
                                 Ok((msg, undo)) => {
                                     self.push_undo_batch(vec![undo]);
+                                    self.refresh_workspace_files();
                                     self.status_notice = format!("Diterapkan: {rel}");
                                     self.runner.history.push(
                                         crate::provider::Message::tool_result(tc_id, tc_name, msg),
@@ -2125,6 +2267,7 @@ impl AppState {
                             match action.apply(&mut self.runner.policy) {
                                 Ok((msg, undo)) => {
                                     self.push_undo_batch(vec![undo]);
+                                    self.refresh_workspace_files();
                                     self.status_notice =
                                         format!("Auto-edit diaktifkan & diterapkan: {rel}");
                                     self.runner.history.push(
@@ -2145,13 +2288,13 @@ impl AppState {
                         }
                         KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                             self.status_notice = format!("Perubahan '{rel}' ditolak.");
-                            self.runner.history.push(
-                                crate::provider::Message::tool_result(
+                            self.runner
+                                .history
+                                .push(crate::provider::Message::tool_result(
                                     tc_id,
                                     tc_name,
                                     format!("Ditolak oleh pengguna untuk '{rel}'."),
-                                ),
-                            );
+                                ));
                             self.process_next_queued_tool();
                         }
                         KeyCode::Up => {
@@ -2181,6 +2324,8 @@ impl AppState {
                     timeout_secs,
                 } => match code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        self.active_tool_calls
+                            .push((tool_call_id.clone(), "run_command".to_string()));
                         self.shell_call_running = true;
                         self.status_notice = format!("Menjalankan: {command}");
                         let root = self.runner.policy.root().to_path_buf();
@@ -2201,13 +2346,13 @@ impl AppState {
                     }
                     KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                         self.status_notice = "Perintah shell ditolak oleh pengguna.".into();
-                        self.runner.history.push(
-                            crate::provider::Message::tool_result(
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
                                 tool_call_id,
                                 "run_command",
                                 "Ditolak oleh pengguna.",
-                            ),
-                        );
+                            ));
                         self.process_next_queued_tool();
                     }
                     _ => {
@@ -2224,10 +2369,14 @@ impl AppState {
         }
 
         if let Some((srv, req)) = self.pending_mcp_call.clone() {
-        match code {
+            match code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.pending_mcp_call = None;
                     let native_tool_call = self.pending_mcp_native_call.take();
+                    if let Some((ref tc_id, ref tc_name)) = native_tool_call {
+                        self.active_tool_calls
+                            .push((tc_id.clone(), tc_name.clone()));
+                    }
                     self.mcp_call_running = true;
                     self.status_notice = format!(
                         "Menjalankan tool MCP '{}.{}'...",
@@ -2253,11 +2402,13 @@ impl AppState {
                         req.server_id, req.tool_name
                     );
                     if let Some((tc_id, tc_name)) = self.pending_mcp_native_call.take() {
-                        self.runner.history.push(crate::provider::Message::tool_result(
-                            tc_id,
-                            tc_name,
-                            "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
-                        ));
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
+                                tc_id,
+                                tc_name,
+                                "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
+                            ));
                         self.process_next_queued_tool();
                     }
                 }
@@ -2784,20 +2935,22 @@ impl AppState {
 }
 
 fn cached_markdown_lines(
-    cache: &mut HashMap<u64, Vec<Line<'static>>>,
+    cache: &mut HashMap<u64, (String, Vec<Line<'static>>)>,
     text: &str,
 ) -> Vec<Line<'static>> {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut hasher);
     let key = hasher.finish();
-    if let Some(hit) = cache.get(&key) {
-        return hit.clone();
+    if let Some((cached_text, hit)) = cache.get(&key) {
+        if cached_text == text {
+            return hit.clone();
+        }
     }
     let rendered = render_markdown_lines(text);
     if cache.len() >= 256 {
         cache.clear();
     }
-    cache.insert(key, rendered.clone());
+    cache.insert(key, (text.to_string(), rendered.clone()));
     rendered
 }
 
@@ -2848,12 +3001,12 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
     let root_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(header_height),    // Welcome logo or compact 2-row status header
-            Constraint::Min(5),                   // Main pane
-            Constraint::Length(popup_height),     // Optional slash-command popup
-            Constraint::Length(1),                // Pinned 1-row live activity bar
+            Constraint::Length(header_height), // Welcome logo or compact 2-row status header
+            Constraint::Min(5),                // Main pane
+            Constraint::Length(popup_height),  // Optional slash-command popup
+            Constraint::Length(1),             // Pinned 1-row live activity bar
             Constraint::Length(input_box_height), // Multiline prompt input `> `
-            Constraint::Length(1),                // Split footer bar
+            Constraint::Length(1),             // Split footer bar
         ])
         .split(frame.area());
 
@@ -2904,9 +3057,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
     if state.auto_approve_all {
         model_spans.push(Span::styled(
             "  ·  YOLO",
-            Style::default()
-                .fg(FLAME_GOLD)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
         ));
     } else if state.auto_approve_edits {
         model_spans.push(Span::styled(
@@ -2929,9 +3080,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             Line::from(vec![
                 Span::styled(
                     "Dalang CLI ",
-                    Style::default()
-                        .fg(TERRACOTTA)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
             ]),
@@ -2961,9 +3110,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
         let mut row1 = vec![
             Span::styled(
                 " ◆ Dalang ",
-                Style::default()
-                    .fg(TERRACOTTA)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 concat!(env!("CARGO_PKG_VERSION"), "  ·  "),
@@ -2995,22 +3142,18 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
     if let Some(pending) = &state.pending_tool_approval {
         match pending {
             PendingToolApproval::Write(action) => {
-                let mut modal_lines = vec![
-                    Line::from(Span::styled(
-                        format!(
-                            "File: {} ({})",
-                            action.proposal.relative_path,
-                            if action.proposal.is_new_file {
-                                "FILE BARU"
-                            } else {
-                                "EDIT"
-                            }
-                        ),
-                        Style::default()
-                            .fg(FLAME_GOLD)
-                            .add_modifier(Modifier::BOLD),
-                    )),
-                ];
+                let mut modal_lines = vec![Line::from(Span::styled(
+                    format!(
+                        "File: {} ({})",
+                        action.proposal.relative_path,
+                        if action.proposal.is_new_file {
+                            "FILE BARU"
+                        } else {
+                            "EDIT"
+                        }
+                    ),
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                ))];
                 if let Some(reason) = &action.proposal.rationale {
                     modal_lines.push(Line::from(Span::styled(
                         format!("Alasan: {reason}"),
@@ -3132,9 +3275,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         Span::styled("▎ ", Style::default().fg(Color::Red)),
                         Span::styled(
                             banner.clone(),
-                            Style::default()
-                                .fg(Color::Red)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                         ),
                     ]));
                     lines.push(Line::from(""));
@@ -3144,17 +3285,12 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
                         Span::styled(
                             "Dalang siap digunakan",
-                            Style::default()
-                                .fg(FLAME_GOLD)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                         ),
                     ]));
                     lines.push(Line::from(vec![
                         Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
-                        Span::styled(
-                            state.callout_text.clone(),
-                            Style::default().fg(SLATE_LIGHT),
-                        ),
+                        Span::styled(state.callout_text.clone(), Style::default().fg(SLATE_LIGHT)),
                     ]));
                     lines.push(Line::from(vec![
                         Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
@@ -3200,9 +3336,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                             let label = msg.model_ref.as_deref().unwrap_or("Dalang");
                             lines.push(Line::from(Span::styled(
                                 format!("● {label}"),
-                                Style::default()
-                                    .fg(FLAME_GOLD)
-                                    .add_modifier(Modifier::BOLD),
+                                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                             )));
                             lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
                         }
@@ -3222,10 +3356,9 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     }
                     let (label, color) = match msg.role {
                         Role::User => ("Kamu", TERRACOTTA),
-                        Role::Assistant => (
-                            msg.model_ref.as_deref().unwrap_or("Dalang"),
-                            FLAME_GOLD,
-                        ),
+                        Role::Assistant => {
+                            (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD)
+                        }
                         Role::System => ("Sistem", SLATE_BASE),
                         Role::Tool => ("Tool", Color::Cyan),
                     };
@@ -3267,9 +3400,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     if !state.streaming_text.is_empty() {
                         lines.push(Line::from(Span::styled(
                             format!("● {} {frame_char} ({secs:.1}s)", state.runner.active_model),
-                            Style::default()
-                                .fg(FLAME_GOLD)
-                                .add_modifier(Modifier::BOLD),
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                         )));
                         lines.extend(render_markdown_lines(&state.streaming_text));
                         lines.push(Line::from(Span::styled(
@@ -3323,7 +3454,11 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     let empty = Paragraph::new(
                         "Belum ada usulan diff pada sesi ini. Tekan Esc untuk kembali.",
                     )
-                    .block(Block::default().borders(Borders::ALL).title("Tinjauan Diff"));
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title("Tinjauan Diff"),
+                    );
                     frame.render_widget(empty, root_layout[1]);
                 }
             }
@@ -3365,16 +3500,17 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                             "  "
                         };
                         let style = if idx == state.sessions_cursor {
-                            Style::default()
-                                .fg(FLAME_GOLD)
-                                .add_modifier(Modifier::BOLD)
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
                         } else {
                             Style::default().fg(Color::White)
                         };
                         ListItem::new(Line::from(vec![
                             Span::styled(format!("{prefix}#{:<3}", s.id), style),
                             Span::styled(
-                                format!(" {} ({} pesan){} — ", s.updated_at, s.message_count, active_mark),
+                                format!(
+                                    " {} ({} pesan){} — ",
+                                    s.updated_at, s.message_count, active_mark
+                                ),
                                 Style::default().fg(SLATE_BASE),
                             ),
                             Span::styled(s.preview.clone(), style),
@@ -3417,9 +3553,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
                 Line::from(vec![
                     Span::styled(
                         format!("  {:<11}", cmd.trim()),
-                        Style::default()
-                            .fg(TERRACOTTA)
-                            .add_modifier(Modifier::BOLD),
+                        Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(*desc, Style::default().fg(SLATE_LIGHT)),
                 ])
@@ -3491,7 +3625,10 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
         ))
     } else if !state.queued_prompts.is_empty() {
         Line::from(Span::styled(
-            format!(" {} prompt dalam antrean menunggu...", state.queued_prompts.len()),
+            format!(
+                " {} prompt dalam antrean menunggu...",
+                state.queued_prompts.len()
+            ),
             Style::default().fg(FLAME_GOLD),
         ))
     } else {
@@ -3515,9 +3652,7 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             Line::from(vec![
                 Span::styled(
                     prefix,
-                    Style::default()
-                        .fg(TERRACOTTA)
-                        .add_modifier(Modifier::BOLD),
+                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw(l.to_string()),
             ])
@@ -3547,7 +3682,10 @@ fn render_ui(frame: &mut Frame, state: &mut AppState) {
             .next()
             .map(|s| s.chars().count())
             .unwrap_or(0) as u16;
-        let cursor_x = root_layout[4].x.saturating_add(2).saturating_add(col_offset);
+        let cursor_x = root_layout[4]
+            .x
+            .saturating_add(2)
+            .saturating_add(col_offset);
         let cursor_y = root_layout[4]
             .y
             .saturating_add(1)
@@ -3758,7 +3896,9 @@ mod tests {
         let store = SessionStore::open_in_memory().unwrap();
         let registry = ProviderRegistry::load_from(dir.path().to_path_buf());
         let extensions = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
-        let mut state = AppState::new(runner, store, registry, extensions, None, None, false, false, false);
+        let mut state = AppState::new(
+            runner, store, registry, extensions, None, None, false, false, false,
+        );
         state.input = "halo\u{00A0}dunia".to_string();
         state.input_cursor = state.input.chars().count();
         state.delete_word_before_cursor();
@@ -3772,15 +3912,7 @@ mod tests {
         let registry = ProviderRegistry::load_from(dir.to_path_buf());
         let extensions = ExtensionManager::load_from(dir.to_path_buf(), None, vec![]);
         AppState::new(
-            runner,
-            store,
-            registry,
-            extensions,
-            None,
-            None,
-            false,
-            false,
-            plan_mode,
+            runner, store, registry, extensions, None, None, false, false, plan_mode,
         )
     }
 
@@ -4000,6 +4132,16 @@ mod tests {
     async fn tui_queues_prompts_while_busy_and_dequeues_when_idle() {
         let dir = tempfile::tempdir().unwrap();
         let mut state = make_test_app_state(dir.path(), false);
+        state
+            .registry
+            .upsert_provider(
+                "queue_test_prov",
+                "http://127.0.0.1:9",
+                Some("dummy-key"),
+                vec![],
+            )
+            .unwrap();
+        state.runner.active_model = ModelRef::new("queue_test_prov", "m1");
         let backend = ratatui::backend::TestBackend::new(120, 40);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
 
@@ -4032,5 +4174,258 @@ mod tests {
 
         // Compact view (non-empty history -> 2-row header + pinned activity bar) renders cleanly
         terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    }
+
+    #[test]
+    fn tui_paste_routes_to_modals_ctrl_c_cancels_active_tools_and_web_sync_marks_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+
+        // 1. Paste routes to /provider form when ActiveView::Provider
+        state.view = ActiveView::Provider;
+        state.provider_wizard.field_idx = 2;
+        state.handle_paste("sk-pasted-key\n");
+        assert_eq!(state.provider_wizard.api_key_input, "sk-pasted-key");
+
+        // 2. Paste routes to /extensions modal when ActiveView::Extensions
+        state.view = ActiveView::Extensions;
+        state.ext_view.modal = Some(crate::ui::extensions::ExtensionsModal::NewSkill {
+            field_idx: 0,
+            slug: String::new(),
+            description: String::new(),
+            instructions: String::new(),
+        });
+        state.handle_paste("pasted-skill\r\n");
+        match &state.ext_view.modal {
+            Some(crate::ui::extensions::ExtensionsModal::NewSkill { slug, .. }) => {
+                assert_eq!(slug, "pasted-skill");
+            }
+            other => panic!("expected NewSkill modal, got {other:?}"),
+        }
+
+        // 3. Ctrl+C while a tool is actively running pushes cancelled tool_result for active + queued calls
+        state.view = ActiveView::Chat;
+        state.shell_call_running = true;
+        state
+            .active_tool_calls
+            .push(("call_active_sh".into(), "run_command".into()));
+        state.pending_tool_queue.push_back(ToolCall {
+            id: "call_queued_ro".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({}),
+        });
+        state.handle_key(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(!state.shell_call_running);
+        assert!(state.active_tool_calls.is_empty());
+        assert!(state.pending_tool_queue.is_empty());
+        let ids: Vec<Option<&str>> = state
+            .runner
+            .history
+            .messages()
+            .iter()
+            .map(|m| m.tool_call_id.as_deref())
+            .collect();
+        assert!(ids.contains(&Some("call_active_sh")));
+        assert!(ids.contains(&Some("call_queued_ro")));
+
+        // 4. web_sync_rx marks changed = true immediately
+        let _ = state.web_sync_tx.send(Err("offline".into()));
+        assert!(state.poll_async());
+        assert!(state.status_notice.contains("offline"));
+
+        // 5. start_user_task restores draft & pops history on synchronous dispatch error
+        state.runner.history.messages_mut().clear();
+        state.runner.active_model = ModelRef::new("unregistered_prov", "m1");
+        state.input.clear();
+        state.start_user_task("draf penting pengguna".into());
+        assert!(state.runner.history.is_empty());
+        assert_eq!(state.input, "draf penting pengguna");
+
+        // 6. cached_markdown_lines verifies text equality on hash collision
+        let mut cache: HashMap<u64, (String, Vec<Line<'static>>)> = HashMap::new();
+        let target = "teks asli";
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        target.hash(&mut hasher);
+        cache.insert(
+            hasher.finish(),
+            ("teks berbeda".into(), vec![Line::from("SALAH")]),
+        );
+        let rendered = cached_markdown_lines(&mut cache, target);
+        let joined: String = rendered
+            .iter()
+            .flat_map(|l| l.spans.iter().map(|s| s.content.as_ref()))
+            .collect();
+        assert!(joined.contains("teks asli"));
+        assert!(!joined.contains("SALAH"));
+    }
+
+    #[tokio::test]
+    async fn tui_renders_and_interacts_across_narrow_standard_wide_terminals_for_all_views() {
+        use crossterm::event::{Event, KeyEvent};
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("alpha.rs"), "fn alpha() {}\n").unwrap();
+        std::fs::write(dir.path().join("beta.rs"), "fn beta() {}\n").unwrap();
+
+        for (w, h) in [(40u16, 12u16), (60, 18), (80, 24), (120, 40)] {
+            let mut state = make_test_app_state(dir.path(), false);
+            let backend = ratatui::backend::TestBackend::new(w, h);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+            let key =
+                |code: KeyCode, modifiers: KeyModifiers| Event::Key(KeyEvent::new(code, modifiers));
+
+            // 1. Chat view: markdown table (>48 char cell), code block, long input, paste, Ctrl+C
+            state
+                .runner
+                .history
+                .push_user("Tolong audit tabel dan kode ini", vec![]);
+            let long_cell = "x".repeat(64);
+            let rich_md = format!(
+                "## Hasil Audit\n\n\
+                 | Komponen | Detail Panjang |\n\
+                 | --- | --- |\n\
+                 | `src/ui/app.rs` | {long_cell} |\n\n\
+                 ```rust\nfn main() {{\n    println!(\"hello\");\n}}\n```\n"
+            );
+            state
+                .runner
+                .history
+                .push_assistant(rich_md, vec![], "openai:gpt-4o-mini");
+            apply_terminal_event(&mut state, Event::Paste("input panjang ".repeat(12)));
+            assert!(state.input.contains("input panjang"));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+
+            state.shell_call_running = true;
+            state
+                .active_tool_calls
+                .push(("tc_narrow_1".into(), "run_command".into()));
+            apply_terminal_event(&mut state, key(KeyCode::Char('c'), KeyModifiers::CONTROL));
+            assert!(!state.should_quit);
+            assert!(!state.shell_call_running);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+
+            // 2. Context (Files) view: F2, navigate + toggle + Esc
+            apply_terminal_event(&mut state, key(KeyCode::F(2), KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Files);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Down, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, key(KeyCode::Char(' '), KeyModifiers::NONE));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Chat);
+
+            // 3. Provider view: F5, paste Base URL + API key, render, Esc
+            apply_terminal_event(&mut state, key(KeyCode::F(5), KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Provider);
+            state.provider_wizard.name_input.clear();
+            state.provider_wizard.base_url_input.clear();
+            state.provider_wizard.api_key_input.clear();
+            state.provider_wizard.field_idx = 1;
+            apply_terminal_event(
+                &mut state,
+                Event::Paste("https://router.example.com/v1\n".into()),
+            );
+            assert_eq!(
+                state.provider_wizard.base_url_input,
+                "https://router.example.com/v1"
+            );
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, Event::Paste("sk-test-narrow-123\r\n".into()));
+            assert_eq!(state.provider_wizard.api_key_input, "sk-test-narrow-123");
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Chat);
+
+            // 4. Extensions view: all 4 tabs + NewCustomMcp & NewSkill modals + Paste + Esc
+            apply_terminal_event(&mut state, key(KeyCode::F(7), KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Extensions);
+            // Tab 1: McpMarket
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Down, KeyModifiers::NONE));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            // Tab 2: McpInstalled + NewCustomMcp modal
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            assert_eq!(state.ext_view.tab, ExtensionsTab::McpInstalled);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Char('n'), KeyModifiers::CONTROL));
+            assert!(matches!(
+                state.ext_view.modal,
+                Some(crate::ui::extensions::ExtensionsModal::NewCustomMcp { .. })
+            ));
+            apply_terminal_event(&mut state, Event::Paste("custom-srv\n".into()));
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, Event::Paste("https://mcp.example.com\n".into()));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(state.ext_view.modal.is_none());
+            // Tab 3: Plugins
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            assert_eq!(state.ext_view.tab, ExtensionsTab::Plugins);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            // Tab 4: Skills + NewSkill modal
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            assert_eq!(state.ext_view.tab, ExtensionsTab::Skills);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Char('n'), KeyModifiers::CONTROL));
+            assert!(matches!(
+                state.ext_view.modal,
+                Some(crate::ui::extensions::ExtensionsModal::NewSkill { .. })
+            ));
+            apply_terminal_event(&mut state, Event::Paste("my-narrow-skill\n".into()));
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, key(KeyCode::Tab, KeyModifiers::NONE));
+            apply_terminal_event(&mut state, Event::Paste("baris 1\r\nbaris 2".into()));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert!(state.ext_view.modal.is_none());
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Chat);
+
+            // 5. Review view: valid items, then empty items + blocked_targets scroll
+            let valid_prop = crate::change::proposal::ValidatedProposal {
+                relative_path: "alpha.rs".into(),
+                canonical_path: dir.path().join("alpha.rs"),
+                snapshot_sha256: "deadbeef".into(),
+                original_content: "fn alpha() {}\n".into(),
+                proposed_content: "fn alpha() { /* ok */ }\n".into(),
+                unified_diff: "--- a/alpha.rs\n+++ b/alpha.rs\n@@ -1 +1 @@\n-fn alpha() {}\n+fn alpha() { /* ok */ }\n".into(),
+                rationale: Some("test".into()),
+                is_new_file: false,
+            };
+            state.review = Some(ReviewPanelState::new(vec![valid_prop], vec![]));
+            apply_terminal_event(&mut state, key(KeyCode::F(3), KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Review);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Char('a'), KeyModifiers::NONE));
+            apply_terminal_event(&mut state, key(KeyCode::PageDown, KeyModifiers::NONE));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+
+            let blocked = (0..8)
+                .map(|i| {
+                    (
+                        format!(".env.{i}"),
+                        crate::change::proposal::ProposalError::MissingSnapshot(format!(
+                            ".env.{i}"
+                        )),
+                    )
+                })
+                .collect();
+            state.review = Some(ReviewPanelState::new(vec![], blocked));
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::PageDown, KeyModifiers::NONE));
+            assert!(state.review.as_ref().unwrap().diff_scroll > 0);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Chat);
+
+            // 6. Budget view: F4, render, Esc
+            apply_terminal_event(&mut state, key(KeyCode::F(4), KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Budget);
+            terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+            apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
+            assert_eq!(state.view, ActiveView::Chat);
+        }
     }
 }

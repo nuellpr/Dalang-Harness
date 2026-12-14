@@ -1,5 +1,6 @@
-use crate::provider::{ModelRef, ProviderAdapter, ProviderError, ProviderResponse};
+use crate::provider::{ModelRef, ProviderAdapter, ProviderError, ProviderResponse, ToolDefinition};
 use crate::session::run::{CancelSignal, SessionError, SessionRunner};
+use crate::tools::builtin_tool_definitions;
 
 /// Confirmation details presented to the user before switching models/providers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +47,32 @@ impl SwitchConfirmation {
     }
 }
 
+/// Estimates total character footprint of tool definitions matching `ProviderRequest::estimated_chars`.
+pub fn estimate_tool_definitions_chars(tools: &[ToolDefinition]) -> usize {
+    tools
+        .iter()
+        .map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len())
+        .sum()
+}
+
 /// Builds the confirmation summary without mutating session state or sending network traffic.
+/// Accounts for built-in tool definitions so capacity warnings are realistic.
 pub fn prepare_model_switch(
     runner: &SessionRunner,
     target_model: ModelRef,
     target_adapter: &dyn ProviderAdapter,
+) -> Result<SwitchConfirmation, crate::context::policy::PolicyError> {
+    let tools = builtin_tool_definitions();
+    prepare_model_switch_with_extras(runner, target_model, target_adapter, &tools, None)
+}
+
+/// Builds the confirmation summary accounting for explicit `active_tools` and an optional `follow_up_task`.
+pub fn prepare_model_switch_with_extras(
+    runner: &SessionRunner,
+    target_model: ModelRef,
+    target_adapter: &dyn ProviderAdapter,
+    active_tools: &[ToolDefinition],
+    follow_up_task: Option<&str>,
 ) -> Result<SwitchConfirmation, crate::context::policy::PolicyError> {
     let cross_provider = runner.active_model.provider != target_model.provider;
     let preamble_chars = runner.system_preamble.as_ref().map_or(0, String::len);
@@ -59,12 +81,18 @@ pub fn prepare_model_switch(
         .iter()
         .map(|s| s.relative_path.len() + s.content.len())
         .sum();
+    let tool_chars = estimate_tool_definitions_chars(active_tools);
+    let task_chars = follow_up_task.map_or(0, |t| t.trim().len());
     Ok(SwitchConfirmation {
         from_model: runner.active_model.clone(),
         to_model: target_model,
         cross_provider,
         history_message_count: runner.history.len(),
-        estimated_history_chars: runner.history.estimated_chars() + preamble_chars + context_chars,
+        estimated_history_chars: runner.history.estimated_chars()
+            + preamble_chars
+            + context_chars
+            + tool_chars
+            + task_chars,
         target_max_chars: target_adapter.max_context_chars(),
         may_contain_file_excerpts: runner.history.may_contain_file_excerpts(),
         granted_files: runner.policy.granted_paths(),
@@ -108,7 +136,14 @@ pub async fn switch_and_continue(
 ) -> Result<Option<ProviderResponse>, SessionError> {
     let prev_model = runner.active_model.clone();
     let prev_effort = runner.active_effort;
-    let confirmation = prepare_model_switch(runner, target_model, target_adapter)?;
+    let tools = builtin_tool_definitions();
+    let confirmation = prepare_model_switch_with_extras(
+        runner,
+        target_model,
+        target_adapter,
+        &tools,
+        Some(follow_up_task),
+    )?;
     if !apply_model_switch(runner, &confirmation, user_confirmed)? {
         return Ok(None);
     }
@@ -156,5 +191,39 @@ mod tests {
         assert!(!applied);
         assert_eq!(runner.active_model.as_id(), "openai:gpt-4o-mini");
         assert_eq!(runner.history.len(), 2);
+    }
+
+    #[test]
+    fn prepare_model_switch_accounts_for_tools_and_follow_up_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.history.push_user("Short", vec![]);
+
+        let tools = builtin_tool_definitions();
+        let tool_chars = estimate_tool_definitions_chars(&tools);
+        assert!(tool_chars > 0);
+
+        let small_adapter =
+            SecondaryProvider::with_config("k", "http://127.0.0.1:9", tool_chars + 20).unwrap();
+        let conf_ok = prepare_model_switch(
+            &runner,
+            ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            &small_adapter,
+        )
+        .unwrap();
+        assert!(conf_ok.estimated_history_chars >= tool_chars + 5);
+        assert!(!conf_ok.exceeds_target_capacity());
+
+        let long_follow_up = "x".repeat(100);
+        let conf_over = prepare_model_switch_with_extras(
+            &runner,
+            ModelRef::new("anthropic", "claude-3-5-sonnet"),
+            &small_adapter,
+            &tools,
+            Some(&long_follow_up),
+        )
+        .unwrap();
+        assert!(conf_over.exceeds_target_capacity());
     }
 }

@@ -161,7 +161,8 @@ fn scan_skills_dir(dir: &Path, origin: SkillOrigin, out: &mut BTreeMap<String, S
         let Ok(md_meta) = fs::symlink_metadata(&skill_md) else {
             continue;
         };
-        if md_meta.file_type().is_symlink() || !md_meta.is_file() || md_meta.len() > MAX_SKILL_BYTES {
+        if md_meta.file_type().is_symlink() || !md_meta.is_file() || md_meta.len() > MAX_SKILL_BYTES
+        {
             continue;
         }
         let Ok(raw) = fs::read_to_string(&skill_md) else {
@@ -197,8 +198,16 @@ pub fn discover_skills(
 ) -> Vec<SkillEntry> {
     let mut map = BTreeMap::new();
     if let Some(root) = project_root {
-        scan_skills_dir(&root.join(".dalang").join("skills"), SkillOrigin::Project, &mut map);
-        scan_skills_dir(&root.join(".agents").join("skills"), SkillOrigin::Project, &mut map);
+        scan_skills_dir(
+            &root.join(".dalang").join("skills"),
+            SkillOrigin::Project,
+            &mut map,
+        );
+        scan_skills_dir(
+            &root.join(".agents").join("skills"),
+            SkillOrigin::Project,
+            &mut map,
+        );
     }
     if let Some(gdir) = global_dalang_dir {
         scan_skills_dir(&gdir.join("skills"), SkillOrigin::Global, &mut map);
@@ -354,10 +363,8 @@ pub fn write_skill_file(
     let dir = skills_root.join(&clean_slug);
     fs::create_dir_all(&dir)?;
     let path = dir.join("SKILL.md");
-    let content = format!(
-        "---\nname: {clean_name}\ndescription: {clean_desc}\n---\n\n{body}\n"
-    );
-    fs::write(&path, content)?;
+    let content = format!("---\nname: {clean_name}\ndescription: {clean_desc}\n---\n\n{body}\n");
+    crate::extensions::atomic_write_file(&path, content.as_bytes(), false)?;
     Ok(path)
 }
 

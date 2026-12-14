@@ -118,6 +118,7 @@ fn read_line_prompt(prompt: &str) -> io::Result<String> {
 fn is_blocked_project_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     upper.ends_with("_BASE_URL")
+        || upper.starts_with("DALANG_")
         || upper.starts_with("GIT_")
         || upper.starts_with("LD_")
         || upper.starts_with("DYLD_")
@@ -140,6 +141,7 @@ fn is_blocked_project_env_key(key: &str) -> bool {
                 | "IFS"
                 | "PROMPT_COMMAND"
                 | "PS4"
+                | "PSMODULEPATH"
                 | "RUSTFLAGS"
                 | "HTTP_PROXY"
                 | "HTTPS_PROXY"
@@ -148,11 +150,35 @@ fn is_blocked_project_env_key(key: &str) -> bool {
                 | "SSL_CERT_FILE"
                 | "SSL_CERT_DIR"
                 | "CURL_CA_BUNDLE"
+                | "OPENSSL_CONF"
+                | "OPENSSL_MODULES"
+                | "JAVA_TOOL_OPTIONS"
+                | "_JAVA_OPTIONS"
+                | "GOFLAGS"
+                | "GOPROXY"
+                | "DOTNET_STARTUP_HOOKS"
+                | "OPENAI_API_BASE"
+                | "OLLAMA_HOST"
                 | "EDITOR"
                 | "VISUAL"
                 | "PAGER"
                 | "SSH_ASKPASS"
         )
+}
+
+fn strip_outer_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        return &trimmed[1..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+fn budget_usd_to_micro(usd: f64) -> i64 {
+    ((usd * 1_000_000.0).round() as i64).max(1)
 }
 
 fn load_dotenv_file(path: &std::path::Path, filter_sensitive_keys: bool) {
@@ -172,7 +198,7 @@ fn load_dotenv_file(path: &std::path::Path, filter_sensitive_keys: bool) {
             if filter_sensitive_keys && is_blocked_project_env_key(key) {
                 continue;
             }
-            let val = v.trim().trim_matches('"').trim_matches('\'');
+            let val = strip_outer_quotes(v);
             if !val.contains('\0') && std::env::var_os(key).is_none() {
                 std::env::set_var(key, val);
             }
@@ -241,7 +267,9 @@ async fn ensure_google_web_login(cli: &Cli) -> Result<(), String> {
         if cfg.google_linked {
             return Ok(());
         }
-        if let Ok(info) = dalang::extensions::verify_web_login_details(&cfg.base_url, &cfg.token).await {
+        if let Ok(info) =
+            dalang::extensions::verify_web_login_details(&cfg.base_url, &cfg.token).await
+        {
             if info.google_linked {
                 cfg.google_linked = true;
                 cfg.email = Some(info.email);
@@ -366,7 +394,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
             eprintln!("Belum login ke Dalang Web. Jalankan `dalang --login-web --web-token <TOKEN>` terlebih dahulu.");
             std::process::exit(1);
         };
-        match dalang::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token).await {
+        match dalang::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token)
+            .await
+        {
             Ok(summary) => {
                 println!("Sinkronisasi selesai untuk akun {}.", summary.account);
                 println!(
@@ -404,7 +434,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
         std::process::exit(1);
     }
 
-    let db_path = cli.db.unwrap_or_else(|| root.join(".dalang").join("state.db"));
+    let db_path = cli
+        .db
+        .unwrap_or_else(|| root.join(".dalang").join("state.db"));
     let mut store = match SessionStore::open(&db_path) {
         Ok(s) => s,
         Err(err) => {
@@ -442,7 +474,11 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             std::process::exit(1);
                         }
                     };
-                    (SessionRunner::new(registry.default_model(), policy), None, None)
+                    (
+                        SessionRunner::new(registry.default_model(), policy),
+                        None,
+                        None,
+                    )
                 }
                 Err(err) => {
                     eprintln!("Gagal memulihkan sesi: {err}");
@@ -499,7 +535,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
 
     for skill_name in &cli.skills {
         if !extensions.enable_skill_by_name(skill_name)
-            && !extensions.install_starter_skill(skill_name).unwrap_or(false)
+            && !extensions
+                .install_starter_skill(skill_name)
+                .unwrap_or(false)
         {
             eprintln!("Skill '{skill_name}' tidak ditemukan.");
             std::process::exit(1);
@@ -510,7 +548,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
     } else {
         AgentMode::Build
     };
-    let mut preamble_parts = vec![build_agent_system_prompt_for_mode(&runner.policy, active_mode)];
+    let mut preamble_parts = vec![build_agent_system_prompt_for_mode(
+        &runner.policy,
+        active_mode,
+    )];
     if active_mode == AgentMode::Build {
         preamble_parts.push(SessionRunner::default_proposal_guidance().to_string());
     }
@@ -537,8 +578,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     existing_session_id = Some(meta.session_id);
                     project_id = Some(meta.project_id);
                     if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
-                        let budget_micro =
-                            cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                        let budget_micro = cli.budget_usd.map(budget_usd_to_micro);
                         let _ = meter.update_project_budget(
                             meta.project_id,
                             budget_micro,
@@ -597,9 +637,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 std::process::exit(1);
             }
             println!("\n{}", confirmation.warning_text());
-            let ans =
-                read_line_prompt("Konfirmasi perpindahan model dan kirim riwayat? (y/N): ")
-                    .unwrap_or_default();
+            let ans = read_line_prompt("Konfirmasi perpindahan model dan kirim riwayat? (y/N): ")
+                .unwrap_or_default();
             let confirmed = ans.eq_ignore_ascii_case("y");
             match apply_model_switch(&mut runner, &confirmation, confirmed) {
                 Ok(true) => {}
@@ -645,7 +684,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
     if let Some(pid) = project_id {
         if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
             if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
-                let budget_micro = cli.budget_usd.map(|u| ((u * 1_000_000.0).round() as i64).max(1));
+                let budget_micro = cli
+                    .budget_usd
+                    .map(|u| ((u * 1_000_000.0).round() as i64).max(1));
                 if let Err(err) = meter.update_project_budget(pid, budget_micro, cli.warn_pct) {
                     eprintln!("Gagal menyimpan anggaran proyek: {err}");
                 }
@@ -654,7 +695,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 let view = evaluate_budget_view(&summary, None);
                 info_println!("{}", view.status_line());
                 if summary.is_budget_exceeded() {
-                    eprintln!("Anggaran proyek telah terlampaui. Naikkan --budget-usd untuk melanjutkan.");
+                    eprintln!(
+                        "Anggaran proyek telah terlampaui. Naikkan --budget-usd untuk melanjutkan."
+                    );
                     std::process::exit(1);
                 }
             }
@@ -731,26 +774,33 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 tool_name: None,
                 thinking_blocks: response.thinking_blocks.clone(),
             });
+            let mut budget_exceeded = false;
             if let Ok(meta) = store.save_session(&runner, existing_session_id) {
                 existing_session_id = Some(meta.session_id);
                 project_id = Some(meta.project_id);
                 if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
                     if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
-                        let budget_micro = cli.budget_usd.map(|u| (u * 1_000_000.0).round() as i64);
+                        let budget_micro = cli.budget_usd.map(budget_usd_to_micro);
                         let _ = meter.update_project_budget(
                             meta.project_id,
                             budget_micro,
                             cli.warn_pct,
                         );
                     }
-                    let rec = meter
-                        .record_response(meta.session_id, &response)
-                        .ok();
+                    let rec = meter.record_response(meta.session_id, &response).ok();
                     if let Ok(summary) = meter.project_summary(meta.project_id) {
                         let view = evaluate_budget_view(&summary, rec);
                         info_println!("\n{}", view.status_line());
+                        if summary.is_budget_exceeded() {
+                            budget_exceeded = true;
+                        }
                     }
                 }
+            }
+            if budget_exceeded {
+                eprintln!("Anggaran proyek telah terlampaui; menghentikan langkah lanjutan.");
+                final_response = Some(response);
+                break;
             }
             if active_mode == AgentMode::Build {
                 if let Some(req) = response.tool_calls.first().cloned() {
@@ -791,7 +841,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                     continue;
                                 }
                                 Err(err) => {
-                                    eprintln!("Tool MCP '{}.{}' gagal: {err}", srv.id, req.tool_name);
+                                    eprintln!(
+                                        "Tool MCP '{}.{}' gagal: {err}",
+                                        srv.id, req.tool_name
+                                    );
                                     runner.history.push(Message::user(
                                         format!(
                                             "Tool MCP `{}.{}` gagal: {err}\nJelaskan error ini secara singkat ke pengguna.",
@@ -847,8 +900,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     "Ditolak (mode non-interaktif --print): eksekusi tool MCP memerlukan persetujuan pengguna."
                         .to_string()
                 } else {
-                    let pretty_args = serde_json::to_string_pretty(&tc.arguments)
-                        .unwrap_or_else(|_| "{}".into());
+                    let pretty_args =
+                        serde_json::to_string_pretty(&tc.arguments).unwrap_or_else(|_| "{}".into());
                     println!(
                         "\n[Persetujuan MCP] Server: {} ({}) | Tool: {}\nArgumen:\n{}",
                         srv.name, srv.id, orig_tool, pretty_args
@@ -977,7 +1030,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 }
                                 CommandSafetyVerdict::Warn(reason) => {
                                     if cli.print_mode {
-                                        format!("Ditolak (-p): perintah berisiko tinggi ({reason}).")
+                                        format!(
+                                            "Ditolak (-p): perintah berisiko tinggi ({reason})."
+                                        )
                                     } else {
                                         println!("\n=== Peringatan Perintah Shell ({reason}) ===\n$ {cmd}");
                                         let ans = read_line_prompt(
@@ -1030,17 +1085,18 @@ async fn async_main(cli: Cli, root: PathBuf) {
             project_id = Some(meta.project_id);
             if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
                 if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
-                    let budget_micro = cli.budget_usd.map(|u| ((u * 1_000_000.0).round() as i64).max(1));
-                    let _ = meter.update_project_budget(
-                        meta.project_id,
-                        budget_micro,
-                        cli.warn_pct,
-                    );
+                    let budget_micro = cli
+                        .budget_usd
+                        .map(|u| ((u * 1_000_000.0).round() as i64).max(1));
+                    let _ =
+                        meter.update_project_budget(meta.project_id, budget_micro, cli.warn_pct);
                 }
                 let _ = meter.record_response(meta.session_id, &response);
                 if let Ok(summary) = meter.project_summary(meta.project_id) {
                     if summary.is_budget_exceeded() {
-                        eprintln!("Anggaran proyek terlampaui; menghentikan langkah tool berikutnya.");
+                        eprintln!(
+                            "Anggaran proyek terlampaui; menghentikan langkah tool berikutnya."
+                        );
                         break;
                     }
                 }
@@ -1080,7 +1136,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
                         "\n=== Diff: {} ===\n{}",
                         item.proposal.relative_path, item.proposal.unified_diff
                     );
-                    let ans = read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
+                    let ans =
+                        read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
                     item.decision = if ans.eq_ignore_ascii_case("y") {
                         ReviewDecision::Accepted
                     } else {
@@ -1152,10 +1209,44 @@ mod tests {
     fn cli_parses_yolo_and_auto_all_aliases() {
         let cli1 = Cli::try_parse_from(["dalang", "--yolo"]).expect("parse --yolo");
         assert!(cli1.yolo);
-        let cli2 = Cli::try_parse_from(["dalang", "--auto-all", "refactor"]).expect("parse --auto-all");
+        let cli2 =
+            Cli::try_parse_from(["dalang", "--auto-all", "refactor"]).expect("parse --auto-all");
         assert!(cli2.yolo);
-        let cli3 = Cli::try_parse_from(["dalang", "--plan", "audit arsitektur"]).expect("parse --plan");
+        let cli3 =
+            Cli::try_parse_from(["dalang", "--plan", "audit arsitektur"]).expect("parse --plan");
         assert!(cli3.plan_mode);
         assert_eq!(cli3.task.as_deref(), Some("audit arsitektur"));
+    }
+
+    #[test]
+    fn blocks_dangerous_project_env_keys_and_strips_single_quote_pair() {
+        for key in [
+            "OPENSSL_CONF",
+            "OPENSSL_MODULES",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "GOFLAGS",
+            "GOPROXY",
+            "DOTNET_STARTUP_HOOKS",
+            "PSMODULEPATH",
+            "OPENAI_API_BASE",
+            "OLLAMA_HOST",
+            "DALANG_API_KEY",
+            "DALANG_CUSTOM_FOO",
+        ] {
+            assert!(
+                is_blocked_project_env_key(key),
+                "expected {key} to be blocked"
+            );
+        }
+        assert!(!is_blocked_project_env_key("MY_APP_PORT"));
+
+        assert_eq!(strip_outer_quotes(r#""hello""#), "hello");
+        assert_eq!(strip_outer_quotes("'hello'"), "hello");
+        assert_eq!(strip_outer_quotes(r#""'inner'""#), "'inner'");
+        assert_eq!(strip_outer_quotes(r#""""double""""#), r#"""double"""#);
+        assert_eq!(strip_outer_quotes(r#""mismatched'"#), r#""mismatched'"#);
+        assert_eq!(budget_usd_to_micro(1e-9), 1);
+        assert_eq!(budget_usd_to_micro(1.25), 1_250_000);
     }
 }

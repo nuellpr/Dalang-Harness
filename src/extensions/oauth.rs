@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reqwest::Client;
@@ -131,7 +132,8 @@ mod win_dpapi {
     }
 
     pub fn protect(plain: &[u8]) -> Result<Vec<u8>, String> {
-        let len = u32::try_from(plain.len()).map_err(|_| "Data terlalu besar untuk DPAPI.".to_string())?;
+        let len = u32::try_from(plain.len())
+            .map_err(|_| "Data terlalu besar untuk DPAPI.".to_string())?;
         let in_blob = DataBlob {
             cb_data: len,
             pb_data: plain.as_ptr() as *mut u8,
@@ -164,7 +166,8 @@ mod win_dpapi {
     }
 
     pub fn unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
-        let len = u32::try_from(cipher.len()).map_err(|_| "Ciphertext DPAPI terlalu besar.".to_string())?;
+        let len = u32::try_from(cipher.len())
+            .map_err(|_| "Ciphertext DPAPI terlalu besar.".to_string())?;
         let in_blob = DataBlob {
             cb_data: len,
             pb_data: cipher.as_ptr() as *mut u8,
@@ -249,7 +252,9 @@ pub(crate) fn unprotect_secret_bytes(raw: &[u8]) -> Result<Vec<u8>, String> {
             #[cfg(not(windows))]
             {
                 let _ = hex_body;
-                return Err("File token terenkripsi Windows DPAPI tidak dapat dibaca di OS ini.".into());
+                return Err(
+                    "File token terenkripsi Windows DPAPI tidak dapat dibaca di OS ini.".into(),
+                );
             }
         }
     }
@@ -297,7 +302,10 @@ impl OAuthTokenStore {
     }
 
     pub fn connected_count(&self) -> usize {
-        self.tokens.len()
+        self.tokens
+            .values()
+            .filter(|t| !t.access_token.trim().is_empty())
+            .count()
     }
 
     pub fn upsert(&mut self, record: OAuthTokenRecord) -> std::io::Result<()> {
@@ -327,8 +335,7 @@ impl OAuthTokenStore {
 }
 
 fn base64url_no_pad(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut out = String::with_capacity((bytes.len() * 4).div_ceil(3));
     for chunk in bytes.chunks(3) {
         let b0 = chunk[0] as u32;
@@ -348,41 +355,23 @@ fn base64url_no_pad(bytes: &[u8]) -> String {
 }
 
 /// Generates `(code_verifier, code_challenge)` for OAuth 2.0 PKCE (`S256`).
-pub fn generate_pkce_pair() -> (String, String) {
+pub fn generate_pkce_pair() -> Result<(String, String), String> {
     let mut verifier_bytes = [0u8; 32];
-    if getrandom::getrandom(&mut verifier_bytes).is_err() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut fallback = Sha256::new();
-        fallback.update(nanos.to_le_bytes());
-        fallback.update(std::process::id().to_le_bytes());
-        fallback.update(b"dalang-pkce-verifier-v1");
-        verifier_bytes.copy_from_slice(&fallback.finalize());
-    }
+    getrandom::getrandom(&mut verifier_bytes)
+        .map_err(|e| format!("Gagal menghasilkan entropy acak (CSPRNG) untuk PKCE: {e}"))?;
     let verifier = base64url_no_pad(&verifier_bytes);
 
     let mut ch_hasher = Sha256::new();
     ch_hasher.update(verifier.as_bytes());
     let challenge = base64url_no_pad(&ch_hasher.finalize());
-    (verifier, challenge)
+    Ok((verifier, challenge))
 }
 
-pub fn generate_state() -> String {
+pub fn generate_state() -> Result<String, String> {
     let mut state_bytes = [0u8; 16];
-    if getrandom::getrandom(&mut state_bytes).is_err() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let mut hasher = Sha256::new();
-        hasher.update(nanos.to_le_bytes());
-        hasher.update(std::process::id().to_le_bytes());
-        hasher.update(b"dalang-oauth-state");
-        state_bytes.copy_from_slice(&hasher.finalize()[..16]);
-    }
-    base64url_no_pad(&state_bytes)
+    getrandom::getrandom(&mut state_bytes)
+        .map_err(|e| format!("Gagal menghasilkan entropy acak (CSPRNG) untuk state OAuth: {e}"))?;
+    Ok(base64url_no_pad(&state_bytes))
 }
 
 pub fn percent_encode(input: &str) -> String {
@@ -481,8 +470,8 @@ fn validate_oauth_url(raw: &str, field: &str) -> Result<String, String> {
         return Err(format!("Host URL {field} OAuth kosong."));
     };
     let is_https = parsed.scheme() == "https";
-    let is_loopback_http = parsed.scheme() == "http"
-        && matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1");
+    let is_loopback_http =
+        parsed.scheme() == "http" && matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1");
     if is_https || is_loopback_http {
         return Ok(trimmed.to_string());
     }
@@ -506,9 +495,30 @@ pub(crate) fn escape_html(input: &str) -> String {
     out
 }
 
+fn authorization_server_metadata_urls(auth_server_base: &str) -> Vec<String> {
+    let trimmed = auth_server_base.trim().trim_end_matches('/');
+    let mut urls = Vec::new();
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        if let Some(origin) = origin_of_url(trimmed) {
+            let path = parsed.path().trim_matches('/');
+            if !path.is_empty() {
+                urls.push(format!(
+                    "{origin}/.well-known/oauth-authorization-server/{path}"
+                ));
+            }
+            urls.push(format!("{origin}/.well-known/oauth-authorization-server"));
+            return urls;
+        }
+    }
+    urls.push(format!("{trimmed}/.well-known/oauth-authorization-server"));
+    urls
+}
+
 /// Discovers OAuth 2.0 Authorization Server metadata from an MCP resource URL
 /// using RFC 9728 (`/.well-known/oauth-protected-resource`) and RFC 8414 (`/.well-known/oauth-authorization-server`).
-pub async fn discover_oauth_metadata(resource_url: &str) -> Result<DiscoveredOAuthMetadata, String> {
+pub async fn discover_oauth_metadata(
+    resource_url: &str,
+) -> Result<DiscoveredOAuthMetadata, String> {
     let safe_resource = validate_oauth_url(resource_url, "resource")?;
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
@@ -538,18 +548,27 @@ pub async fn discover_oauth_metadata(resource_url: &str) -> Result<DiscoveredOAu
         }
     }
 
-    let as_url = format!("{auth_server_base}/.well-known/oauth-authorization-server");
-    let resp = client
-        .get(&as_url)
-        .send()
-        .await
-        .map_err(|e| format!("Gagal mengambil metadata OAuth ({as_url}): {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "Server OAuth tidak menyediakan metadata di {as_url} (HTTP {})",
-            resp.status().as_u16()
-        ));
+    let candidate_urls = authorization_server_metadata_urls(&auth_server_base);
+    let mut last_err = String::new();
+    let mut resp_ok = None;
+    for as_url in &candidate_urls {
+        match client.get(as_url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                resp_ok = Some(resp);
+                break;
+            }
+            Ok(resp) => {
+                last_err = format!(
+                    "Server OAuth tidak menyediakan metadata di {as_url} (HTTP {})",
+                    resp.status().as_u16()
+                );
+            }
+            Err(e) => {
+                last_err = format!("Gagal mengambil metadata OAuth ({as_url}): {e}");
+            }
+        }
     }
+    let resp = resp_ok.ok_or(last_err)?;
     let mut meta = resp
         .json::<DiscoveredOAuthMetadata>()
         .await
@@ -671,7 +690,7 @@ fn resolve_oauth_client_id(provider_id: &str, explicit: Option<&str>) -> Option<
         return Some(v.trim().to_string());
     }
     if provider_id.eq_ignore_ascii_case("google-workspace") || provider_id.starts_with("google") {
-        for key in ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_CLIENT_ID", "CLIENT_ID"] {
+        for key in ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_CLIENT_ID"] {
             if let Some(v) = crate::extensions::resolve_secret_env(key) {
                 return Some(v.trim().to_string());
             }
@@ -687,12 +706,7 @@ fn resolve_oauth_client_secret(provider_id: &str) -> Option<String> {
         return Some(v.trim().to_string());
     }
     if provider_id.eq_ignore_ascii_case("google-workspace") || provider_id.starts_with("google") {
-        for key in [
-            "GOOGLE_OAUTH_CLIENT_SECRET",
-            "GOOGLE_CLIENT_SECRET",
-            "SECRET_CLIENT",
-            "CLIENT_SECRET",
-        ] {
+        for key in ["GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_CLIENT_SECRET"] {
             if let Some(v) = crate::extensions::resolve_secret_env(key) {
                 return Some(v.trim().to_string());
             }
@@ -784,10 +798,14 @@ async fn run_oauth_pkce_flow_with_hook(
     };
     let client_secret = resolve_oauth_client_secret(&cfg.provider_id);
 
-    let (verifier, challenge) = generate_pkce_pair();
-    let state = generate_state();
+    let (verifier, challenge) = generate_pkce_pair()?;
+    let state = generate_state()?;
     let scope_str = cfg.scopes.join(" ");
-    let sep = if authorize_url.contains('?') { '&' } else { '?' };
+    let sep = if authorize_url.contains('?') {
+        '&'
+    } else {
+        '?'
+    };
     let mut full_auth_url = format!(
         "{authorize_url}{sep}response_type=code&client_id={}&redirect_uri={}&code_challenge={}&code_challenge_method=S256&state={}",
         percent_encode(&client_id),
@@ -837,6 +855,12 @@ async fn run_oauth_pkce_flow_with_hook(
             }
             let query = path.split_once('?').map(|(_, q)| q).unwrap_or("");
             let params = parse_query_params(query);
+            if params.get("state").map(String::as_str) != Some(state.as_str()) {
+                let _ = stream
+                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nInvalid state")
+                    .await;
+                continue;
+            }
             if let Some(err) = params.get("error") {
                 let desc = params.get("error_description").cloned().unwrap_or_default();
                 let safe_err = escape_html(err);
@@ -851,12 +875,6 @@ async fn run_oauth_pkce_flow_with_hook(
                 );
                 let _ = stream.write_all(resp.as_bytes()).await;
                 return Err(format!("OAuth ditolak: {err} {desc}"));
-            }
-            if params.get("state").map(String::as_str) != Some(state.as_str()) {
-                let _ = stream
-                    .write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 13\r\n\r\nInvalid state")
-                    .await;
-                continue;
             }
             let Some(code) = params.get("code").cloned().filter(|c| !c.is_empty()) else {
                 let _ = stream
@@ -904,7 +922,9 @@ async fn run_oauth_pkce_flow_with_hook(
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("Penukaran token OAuth ditolak (HTTP {status}): {body}"));
+        return Err(format!(
+            "Penukaran token OAuth ditolak (HTTP {status}): {body}"
+        ));
     }
     let tok: TokenEndpointResponse = resp
         .json()
@@ -928,7 +948,7 @@ async fn run_oauth_pkce_flow_with_hook(
         scopes,
         token_url: Some(token_url),
         client_id: Some(client_id),
-        resource: resource_url.map(str::to_string),
+        resource: oauth_resource.or_else(|| resource_url.map(str::to_string)),
     })
 }
 
@@ -1002,7 +1022,19 @@ pub async fn refresh_oauth_token(record: &OAuthTokenRecord) -> Result<OAuthToken
     })
 }
 
+fn refresh_lock_for(provider_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static REFRESH_LOCKS: OnceLock<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        OnceLock::new();
+    let map = REFRESH_LOCKS.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard
+        .entry(provider_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone()
+}
+
 /// Resolves a valid access token from `<config_dir>/oauth_tokens.json`, refreshing if needed.
+/// Serializes concurrent refreshes per `provider_id` to prevent single-use refresh token races.
 pub async fn resolve_valid_oauth_token_from(
     config_dir: &Path,
     provider_id: &str,
@@ -1012,6 +1044,24 @@ pub async fn resolve_valid_oauth_token_from(
     let rec = tokio::task::spawn_blocking(move || {
         let store = OAuthTokenStore::load_from(dir);
         store.get(&pid).cloned()
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    if !rec.is_expired_or_expiring() {
+        return Some(rec.access_token);
+    }
+
+    let lock = refresh_lock_for(provider_id);
+    let _guard = lock.lock().await;
+
+    // Re-read inside the lock in case a concurrent caller already refreshed and persisted the token.
+    let dir_reload = config_dir.to_path_buf();
+    let pid_reload = provider_id.to_string();
+    let rec = tokio::task::spawn_blocking(move || {
+        let store = OAuthTokenStore::load_from(dir_reload);
+        store.get(&pid_reload).cloned()
     })
     .await
     .ok()
@@ -1045,7 +1095,7 @@ mod tests {
 
     #[test]
     fn generates_pkce_s256_and_parses_query_params() {
-        let (verifier, challenge) = generate_pkce_pair();
+        let (verifier, challenge) = generate_pkce_pair().unwrap();
         assert!(verifier.len() >= 40);
         assert!(challenge.len() >= 40);
         assert!(!challenge.contains('='));
@@ -1129,7 +1179,9 @@ mod tests {
             .mount(&server)
             .await;
 
-        let meta = discover_oauth_metadata(&format!("{uri}/mcp")).await.unwrap();
+        let meta = discover_oauth_metadata(&format!("{uri}/mcp"))
+            .await
+            .unwrap();
         assert_eq!(
             meta.token_endpoint.as_deref(),
             Some(format!("{uri}/token").as_str())
@@ -1163,10 +1215,7 @@ mod tests {
     #[tokio::test]
     async fn refresh_includes_resolved_client_secret_from_overlay() {
         crate::extensions::set_secret_overlay("DALANG_OAUTH_GOOGLE_TEST_CLIENT_ID", "cid_123");
-        crate::extensions::set_secret_overlay(
-            "DALANG_OAUTH_GOOGLE_TEST_CLIENT_SECRET",
-            "csec_456",
-        );
+        crate::extensions::set_secret_overlay("DALANG_OAUTH_GOOGLE_TEST_CLIENT_SECRET", "csec_456");
         assert_eq!(
             resolve_oauth_client_id("google-test", None).as_deref(),
             Some("cid_123")
@@ -1179,7 +1228,9 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/token"))
-            .and(wiremock::matchers::body_string_contains("client_secret=csec_456"))
+            .and(wiremock::matchers::body_string_contains(
+                "client_secret=csec_456",
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "access_token": "google_fresh_tok",
                 "token_type": "Bearer",
@@ -1206,7 +1257,9 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_oauth_urls_and_escapes_html() {
-        assert!(validate_oauth_url("https://accounts.google.com/o/oauth2/v2/auth", "authorize").is_ok());
+        assert!(
+            validate_oauth_url("https://accounts.google.com/o/oauth2/v2/auth", "authorize").is_ok()
+        );
         assert!(validate_oauth_url("http://127.0.0.1:8080/token", "token").is_ok());
         assert!(validate_oauth_url("http://evil.example/token", "token").is_err());
         assert!(validate_oauth_url("file:///C:/Windows/System32/calc.exe", "authorize").is_err());
@@ -1300,8 +1353,23 @@ mod tests {
 
         let client = Client::new();
         let base_cb = redirect_uri.strip_suffix("/callback").unwrap();
-        let fav_resp = client.get(format!("{base_cb}/favicon.ico")).send().await.unwrap();
+        let fav_resp = client
+            .get(format!("{base_cb}/favicon.ico"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(fav_resp.status().as_u16(), 404);
+
+        // Forged ?error= without matching CSRF state must be rejected with 400 and not abort the flow.
+        let forged_err_resp = client
+            .get(format!(
+                "{redirect_uri}?error=access_denied&state=wrong-state"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(forged_err_resp.status().as_u16(), 400);
+        assert_eq!(forged_err_resp.text().await.unwrap(), "Invalid state");
 
         let cb_resp = client
             .get(format!("{redirect_uri}?code=auth_code_99&state={state}"))
@@ -1315,6 +1383,114 @@ mod tests {
         let rec = flow.await.unwrap().unwrap();
         assert_eq!(rec.access_token, "tok_e2e_ok");
         assert_eq!(rec.client_id.as_deref(), Some("dcr_loopback_cid"));
+        assert_eq!(rec.resource.as_deref(), Some(expected_resource.as_str()));
+    }
+
+    #[test]
+    fn google_oauth_does_not_fallback_to_generic_client_env_vars() {
+        crate::extensions::set_secret_overlay("CLIENT_ID", "unrelated-client-id");
+        crate::extensions::set_secret_overlay("CLIENT_SECRET", "unrelated-client-secret");
+        crate::extensions::set_secret_overlay("SECRET_CLIENT", "unrelated-secret-client");
+        assert_ne!(
+            resolve_oauth_client_id("google-isolated-test", None).as_deref(),
+            Some("unrelated-client-id")
+        );
+        let secret = resolve_oauth_client_secret("google-isolated-test");
+        assert_ne!(secret.as_deref(), Some("unrelated-client-secret"));
+        assert_ne!(secret.as_deref(), Some("unrelated-secret-client"));
+    }
+
+    #[tokio::test]
+    async fn rfc8414_path_discovery_connected_count_and_serialized_refresh() {
+        // 1. connected_count ignores blank access_token entries
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = OAuthTokenStore::load_from(dir.path().to_path_buf());
+        store
+            .upsert(OAuthTokenRecord {
+                provider_id: "blank".into(),
+                access_token: "   ".into(),
+                refresh_token: None,
+                token_type: "Bearer".into(),
+                expires_at_epoch: None,
+                scopes: vec![],
+                token_url: None,
+                client_id: None,
+                resource: None,
+            })
+            .unwrap();
+        assert_eq!(store.connected_count(), 0);
+
+        // 2. RFC 8414 §3 path-based issuer metadata discovery
+        let urls = authorization_server_metadata_urls("https://auth.example.com/tenant/v1/");
+        assert_eq!(
+            urls,
+            vec![
+                "https://auth.example.com/.well-known/oauth-authorization-server/tenant/v1",
+                "https://auth.example.com/.well-known/oauth-authorization-server",
+            ]
+        );
+        let disc_srv = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-protected-resource"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "authorization_servers": [format!("{}/tenant1", disc_srv.uri())]
+            })))
+            .mount(&disc_srv)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/oauth-authorization-server/tenant1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "authorization_endpoint": format!("{}/tenant1/authorize", disc_srv.uri()),
+                "token_endpoint": format!("{}/tenant1/token", disc_srv.uri())
+            })))
+            .mount(&disc_srv)
+            .await;
+        let meta = discover_oauth_metadata(&disc_srv.uri()).await.unwrap();
+        assert_eq!(
+            meta.token_endpoint.as_deref(),
+            Some(format!("{}/tenant1/token", disc_srv.uri()).as_str())
+        );
+
+        // 3. Concurrent refreshes for the same provider_id are serialized (only 1 HTTP refresh call)
+        let ref_srv = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_delay(Duration::from_millis(80))
+                    .set_body_json(serde_json::json!({
+                        "access_token": "tok_refreshed_once",
+                        "refresh_token": "ref_new",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    })),
+            )
+            .expect(1)
+            .mount(&ref_srv)
+            .await;
+
+        let pid = "serial-refresh-test";
+        store
+            .upsert(OAuthTokenRecord {
+                provider_id: pid.into(),
+                access_token: "tok_old".into(),
+                refresh_token: Some("ref_old".into()),
+                token_type: "Bearer".into(),
+                expires_at_epoch: Some(1),
+                scopes: vec![],
+                token_url: Some(format!("{}/token", ref_srv.uri())),
+                client_id: Some("cid".into()),
+                resource: None,
+            })
+            .unwrap();
+        assert_eq!(store.connected_count(), 1);
+
+        let (t1, t2) = tokio::join!(
+            resolve_valid_oauth_token_from(dir.path(), pid),
+            resolve_valid_oauth_token_from(dir.path(), pid),
+        );
+        assert_eq!(t1.as_deref(), Some("tok_refreshed_once"));
+        assert_eq!(t2.as_deref(), Some("tok_refreshed_once"));
     }
 
     #[tokio::test]

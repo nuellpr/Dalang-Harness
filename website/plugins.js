@@ -126,10 +126,18 @@
     }, 3000);
   }
 
+  function clearCliTokenUi() {
+    const cmdEl = document.getElementById('cli-token-cmd');
+    const wrapEl = document.getElementById('cli-token-wrap');
+    if (cmdEl) cmdEl.textContent = '';
+    if (wrapEl) wrapEl.hidden = true;
+  }
+
   function closeModal(id) {
     const el = document.getElementById(id);
     if (el) el.hidden = true;
     if (id === 'plugin-modal') ui.activePluginId = null;
+    if (id === 'export-modal') clearCliTokenUi();
   }
 
   async function apiJson(url, opts = {}) {
@@ -291,6 +299,7 @@
         if (item) openPluginModal(item);
       });
       card.addEventListener('keydown', (ev) => {
+        if (ev.target.closest('[data-quick-action]')) return;
         if (ev.key === 'Enter' || ev.key === ' ') {
           ev.preventDefault();
           const item = ui.plugins.find((p) => p.id === pid);
@@ -673,6 +682,7 @@
 
   // Reload catalog whenever user logs in or logs out
   window.addEventListener('dalang:auth-changed', () => {
+    clearCliTokenUi();
     loadPlugins();
   });
 
