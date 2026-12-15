@@ -142,6 +142,8 @@ fn is_blocked_project_env_key(key: &str) -> bool {
                 | "PROMPT_COMMAND"
                 | "PS4"
                 | "PSMODULEPATH"
+                | "ZDOTDIR"
+                | "SHELLOPTS"
                 | "RUSTFLAGS"
                 | "HTTP_PROXY"
                 | "HTTPS_PROXY"
@@ -150,6 +152,14 @@ fn is_blocked_project_env_key(key: &str) -> bool {
                 | "SSL_CERT_FILE"
                 | "SSL_CERT_DIR"
                 | "CURL_CA_BUNDLE"
+                | "REQUESTS_CA_BUNDLE"
+                | "CURL_HOME"
+                | "TMPDIR"
+                | "TEMP"
+                | "TMP"
+                | "XDG_CONFIG_HOME"
+                | "HOME"
+                | "USERPROFILE"
                 | "OPENSSL_CONF"
                 | "OPENSSL_MODULES"
                 | "JAVA_TOOL_OPTIONS"
@@ -684,9 +694,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
     if let Some(pid) = project_id {
         if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
             if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
-                let budget_micro = cli
-                    .budget_usd
-                    .map(|u| ((u * 1_000_000.0).round() as i64).max(1));
+                let budget_micro = cli.budget_usd.map(budget_usd_to_micro);
                 if let Err(err) = meter.update_project_budget(pid, budget_micro, cli.warn_pct) {
                     eprintln!("Gagal menyimpan anggaran proyek: {err}");
                 }
@@ -828,7 +836,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 req.tool_name,
                                 if cli.yolo { " (YOLO)" } else { "" }
                             );
-                            match call_mcp_tool(&srv, &req.tool_name, req.arguments).await {
+                            let mcp_res = tokio::select! {
+                                biased;
+                                _ = cancel_signal.cancelled() => {
+                                    eprintln!("\nEksekusi tool MCP dibatalkan oleh pengguna.");
+                                    std::process::exit(130);
+                                }
+                                res = call_mcp_tool(&srv, &req.tool_name, req.arguments) => res,
+                            };
+                            match mcp_res {
                                 Ok(output) => {
                                     let snippet: String = output.chars().take(6000).collect();
                                     runner.history.push(Message::user(
@@ -892,7 +908,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
             if let Some((srv, orig_tool)) = extensions.resolve_native_mcp_tool(&tc.name) {
                 let output = if cli.yolo {
                     eprintln!("▸ MCP {}.{} (YOLO)", srv.id, orig_tool);
-                    match call_mcp_tool(&srv, &orig_tool, tc.arguments).await {
+                    let mcp_res = tokio::select! {
+                        biased;
+                        _ = cancel_signal.cancelled() => {
+                            eprintln!("\nEksekusi tool MCP dibatalkan oleh pengguna.");
+                            std::process::exit(130);
+                        }
+                        res = call_mcp_tool(&srv, &orig_tool, tc.arguments) => res,
+                    };
+                    match mcp_res {
                         Ok(res) => res.chars().take(6000).collect(),
                         Err(err) => format!("Error: {err}"),
                     }
@@ -910,7 +934,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
                         .unwrap_or_default()
                         .to_ascii_lowercase();
                     if matches!(ans.as_str(), "y" | "ya" | "yes") {
-                        match call_mcp_tool(&srv, &orig_tool, tc.arguments).await {
+                        let mcp_res = tokio::select! {
+                            biased;
+                            _ = cancel_signal.cancelled() => {
+                                eprintln!("\nEksekusi tool MCP dibatalkan oleh pengguna.");
+                                std::process::exit(130);
+                            }
+                            res = call_mcp_tool(&srv, &orig_tool, tc.arguments) => res,
+                        };
+                        match mcp_res {
                             Ok(res) => res.chars().take(6000).collect(),
                             Err(err) => format!("Error: {err}"),
                         }
@@ -1040,8 +1072,14 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                         )
                                         .unwrap_or_default();
                                         if ans.eq_ignore_ascii_case("y") {
-                                            exec_run_command(runner.policy.root(), &tc.arguments)
-                                                .await
+                                            tokio::select! {
+                                                biased;
+                                                _ = cancel_signal.cancelled() => {
+                                                    eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
+                                                    std::process::exit(130);
+                                                }
+                                                out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                            }
                                         } else {
                                             "Ditolak oleh pengguna.".to_string()
                                         }
@@ -1050,7 +1088,14 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 CommandSafetyVerdict::Allow => {
                                     if cli.yolo {
                                         eprintln!("▸ $ {cmd} (YOLO)");
-                                        exec_run_command(runner.policy.root(), &tc.arguments).await
+                                        tokio::select! {
+                                            biased;
+                                            _ = cancel_signal.cancelled() => {
+                                                eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
+                                                std::process::exit(130);
+                                            }
+                                            out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                        }
                                     } else if cli.print_mode {
                                         "Ditolak: run_command tidak diizinkan otomatis pada mode -p."
                                             .to_string()
@@ -1060,8 +1105,14 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                             read_line_prompt("Jalankan perintah ini? (y/N): ")
                                                 .unwrap_or_default();
                                         if ans.eq_ignore_ascii_case("y") {
-                                            exec_run_command(runner.policy.root(), &tc.arguments)
-                                                .await
+                                            tokio::select! {
+                                                biased;
+                                                _ = cancel_signal.cancelled() => {
+                                                    eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
+                                                    std::process::exit(130);
+                                                }
+                                                out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                            }
                                         } else {
                                             "Ditolak oleh pengguna.".to_string()
                                         }
@@ -1085,9 +1136,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
             project_id = Some(meta.project_id);
             if let Ok(meter) = UsageMeter::new(&store, build_pricing(&registry)) {
                 if cli.budget_usd.is_some() || cli.warn_pct.is_some() {
-                    let budget_micro = cli
-                        .budget_usd
-                        .map(|u| ((u * 1_000_000.0).round() as i64).max(1));
+                    let budget_micro = cli.budget_usd.map(budget_usd_to_micro);
                     let _ =
                         meter.update_project_budget(meta.project_id, budget_micro, cli.warn_pct);
                 }
@@ -1233,6 +1282,16 @@ mod tests {
             "OLLAMA_HOST",
             "DALANG_API_KEY",
             "DALANG_CUSTOM_FOO",
+            "ZDOTDIR",
+            "SHELLOPTS",
+            "REQUESTS_CA_BUNDLE",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+            "XDG_CONFIG_HOME",
+            "CURL_HOME",
+            "HOME",
+            "USERPROFILE",
         ] {
             assert!(
                 is_blocked_project_env_key(key),

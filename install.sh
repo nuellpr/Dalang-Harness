@@ -4,6 +4,10 @@ set -eu
 
 REPO="nuellpr/Dalang-Harness"
 VERSION="${DALANG_VERSION:-latest}"
+if ! printf '%s\n' "$VERSION" | grep -Eq '^(latest|v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*)$'; then
+  echo "Format DALANG_VERSION tidak valid: ${VERSION} (gunakan 'latest' atau semver seperti 'v0.1.0')." >&2
+  exit 1
+fi
 if [ "$VERSION" = "latest" ]; then
   BASE_URL="https://github.com/${REPO}/releases/latest/download"
 else
@@ -30,7 +34,8 @@ esac
 
 ARCHIVE="dalang-${TARGET}.tar.gz"
 TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+STAGE_BIN=""
+trap 'rm -rf "$TMP_DIR"; [ -n "${STAGE_BIN:-}" ] && rm -f "$STAGE_BIN"' EXIT
 
 echo "Mengunduh ${ARCHIVE} dari GitHub Releases..."
 curl --proto '=https' --tlsv1.2 -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMP_DIR}/${ARCHIVE}"

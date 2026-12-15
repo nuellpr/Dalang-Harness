@@ -8,7 +8,13 @@ $ErrorActionPreference = "Stop"
 $Repo = "nuellpr/Dalang-Harness"
 $Target = "x86_64-pc-windows-msvc"
 $ArchiveName = "dalang-$Target.zip"
-if ([string]::IsNullOrWhiteSpace($Version) -or $Version -eq "latest") {
+if ([string]::IsNullOrWhiteSpace($Version)) {
+    $Version = "latest"
+}
+if ($Version -notmatch '^(latest|v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*)$') {
+    throw "Format versi tidak valid: $Version (gunakan 'latest' atau semver seperti 'v0.1.0')."
+}
+if ($Version -eq "latest") {
     $BaseUrl = "https://github.com/$Repo/releases/latest/download"
 } else {
     $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
@@ -47,12 +53,9 @@ try {
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $DestBin = Join-Path $InstallDir "dalang.exe"
-    $OldBin = Join-Path $InstallDir "dalang.exe.old"
+    $OldBin = Join-Path $InstallDir ("dalang.exe.old." + [Guid]::NewGuid().ToString("N"))
     $StageBin = Join-Path $InstallDir ("dalang.exe.tmp." + [Guid]::NewGuid().ToString("N"))
     Copy-Item -Path $BinSrc -Destination $StageBin -Force
-    if (Test-Path $OldBin) {
-        Remove-Item -Path $OldBin -Force -ErrorAction SilentlyContinue
-    }
     if (Test-Path $DestBin) {
         Move-Item -Path $DestBin -Destination $OldBin -Force
     }

@@ -314,7 +314,7 @@ def main() -> None:
             )
             assert st == 403
 
-            # Regression 7: custom plugin transport validation
+            # Regression 7: custom plugin transport & HTTP endpoint scheme validation
             st, _, _ = _request(
                 base,
                 "POST",
@@ -334,6 +334,20 @@ def main() -> None:
                 "POST",
                 "/api/plugins/custom",
                 {
+                    "name": "Bad HTTP Endpoint",
+                    "kind": "mcp",
+                    "summary": "Testing invalid HTTP URL scheme",
+                    "transport": "HTTP",
+                    "endpoint": "javascript:alert(1)",
+                },
+                cookie=new_sid,
+            )
+            assert st == 400
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/plugins/custom",
+                {
                     "name": "Good Transport",
                     "kind": "mcp",
                     "summary": "Testing valid HTTP transport",
@@ -343,6 +357,10 @@ def main() -> None:
                 cookie=new_sid,
             )
             assert st == 201
+
+            # Catalog provider_id matches Rust CLI (google-gmail / google-calendar)
+            assert api.CURATED_BY_ID["mcp-gmail"]["oauth"]["provider_id"] == "google-gmail"
+            assert api.CURATED_BY_ID["mcp-google-calendar"]["oauth"]["provider_id"] == "google-calendar"
 
             # Regression 8: Google OAuth callback ?error= redirects to CLI loopback when state is CLI login
             st, _, hdrs = _request(
@@ -430,6 +448,61 @@ def main() -> None:
             assert st == 200 and me["user"] is None
             csp = hdrs.get("Content-Security-Policy") or hdrs.get("content-security-policy") or ""
             assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp, f"Missing CSP header: {hdrs}"
+
+            # Regression 10: DELETE /api/auth/account also removes otp_lockouts rows
+            conn = api.open_db(db_path)
+            rem_locks = conn.execute(
+                "SELECT COUNT(*) FROM otp_lockouts WHERE email IN ('googleuser@example.com', 'reset:googleuser@example.com')"
+            ).fetchone()[0]
+            conn.close()
+            assert rem_locks == 0, f"Expected otp_lockouts cleanup on account delete, found {rem_locks}"
+
+            # Regression 11: Web Google OAuth callback enforces OTP cooldown
+            st, _, hdrs = _request(base, "GET", "/api/auth/google/start?next=/plugins")
+            assert st == 302
+            s1 = urllib.parse.parse_qs(urllib.parse.urlparse(hdrs["Location"]).query)["state"][0]
+            st, _, hdrs = _request(base, "GET", f"/api/auth/google/callback?code=g_code_ok&state={s1}")
+            assert st == 302 and "otp_challenge=" in hdrs["Location"]
+
+            st, _, hdrs = _request(base, "GET", "/api/auth/google/start?next=/plugins")
+            assert st == 302
+            s2 = urllib.parse.parse_qs(urllib.parse.urlparse(hdrs["Location"]).query)["state"][0]
+            otps_before = len(sent_otps)
+            st, _, hdrs = _request(base, "GET", f"/api/auth/google/callback?code=g_code_ok&state={s2}")
+            assert st == 302 and "auth_error=otp_cooldown" in hdrs["Location"], f"Expected otp_cooldown redirect, got {hdrs}"
+            assert len(sent_otps) == otps_before
+
+            # Regression 12: Concurrent OTP requests for same email cannot bypass cooldown
+            orig_sender = TestHandler.otp_sender
+            race_results: list[int] = []
+
+            def slow_sender(to_email: str, code: str, purpose: str, display_name: str) -> None:
+                time.sleep(0.15)
+                orig_sender(to_email, code, purpose, display_name)
+
+            TestHandler.otp_sender = staticmethod(slow_sender)
+            try:
+                otps_before_race = len(sent_otps)
+
+                def _fire_reg() -> None:
+                    st_r, _, _ = _request(
+                        base,
+                        "POST",
+                        "/api/auth/register",
+                        {"name": "Race User", "email": "race@example.com", "password": "Password123!"},
+                    )
+                    race_results.append(st_r)
+
+                t1 = threading.Thread(target=_fire_reg)
+                t2 = threading.Thread(target=_fire_reg)
+                t1.start()
+                t2.start()
+                t1.join(timeout=5)
+                t2.join(timeout=5)
+                assert sorted(race_results) == [200, 429], f"Expected [200, 429], got {race_results}"
+                assert len(sent_otps) == otps_before_race + 1
+            finally:
+                TestHandler.otp_sender = orig_sender
 
             print("ALL_AUTH_OTP_GOOGLE_TESTS_PASSED")
         finally:

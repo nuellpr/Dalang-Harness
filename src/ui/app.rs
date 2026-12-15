@@ -2017,21 +2017,28 @@ impl AppState {
                         self.session_id = Some(meta.session_id);
                         self.project_id = Some(meta.project_id);
                         let pricing = self.pricing_table();
-                        if let Ok(meter) = UsageMeter::new(&self.store, pricing) {
-                            let _ = meter.update_project_budget(
-                                meta.project_id,
-                                Some((usd * 1_000_000.0).round() as i64),
-                                warn,
-                            );
+                        let budget_micro = ((usd * 1_000_000.0).round() as i64).max(1);
+                        match UsageMeter::new(&self.store, pricing) {
+                            Ok(meter) => {
+                                if let Err(err) = meter.update_project_budget(
+                                    meta.project_id,
+                                    Some(budget_micro),
+                                    warn,
+                                ) {
+                                    self.status_notice = format!("Gagal menyimpan anggaran: {err}");
+                                    return;
+                                }
+                            }
+                            Err(err) => {
+                                self.status_notice =
+                                    format!("Gagal membuka pencatat anggaran: {err}");
+                                return;
+                            }
                         }
                         self.refresh_budget();
                         self.status_notice = format!(
                             "Anggaran diatur USD {usd:.2} (ambang {}%)",
-                            self.budget_view
-                                .warning_banner
-                                .as_ref()
-                                .map(|_| warn.unwrap_or(80))
-                                .unwrap_or_else(|| warn.unwrap_or(80))
+                            warn.unwrap_or(80)
                         );
                         return;
                     }
@@ -2654,7 +2661,16 @@ impl AppState {
                 handle.cancel();
                 self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
                 self.streaming_text.clear();
-                self.pending_tool_queue.clear();
+                for (tc_id, tc_name) in std::mem::take(&mut self.active_tool_calls) {
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            tc_id,
+                            tc_name,
+                            "Dibatalkan oleh pengguna.",
+                        ));
+                }
+                self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Permintaan dibatalkan oleh pengguna".into();
             } else if self.view != ActiveView::Chat {
                 self.view = ActiveView::Chat;
@@ -2910,8 +2926,10 @@ impl AppState {
                             let root = self.runner.policy.root().to_path_buf();
                             if let Ok(Some(restored)) = self.store.restore_by_id(&root, s.id) {
                                 self.runner = restored.runner;
-                                self.runner.active_effort =
-                                    self.registry.saved_effort(&self.runner.active_model);
+                                if self.runner.active_effort.is_none() {
+                                    self.runner.active_effort =
+                                        self.registry.saved_effort(&self.runner.active_model);
+                                }
                                 self.sync_preamble();
                                 self.session_id = Some(restored.session_id);
                                 self.project_id = Some(restored.project_id);
@@ -4427,5 +4445,56 @@ mod tests {
             apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
             assert_eq!(state.view, ActiveView::Chat);
         }
+    }
+
+    #[test]
+    fn tui_round6_esc_drains_tools_sessions_preserves_effort_and_budget_clamps_positive_usd() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = make_test_app_state(dir.path(), false);
+
+        // 1. Esc while in_flight drains active_tool_calls + pending_tool_queue into cancelled tool_results
+        let (handle, _sig) = cancel_pair();
+        state.in_flight = Some((handle, Instant::now()));
+        state
+            .active_tool_calls
+            .push(("call_esc_active".into(), "read_file".into()));
+        state.pending_tool_queue.push_back(ToolCall {
+            id: "call_esc_queued".into(),
+            name: "list_files".into(),
+            arguments: serde_json::json!({}),
+        });
+        state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+        assert!(state.in_flight.is_none());
+        assert!(state.active_tool_calls.is_empty());
+        assert!(state.pending_tool_queue.is_empty());
+        let ids: Vec<Option<&str>> = state
+            .runner
+            .history
+            .messages()
+            .iter()
+            .map(|m| m.tool_call_id.as_deref())
+            .collect();
+        assert!(ids.contains(&Some("call_esc_active")));
+        assert!(ids.contains(&Some("call_esc_queued")));
+
+        // 2. /sessions restore preserves restored active_effort instead of overwriting with None
+        state.runner.active_effort = Some(ReasoningEffort::High);
+        let meta = state.store.save_session(&state.runner, None).unwrap();
+        state.runner.active_effort = None;
+        state.sessions_list = state.store.list_sessions(dir.path()).unwrap();
+        state.sessions_cursor = state
+            .sessions_list
+            .iter()
+            .position(|s| s.id == meta.session_id)
+            .unwrap();
+        state.view = ActiveView::Sessions;
+        state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(state.runner.active_effort, Some(ReasoningEffort::High));
+
+        // 3. /budget clamps tiny positive USD to >= 1 micro-USD instead of failing
+        state.input = "/budget 0.0000001 75".into();
+        state.submit_input();
+        assert!(state.status_notice.contains("Anggaran diatur"));
+        assert!(!state.status_notice.contains("Gagal"));
     }
 }

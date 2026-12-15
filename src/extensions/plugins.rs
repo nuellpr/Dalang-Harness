@@ -714,13 +714,41 @@ pub fn featured_plugin_catalog() -> Vec<PluginManifest> {
 }
 
 pub fn is_valid_plugin_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id != "."
-        && id != ".."
-        && id
+    if id.is_empty()
+        || id.len() > 64
+        || id == "."
+        || id == ".."
+        || !id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return false;
+    }
+    !matches!(
+        id.to_ascii_lowercase().as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
 }
 
 pub fn install_plugin(
@@ -855,5 +883,9 @@ mod tests {
         let mut bad = featured_plugin_catalog()[0].clone();
         bad.id = "../../evil".into();
         assert!(install_plugin(dir.path(), &bad).is_err());
+
+        for reserved in ["con", "NUL", "com1", "LPT9"] {
+            assert!(!is_valid_plugin_id(reserved), "{reserved} must be rejected");
+        }
     }
 }

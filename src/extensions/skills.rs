@@ -33,6 +33,17 @@ pub struct SkillEntry {
     pub oauth: Option<OAuthConfig>,
 }
 
+fn strip_outer_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        return &trimmed[1..trimmed.len() - 1];
+    }
+    trimmed
+}
+
 /// Parses optional OAuth frontmatter fields (`oauth_provider`, `oauth_authorize_url`, `oauth_token_url`, `oauth_scopes`).
 pub fn parse_skill_oauth(raw: &str) -> Option<OAuthConfig> {
     let normalized = raw.replace("\r\n", "\n");
@@ -58,7 +69,7 @@ pub fn parse_skill_oauth(raw: &str) -> Option<OAuthConfig> {
         }
         if let Some((k, v)) = line.split_once(':') {
             let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'');
+            let val = strip_outer_quotes(v);
             if val.is_empty() {
                 continue;
             }
@@ -113,7 +124,7 @@ pub fn parse_skill_markdown(fallback_id: &str, raw: &str) -> (String, String, St
                 }
                 if let Some((k, v)) = line.split_once(':') {
                     let key = k.trim();
-                    let val = v.trim().trim_matches('"').trim_matches('\'');
+                    let val = strip_outer_quotes(v);
                     if key == "name" && !val.is_empty() {
                         name = val.to_string();
                     } else if key == "description" && !val.is_empty() {
@@ -428,5 +439,7 @@ mod tests {
         assert_eq!(name, "Name --- malicious: true");
         assert_eq!(desc, "Desc  line2");
         assert!(body.contains("Still body"));
+        assert_eq!(strip_outer_quotes("\"'inner'\""), "'inner'");
+        assert_eq!(strip_outer_quotes("\"mismatched'"), "\"mismatched'");
     }
 }

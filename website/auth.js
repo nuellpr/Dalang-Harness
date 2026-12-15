@@ -24,6 +24,7 @@
     google_email_unverified: 'Email akun Google Anda belum terverifikasi.',
     access_denied: 'Login Google dibatalkan.',
     otp_locked: 'Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal.',
+    otp_cooldown: 'Kode OTP baru saja dikirim. Tunggu sebentar sebelum mencoba lagi.',
     otp_send_failed: 'Gagal mengirim kode OTP ke email Google Anda. Silakan coba lagi.',
   };
 
@@ -221,7 +222,10 @@
     });
     document.getElementById('auth-form').addEventListener('submit', handleCredentialsSubmit);
     document.getElementById('otp-form').addEventListener('submit', handleOtpSubmit);
-    document.getElementById('otp-back-btn').addEventListener('click', () => showStep('credentials'));
+    document.getElementById('otp-back-btn').addEventListener('click', () => {
+      stopResendTimer();
+      showStep('credentials');
+    });
     document.getElementById('otp-resend-btn').addEventListener('click', handleResendOtp);
     document.getElementById('otp-code-input').addEventListener('input', (ev) => {
       ev.target.value = ev.target.value.replace(/\D/g, '').slice(0, 6);
@@ -241,7 +245,10 @@
       document.getElementById('forgot-email-input').value = document.getElementById('auth-email').value.trim();
       showStep('forgot');
     });
-    document.getElementById('forgot-back-btn').addEventListener('click', () => showStep('credentials'));
+    document.getElementById('forgot-back-btn').addEventListener('click', () => {
+      stopResendTimer();
+      showStep('credentials');
+    });
     document.getElementById('reset-resend-btn').addEventListener('click', handleResendResetOtp);
     document.getElementById('forgot-email-form').addEventListener('submit', handleForgotEmailSubmit);
     document.getElementById('reset-confirm-form').addEventListener('submit', handleResetConfirmSubmit);

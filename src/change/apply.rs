@@ -304,6 +304,10 @@ pub fn undo_applied_changes(
                 path: entry.relative_path.clone(),
                 source,
             })?;
+            #[cfg(unix)]
+            {
+                let _ = temp.as_file().set_permissions(perms.clone());
+            }
             #[cfg(windows)]
             #[allow(clippy::permissions_set_readonly_false)]
             if perms.readonly() {
@@ -315,7 +319,10 @@ pub fn undo_applied_changes(
                 path: entry.relative_path.clone(),
                 source: e.error,
             })?;
-            let _ = fs::set_permissions(&canonical, perms);
+            #[cfg(windows)]
+            {
+                let _ = fs::set_permissions(&canonical, perms);
+            }
         }
         reverted.push(entry.relative_path.clone());
     }

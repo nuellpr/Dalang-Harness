@@ -278,7 +278,11 @@ impl OAuthTokenStore {
             {
                 Some(parsed) => parsed,
                 None => {
-                    let _ = fs::copy(&path, config_dir.join("oauth_tokens.json.corrupt.bak"));
+                    let _ = atomic_write_file(
+                        &config_dir.join("oauth_tokens.json.corrupt.bak"),
+                        &raw_bytes,
+                        true,
+                    );
                     Vec::new()
                 }
             },
@@ -948,7 +952,7 @@ async fn run_oauth_pkce_flow_with_hook(
         scopes,
         token_url: Some(token_url),
         client_id: Some(client_id),
-        resource: oauth_resource.or_else(|| resource_url.map(str::to_string)),
+        resource: oauth_resource,
     })
 }
 

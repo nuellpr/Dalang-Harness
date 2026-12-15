@@ -377,7 +377,7 @@ CURATED_CATALOG: list[dict[str, Any]] = [
         "accent": "#ea4335",
         "summary": "Cari, baca, dan rangkum thread email Gmail langsung dengan OAuth 2.0.",
         "description": "Konektor MCP Gmail untuk menelusuri kotak masuk, merangkum diskusi penting, dan menyusun draf balasan.",
-        "oauth": {"provider_id": "google-workspace", "scopes": ["gmail.readonly"], "flow": "OAuth 2.0 + PKCE"},
+        "oauth": {"provider_id": "google-gmail", "scopes": ["gmail.readonly"], "flow": "OAuth 2.0 + PKCE"},
         "transport": "HTTP (https://gmail.mcp.claude.com/mcp)",
         "components": {"mcps": ["gmail"], "skills": []},
         "cli_hint": "dalang → F7 /market → Gmail → Enter / Ctrl+L",
@@ -394,7 +394,7 @@ CURATED_CATALOG: list[dict[str, Any]] = [
         "accent": "#4285f4",
         "summary": "Cek jadwal rapat, cari slot kosong, dan kelola agenda Google Calendar.",
         "description": "Konektor MCP Google Calendar dengan OAuth 2.0 untuk membaca jadwal harian dan merencanakan pertemuan.",
-        "oauth": {"provider_id": "google-workspace", "scopes": ["calendar.readonly"], "flow": "OAuth 2.0 + PKCE"},
+        "oauth": {"provider_id": "google-calendar", "scopes": ["calendar.readonly"], "flow": "OAuth 2.0 + PKCE"},
         "transport": "HTTP (https://gcal.mcp.claude.com/mcp)",
         "components": {"mcps": ["google-calendar"], "skills": []},
         "cli_hint": "dalang → F7 /market → Google Calendar → Enter / Ctrl+L",
@@ -800,6 +800,22 @@ CURATED_BY_ID = {item["id"]: item for item in CURATED_CATALOG}
 
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, list[float]] = {}
+_OTP_EMAIL_LOCKS_GUARD = threading.Lock()
+_OTP_EMAIL_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _otp_email_lock(email: str) -> threading.Lock:
+    key = email.strip().lower()
+    with _OTP_EMAIL_LOCKS_GUARD:
+        if len(_OTP_EMAIL_LOCKS) > 2000:
+            stale = [k for k, lk in _OTP_EMAIL_LOCKS.items() if not lk.locked()]
+            for k in stale:
+                _OTP_EMAIL_LOCKS.pop(k, None)
+        lk = _OTP_EMAIL_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _OTP_EMAIL_LOCKS[key] = lk
+        return lk
 
 
 def _check_rate_limit(key: str, limit: int = 25, window_secs: int = 60) -> bool:
@@ -1269,70 +1285,71 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         password_hash: str | None = None,
         user_id: int | None = None,
     ) -> dict[str, Any] | None:
-        now = int(time.time())
-        lock_key = f"reset:{email}" if purpose == "reset" else email
-        failed, locked_until = self._get_lockout_state(conn, lock_key, now)
-        if locked_until > now:
-            rem = locked_until - now
-            self._send_json(
-                429,
-                {
-                    "error": f"Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal. Coba lagi dalam {_format_duration_id(rem)}.",
-                    "locked_until": locked_until,
-                    "attempts_remaining": 0,
-                },
-            )
-            return None
-
-        existing_ch = conn.execute(
-            "SELECT last_sent_at FROM otp_challenges WHERE email = ? AND purpose = ? AND expires_at > ? ORDER BY last_sent_at DESC LIMIT 1",
-            (email, purpose, now),
-        ).fetchone()
-        if existing_ch:
-            wait = OTP_RESEND_COOLDOWN_SECS - (now - int(existing_ch["last_sent_at"]))
-            if wait > 0:
-                self._send_json(429, {"error": f"Tunggu {wait} detik sebelum meminta kode OTP baru."})
+        with _otp_email_lock(email):
+            now = int(time.time())
+            lock_key = f"reset:{email}" if purpose == "reset" else email
+            failed, locked_until = self._get_lockout_state(conn, lock_key, now)
+            if locked_until > now:
+                rem = locked_until - now
+                self._send_json(
+                    429,
+                    {
+                        "error": f"Akun terkunci sementara selama 24 jam karena 5 kali percobaan OTP gagal. Coba lagi dalam {_format_duration_id(rem)}.",
+                        "locked_until": locked_until,
+                        "attempts_remaining": 0,
+                    },
+                )
                 return None
 
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        challenge_id = secrets.token_urlsafe(24)
+            existing_ch = conn.execute(
+                "SELECT last_sent_at FROM otp_challenges WHERE email = ? AND purpose = ? AND expires_at > ? ORDER BY last_sent_at DESC LIMIT 1",
+                (email, purpose, now),
+            ).fetchone()
+            if existing_ch:
+                wait = OTP_RESEND_COOLDOWN_SECS - (now - int(existing_ch["last_sent_at"]))
+                if wait > 0:
+                    self._send_json(429, {"error": f"Tunggu {wait} detik sebelum meminta kode OTP baru."})
+                    return None
 
-        try:
-            self.otp_sender(email, code, purpose, name or "")
-        except Exception as exc:
-            self._send_json(502, {"error": str(exc)})
-            return None
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            challenge_id = secrets.token_urlsafe(24)
 
-        conn.execute("DELETE FROM otp_challenges WHERE expires_at <= ? OR (email = ? AND purpose = ?)", (now, email, purpose))
-        conn.execute(
-            """
-            INSERT INTO otp_challenges(
-                id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
-            """,
-            (
-                challenge_id,
-                purpose,
-                email,
-                name,
-                password_hash,
-                user_id,
-                _hash_otp(challenge_id, code),
-                now,
-                now + OTP_TTL_SECS,
-                now,
-            ),
-        )
-        conn.commit()
-        return {
-            "otp_required": True,
-            "challenge_id": challenge_id,
-            "email": email,
-            "purpose": purpose,
-            "expires_in": OTP_TTL_SECS,
-            "resend_cooldown": OTP_RESEND_COOLDOWN_SECS,
-            "attempts_remaining": max(1, OTP_MAX_ATTEMPTS - failed),
-        }
+            try:
+                self.otp_sender(email, code, purpose, name or "")
+            except Exception as exc:
+                self._send_json(502, {"error": str(exc)})
+                return None
+
+            conn.execute("DELETE FROM otp_challenges WHERE expires_at <= ? OR (email = ? AND purpose = ?)", (now, email, purpose))
+            conn.execute(
+                """
+                INSERT INTO otp_challenges(
+                    id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """,
+                (
+                    challenge_id,
+                    purpose,
+                    email,
+                    name,
+                    password_hash,
+                    user_id,
+                    _hash_otp(challenge_id, code),
+                    now,
+                    now + OTP_TTL_SECS,
+                    now,
+                ),
+            )
+            conn.commit()
+            return {
+                "otp_required": True,
+                "challenge_id": challenge_id,
+                "email": email,
+                "purpose": purpose,
+                "expires_in": OTP_TTL_SECS,
+                "resend_cooldown": OTP_RESEND_COOLDOWN_SECS,
+                "attempts_remaining": max(1, OTP_MAX_ATTEMPTS - failed),
+            }
 
     def _merged_plugins(
         self, conn: sqlite3.Connection, user: dict[str, Any] | None
@@ -1609,39 +1626,50 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     )
                     return
 
-                otp_code = f"{secrets.randbelow(1_000_000):06d}"
-                challenge_id = secrets.token_urlsafe(24)
-                try:
-                    self.otp_sender(email, otp_code, "google", user_name)
-                except Exception as exc:
-                    print(f"[dalang-api] google otp send error: {exc}")
-                    conn.commit()
-                    sep = "&" if "?" in next_path else "?"
-                    self._send_redirect(f"{next_path}{sep}auth_error=otp_send_failed")
-                    return
+                with _otp_email_lock(email):
+                    now = int(time.time())
+                    existing_gch = conn.execute(
+                        "SELECT last_sent_at FROM otp_challenges WHERE email = ? AND purpose = 'google' AND expires_at > ? ORDER BY last_sent_at DESC LIMIT 1",
+                        (email, now),
+                    ).fetchone()
+                    if existing_gch and (OTP_RESEND_COOLDOWN_SECS - (now - int(existing_gch["last_sent_at"]))) > 0:
+                        conn.commit()
+                        _fail_google_redirect("otp_cooldown")
+                        return
 
-                conn.execute(
-                    "DELETE FROM otp_challenges WHERE expires_at <= ? OR (email = ? AND purpose = 'google')",
-                    (now, email),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO otp_challenges(
-                        id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at
-                    ) VALUES (?, 'google', ?, ?, NULL, ?, ?, 0, ?, ?, ?)
-                    """,
-                    (
-                        challenge_id,
-                        email,
-                        user_name,
-                        user_id,
-                        _hash_otp(challenge_id, otp_code),
-                        now,
-                        now + OTP_TTL_SECS,
-                        now,
-                    ),
-                )
-                conn.commit()
+                    otp_code = f"{secrets.randbelow(1_000_000):06d}"
+                    challenge_id = secrets.token_urlsafe(24)
+                    try:
+                        self.otp_sender(email, otp_code, "google", user_name)
+                    except Exception as exc:
+                        print(f"[dalang-api] google otp send error: {exc}")
+                        conn.commit()
+                        sep = "&" if "?" in next_path else "?"
+                        self._send_redirect(f"{next_path}{sep}auth_error=otp_send_failed")
+                        return
+
+                    conn.execute(
+                        "DELETE FROM otp_challenges WHERE expires_at <= ? OR (email = ? AND purpose = 'google')",
+                        (now, email),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO otp_challenges(
+                            id, purpose, email, name, password_hash, user_id, code_hash, attempts, last_sent_at, expires_at, created_at
+                        ) VALUES (?, 'google', ?, ?, NULL, ?, ?, 0, ?, ?, ?)
+                        """,
+                        (
+                            challenge_id,
+                            email,
+                            user_name,
+                            user_id,
+                            _hash_otp(challenge_id, otp_code),
+                            now,
+                            now + OTP_TTL_SECS,
+                            now,
+                        ),
+                    )
+                    conn.commit()
                 sep = "&" if "?" in next_path else "?"
                 self._send_redirect(f"{next_path}{sep}otp_challenge={urllib.parse.quote(challenge_id)}")
                 return
@@ -1661,6 +1689,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
                 lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
                 failed, locked_until = self._get_lockout_state(conn, lock_key, now)
+                conn.commit()
                 if locked_until > now:
                     rem = locked_until - now
                     self._send_json(
@@ -1963,44 +1992,49 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
                     return
                 challenge_id = str(data.get("challenge_id", "")).strip()
-                ch = conn.execute("SELECT * FROM otp_challenges WHERE id = ?", (challenge_id,)).fetchone()
-                if not ch:
+                ch_peek = conn.execute("SELECT email FROM otp_challenges WHERE id = ?", (challenge_id,)).fetchone()
+                if not ch_peek:
                     self._send_json(400, {"error": "Sesi OTP tidak ditemukan. Ulangi proses masuk/daftar."})
                     return
-                now = int(time.time())
-                if int(ch["expires_at"]) <= now:
-                    conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
-                    conn.commit()
-                    self._send_json(400, {"error": "Sesi OTP sudah kedaluwarsa. Ulangi proses masuk/daftar."})
-                    return
-                lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
-                failed, locked_until = self._get_lockout_state(conn, lock_key, now)
-                if locked_until > now:
-                    rem = locked_until - now
-                    self._send_json(
-                        429,
-                        {
-                            "error": f"Akun sedang dalam cooldown 24 jam. Coba lagi dalam {_format_duration_id(rem)}.",
-                            "locked_until": locked_until,
-                            "attempts_remaining": 0,
-                        },
+                with _otp_email_lock(ch_peek["email"]):
+                    ch = conn.execute("SELECT * FROM otp_challenges WHERE id = ?", (challenge_id,)).fetchone()
+                    if not ch:
+                        self._send_json(400, {"error": "Sesi OTP tidak ditemukan. Ulangi proses masuk/daftar."})
+                        return
+                    now = int(time.time())
+                    if int(ch["expires_at"]) <= now:
+                        conn.execute("DELETE FROM otp_challenges WHERE id = ?", (challenge_id,))
+                        conn.commit()
+                        self._send_json(400, {"error": "Sesi OTP sudah kedaluwarsa. Ulangi proses masuk/daftar."})
+                        return
+                    lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
+                    failed, locked_until = self._get_lockout_state(conn, lock_key, now)
+                    if locked_until > now:
+                        rem = locked_until - now
+                        self._send_json(
+                            429,
+                            {
+                                "error": f"Akun sedang dalam cooldown 24 jam. Coba lagi dalam {_format_duration_id(rem)}.",
+                                "locked_until": locked_until,
+                                "attempts_remaining": 0,
+                            },
+                        )
+                        return
+                    wait = OTP_RESEND_COOLDOWN_SECS - (now - int(ch["last_sent_at"]))
+                    if wait > 0:
+                        self._send_json(429, {"error": f"Tunggu {wait} detik sebelum mengirim ulang kode OTP."})
+                        return
+                    code = f"{secrets.randbelow(1_000_000):06d}"
+                    try:
+                        self.otp_sender(ch["email"], code, ch["purpose"], ch["name"] or "")
+                    except Exception as exc:
+                        self._send_json(502, {"error": str(exc)})
+                        return
+                    conn.execute(
+                        "UPDATE otp_challenges SET code_hash = ?, last_sent_at = ?, expires_at = ? WHERE id = ?",
+                        (_hash_otp(challenge_id, code), now, now + OTP_TTL_SECS, challenge_id),
                     )
-                    return
-                wait = OTP_RESEND_COOLDOWN_SECS - (now - int(ch["last_sent_at"]))
-                if wait > 0:
-                    self._send_json(429, {"error": f"Tunggu {wait} detik sebelum mengirim ulang kode OTP."})
-                    return
-                code = f"{secrets.randbelow(1_000_000):06d}"
-                try:
-                    self.otp_sender(ch["email"], code, ch["purpose"], ch["name"] or "")
-                except Exception as exc:
-                    self._send_json(502, {"error": str(exc)})
-                    return
-                conn.execute(
-                    "UPDATE otp_challenges SET code_hash = ?, last_sent_at = ?, expires_at = ? WHERE id = ?",
-                    (_hash_otp(challenge_id, code), now, now + OTP_TTL_SECS, challenge_id),
-                )
-                conn.commit()
+                    conn.commit()
                 self._send_json(
                     200,
                     {
@@ -2160,6 +2194,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     "SELECT id, name, email, google_sub, created_at FROM users WHERE id = ?",
                     (ch["user_id"],),
                 ).fetchone()
+                if not u:
+                    conn.commit()
+                    self._send_json(404, {"error": "Akun tidak ditemukan."})
+                    return
                 token = self._create_session(conn, int(u["id"]))
                 conn.commit()
                 self._send_json(
@@ -2252,6 +2290,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/auth/profile":
+                if not _check_rate_limit(f"profile:{self._client_ip()}", limit=15, window_secs=60):
+                    self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                    return
                 new_name = str(data.get("name", "")).strip()
                 current_pw = str(data.get("current_password", ""))
                 new_pw = str(data.get("new_password", ""))
@@ -2402,6 +2443,11 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if len(endpoint) < 2 or len(endpoint) > 200:
                     self._send_json(400, {"error": "Endpoint / perintah tidak boleh kosong."})
                     return
+                if transport == "HTTP":
+                    ep_parsed = urlparse(endpoint)
+                    if ep_parsed.scheme not in ("http", "https") or not ep_parsed.netloc:
+                        self._send_json(400, {"error": "Endpoint HTTP harus berupa URL http:// atau https:// yang valid."})
+                        return
                 if oauth_provider and not SLUG_RE.match(oauth_provider):
                     self._send_json(400, {"error": "Provider OAuth hanya boleh huruf kecil, angka, '-', '_'."})
                     return
@@ -2440,6 +2486,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         path = parsed.path.rstrip("/")
 
         if path == "/api/auth/account":
+            if not _check_rate_limit(f"account_del:{self._client_ip()}", limit=10, window_secs=60):
+                self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
+                return
             data = self._read_json()
             if data is None:
                 return
@@ -2466,6 +2515,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         )
                         return
                 conn.execute("DELETE FROM otp_challenges WHERE email = ?", (user["email"],))
+                conn.execute("DELETE FROM otp_lockouts WHERE email IN (?, ?)", (user["email"], f"reset:{user['email']}"))
                 conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
                 conn.commit()
                 self._send_json(200, {"ok": True, "deleted": True}, extra_headers=[self._cookie_header("", 0)])

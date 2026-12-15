@@ -358,7 +358,8 @@ fn parse_wire_tool_calls(raw: Vec<OpenAiToolCallWire>) -> Result<Vec<ToolCall>, 
 fn apply_stream_tool_deltas(
     accum: &mut Vec<StreamToolAccum>,
     deltas: Vec<ChatStreamToolCallDelta>,
-) {
+    total_bytes: &mut usize,
+) -> Result<(), ProviderError> {
     const MAX_STREAM_TOOL_INDEX: usize = 64;
     for d in deltas {
         if d.index >= MAX_STREAM_TOOL_INDEX {
@@ -370,18 +371,42 @@ fn apply_stream_tool_deltas(
         let slot = &mut accum[d.index];
         if let Some(id) = d.id {
             if !id.is_empty() {
+                *total_bytes = total_bytes
+                    .saturating_sub(slot.id.len())
+                    .saturating_add(id.len());
+                if *total_bytes > MAX_STREAM_BUFFER_BYTES {
+                    return Err(ProviderError::InvalidResponse(
+                        "Buffer argumen tool stream penyedia utama melebihi batas maksimum 16 MiB."
+                            .into(),
+                    ));
+                }
                 slot.id = id;
             }
         }
         if let Some(func) = d.function {
             if let Some(name) = func.name {
+                *total_bytes = total_bytes.saturating_add(name.len());
+                if *total_bytes > MAX_STREAM_BUFFER_BYTES {
+                    return Err(ProviderError::InvalidResponse(
+                        "Buffer argumen tool stream penyedia utama melebihi batas maksimum 16 MiB."
+                            .into(),
+                    ));
+                }
                 slot.name.push_str(&name);
             }
             if let Some(args) = func.arguments {
+                *total_bytes = total_bytes.saturating_add(args.len());
+                if *total_bytes > MAX_STREAM_BUFFER_BYTES {
+                    return Err(ProviderError::InvalidResponse(
+                        "Buffer argumen tool stream penyedia utama melebihi batas maksimum 16 MiB."
+                            .into(),
+                    ));
+                }
                 slot.arguments.push_str(&args);
             }
         }
     }
+    Ok(())
 }
 
 fn extract_stream_error(payload: &str) -> Option<String> {
@@ -660,6 +685,7 @@ impl ProviderAdapter for PrimaryProvider {
         let mut full_text = String::new();
         let mut usage = TokenUsage::default();
         let mut tool_accums: Vec<StreamToolAccum> = Vec::new();
+        let mut tool_accum_bytes: usize = 0;
         let mut raw_buf: Vec<u8> = Vec::new();
         let mut line_buf = String::new();
 
@@ -712,7 +738,11 @@ impl ProviderAdapter for PrimaryProvider {
                         }
                         if let Some(choice) = evt.choices.into_iter().next() {
                             if !choice.delta.tool_calls.is_empty() {
-                                apply_stream_tool_deltas(&mut tool_accums, choice.delta.tool_calls);
+                                apply_stream_tool_deltas(
+                                    &mut tool_accums,
+                                    choice.delta.tool_calls,
+                                    &mut tool_accum_bytes,
+                                )?;
                                 let _ = delta_tx.send(String::new());
                             }
                             if let Some(delta) = choice.delta.content {
@@ -755,7 +785,11 @@ impl ProviderAdapter for PrimaryProvider {
                     }
                     if let Some(choice) = evt.choices.into_iter().next() {
                         if !choice.delta.tool_calls.is_empty() {
-                            apply_stream_tool_deltas(&mut tool_accums, choice.delta.tool_calls);
+                            apply_stream_tool_deltas(
+                                &mut tool_accums,
+                                choice.delta.tool_calls,
+                                &mut tool_accum_bytes,
+                            )?;
                         }
                         if let Some(delta) = choice.delta.content {
                             if !delta.is_empty() {
@@ -1103,6 +1137,7 @@ mod tests {
         assert!(resp.text.contains("Hi"));
 
         let mut accum = Vec::new();
+        let mut accum_bytes = 0usize;
         apply_stream_tool_deltas(
             &mut accum,
             vec![ChatStreamToolCallDelta {
@@ -1110,8 +1145,26 @@ mod tests {
                 id: Some("bad".into()),
                 function: None,
             }],
-        );
+            &mut accum_bytes,
+        )
+        .unwrap();
         assert!(accum.is_empty());
+
+        accum_bytes = MAX_STREAM_BUFFER_BYTES;
+        let cap_err = apply_stream_tool_deltas(
+            &mut accum,
+            vec![ChatStreamToolCallDelta {
+                index: 0,
+                id: Some("c1".into()),
+                function: Some(ChatStreamFunctionDelta {
+                    name: Some("read_file".into()),
+                    arguments: Some("{}".into()),
+                }),
+            }],
+            &mut accum_bytes,
+        )
+        .unwrap_err();
+        assert!(matches!(cap_err, ProviderError::InvalidResponse(_)));
     }
 
     #[tokio::test]

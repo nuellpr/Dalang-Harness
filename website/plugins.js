@@ -505,7 +505,7 @@
       toggleWrap.hidden = true;
       uninstallBtn.hidden = true;
       installBtn.hidden = false;
-      installBtn.textContent = item.oauth ? 'Pasang Plugin' : 'Pasang Plugin';
+      installBtn.textContent = 'Pasang Plugin';
       installBtn.onclick = () => installPlugin(item);
     }
 

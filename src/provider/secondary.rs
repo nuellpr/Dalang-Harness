@@ -16,6 +16,7 @@ const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 const DEFAULT_MAX_TOKENS: u32 = 4096;
 const MAX_STREAM_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STREAM_TOOL_INDEX: usize = 64;
 
 /// Secondary provider adapter (Anthropic Messages API format).
 /// API keys are read from environment variables and redacted from Debug output.
@@ -674,6 +675,7 @@ impl ProviderAdapter for SecondaryProvider {
             std::collections::BTreeMap::new();
         let mut thinking_accums: std::collections::BTreeMap<usize, StreamThinkingBlock> =
             std::collections::BTreeMap::new();
+        let mut accum_bytes: usize = 0;
         let mut raw_buf: Vec<u8> = Vec::new();
         let mut line_buf = String::new();
 
@@ -706,6 +708,7 @@ impl ProviderAdapter for SecondaryProvider {
                     &mut usage,
                     &mut tool_accums,
                     &mut thinking_accums,
+                    &mut accum_bytes,
                     &delta_tx,
                 )?;
             }
@@ -719,6 +722,7 @@ impl ProviderAdapter for SecondaryProvider {
                 &mut usage,
                 &mut tool_accums,
                 &mut thinking_accums,
+                &mut accum_bytes,
                 &delta_tx,
             )?;
         }
@@ -805,6 +809,7 @@ fn process_anthropic_sse_line(
     usage: &mut TokenUsage,
     tool_accums: &mut std::collections::BTreeMap<usize, (String, String, String)>,
     thinking_accums: &mut std::collections::BTreeMap<usize, StreamThinkingBlock>,
+    accum_bytes: &mut usize,
     delta_tx: &tokio::sync::mpsc::UnboundedSender<String>,
 ) -> Result<(), ProviderError> {
     let Some(data) = line.strip_prefix("data:") else {
@@ -847,6 +852,9 @@ fn process_anthropic_sse_line(
         }
         Some("content_block_start") => {
             let idx = val.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            if idx >= MAX_STREAM_TOOL_INDEX {
+                return Ok(());
+            }
             let block_type = val.pointer("/content_block/type").and_then(|v| v.as_str());
             if block_type == Some("tool_use") {
                 let id = val
@@ -859,6 +867,15 @@ fn process_anthropic_sse_line(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
+                *accum_bytes = accum_bytes
+                    .saturating_add(id.len())
+                    .saturating_add(name.len());
+                if *accum_bytes > MAX_STREAM_BUFFER_BYTES {
+                    return Err(ProviderError::InvalidResponse(
+                        "Buffer tool/thinking stream penyedia kedua melebihi batas maksimum 16 MiB."
+                            .into(),
+                    ));
+                }
                 tool_accums.insert(idx, (id, name, String::new()));
             } else if block_type == Some("thinking") {
                 thinking_accums.insert(
@@ -870,6 +887,13 @@ fn process_anthropic_sse_line(
                 );
             } else if block_type == Some("redacted_thinking") {
                 if let Some(d) = val.pointer("/content_block/data").and_then(|v| v.as_str()) {
+                    *accum_bytes = accum_bytes.saturating_add(d.len());
+                    if *accum_bytes > MAX_STREAM_BUFFER_BYTES {
+                        return Err(ProviderError::InvalidResponse(
+                            "Buffer tool/thinking stream penyedia kedua melebihi batas maksimum 16 MiB."
+                                .into(),
+                        ));
+                    }
                     thinking_accums.insert(
                         idx,
                         StreamThinkingBlock::Redacted(serde_json::json!({
@@ -896,9 +920,18 @@ fn process_anthropic_sse_line(
                         let _ = delta_tx.send(txt.to_string());
                     }
                 }
+            } else if idx >= MAX_STREAM_TOOL_INDEX {
+                return Ok(());
             } else if delta_type == Some("input_json_delta") {
                 if let Some(part) = val.pointer("/delta/partial_json").and_then(|v| v.as_str()) {
                     if let Some(entry) = tool_accums.get_mut(&idx) {
+                        *accum_bytes = accum_bytes.saturating_add(part.len());
+                        if *accum_bytes > MAX_STREAM_BUFFER_BYTES {
+                            return Err(ProviderError::InvalidResponse(
+                                "Buffer tool/thinking stream penyedia kedua melebihi batas maksimum 16 MiB."
+                                    .into(),
+                            ));
+                        }
                         entry.2.push_str(part);
                         let _ = delta_tx.send(String::new());
                     }
@@ -908,6 +941,13 @@ fn process_anthropic_sse_line(
                     if let Some(StreamThinkingBlock::Thinking { thinking, .. }) =
                         thinking_accums.get_mut(&idx)
                     {
+                        *accum_bytes = accum_bytes.saturating_add(t.len());
+                        if *accum_bytes > MAX_STREAM_BUFFER_BYTES {
+                            return Err(ProviderError::InvalidResponse(
+                                "Buffer tool/thinking stream penyedia kedua melebihi batas maksimum 16 MiB."
+                                    .into(),
+                            ));
+                        }
                         thinking.push_str(t);
                         let _ = delta_tx.send(String::new());
                     }
@@ -917,6 +957,13 @@ fn process_anthropic_sse_line(
                     if let Some(StreamThinkingBlock::Thinking { signature, .. }) =
                         thinking_accums.get_mut(&idx)
                     {
+                        *accum_bytes = accum_bytes.saturating_add(sig.len());
+                        if *accum_bytes > MAX_STREAM_BUFFER_BYTES {
+                            return Err(ProviderError::InvalidResponse(
+                                "Buffer tool/thinking stream penyedia kedua melebihi batas maksimum 16 MiB."
+                                    .into(),
+                            ));
+                        }
                         signature.push_str(sig);
                     }
                 }
@@ -1278,5 +1325,37 @@ mod tests {
             adapter_json.send_stream(&req, tx2).await.unwrap_err(),
             ProviderError::InvalidResponse(_)
         ));
+
+        // Oversized index (>= 64) is ignored and cumulative tool/thinking bytes are capped at 16 MiB
+        let mut full_text = String::new();
+        let mut usage = TokenUsage::default();
+        let mut tool_accums = std::collections::BTreeMap::new();
+        let mut thinking_accums = std::collections::BTreeMap::new();
+        let mut accum_bytes = 0usize;
+        let (tx3, _) = tokio::sync::mpsc::unbounded_channel();
+        process_anthropic_sse_line(
+            r#"data: {"type":"content_block_start","index":999,"content_block":{"type":"tool_use","id":"t1","name":"read_file"}}"#,
+            &mut full_text,
+            &mut usage,
+            &mut tool_accums,
+            &mut thinking_accums,
+            &mut accum_bytes,
+            &tx3,
+        )
+        .unwrap();
+        assert!(tool_accums.is_empty());
+
+        accum_bytes = MAX_STREAM_BUFFER_BYTES;
+        let cap_err = process_anthropic_sse_line(
+            r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t1","name":"read_file"}}"#,
+            &mut full_text,
+            &mut usage,
+            &mut tool_accums,
+            &mut thinking_accums,
+            &mut accum_bytes,
+            &tx3,
+        )
+        .unwrap_err();
+        assert!(matches!(cap_err, ProviderError::InvalidResponse(_)));
     }
 }

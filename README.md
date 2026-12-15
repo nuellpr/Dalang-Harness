@@ -104,7 +104,8 @@ dalang --logout-web
 ## Pengembangan & Pengujian
 
 ```bash
-cargo test --all-targets
+cargo fmt --check
+cargo test --locked --all-targets
 cargo clippy --all-targets -- -D warnings
 python3 website/backend/test_server.py
 ```

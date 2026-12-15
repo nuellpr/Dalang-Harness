@@ -1613,6 +1613,72 @@ fn resolve_stdio_runtime_args(
     Ok(effective_args)
 }
 
+#[cfg(windows)]
+fn resolve_windows_stdio_executable(
+    command: &str,
+) -> Option<(std::path::PathBuf, Vec<std::ffi::OsString>)> {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    let lower = command.to_ascii_lowercase();
+    if lower.ends_with(".exe") || command.contains('\\') || command.contains('/') {
+        return None;
+    }
+    let path_var = std::env::var_os("PATH")?;
+    let mut cmd_fallback: Option<PathBuf> = None;
+    for dir in std::env::split_paths(&path_var) {
+        let exe = dir.join(format!("{command}.exe"));
+        if exe.is_file() {
+            return Some((exe, Vec::new()));
+        }
+        if cmd_fallback.is_none() {
+            for ext in ["cmd", "bat"] {
+                let candidate = dir.join(format!("{command}.{ext}"));
+                if candidate.is_file() {
+                    if lower == "npx" {
+                        let node_exe = dir.join("node.exe");
+                        let npx_cli = dir
+                            .join("node_modules")
+                            .join("npm")
+                            .join("bin")
+                            .join("npx-cli.js");
+                        if node_exe.is_file() && npx_cli.is_file() {
+                            return Some((node_exe, vec![OsString::from(npx_cli)]));
+                        }
+                    }
+                    cmd_fallback = Some(candidate);
+                    break;
+                }
+            }
+        }
+    }
+    cmd_fallback.map(|p| (p, Vec::new()))
+}
+
+fn build_stdio_command(command: &str, effective_args: &[String]) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some((exe, prefix_args)) = resolve_windows_stdio_executable(command) {
+            let mut c = Command::new(exe);
+            c.args(prefix_args).args(effective_args);
+            return c;
+        }
+        let mut c = Command::new(command);
+        c.args(effective_args);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new(command);
+        c.args(effective_args);
+        #[cfg(unix)]
+        {
+            c.process_group(0);
+        }
+        c
+    }
+}
+
 async fn probe_mcp_stdio(
     command: &str,
     args: &[String],
@@ -1621,31 +1687,7 @@ async fn probe_mcp_stdio(
 ) -> Result<Vec<McpToolInfo>, String> {
     validate_stdio_command(command, args)?;
     let effective_args = resolve_stdio_runtime_args(args, required_env)?;
-    let mut cmd = {
-        #[cfg(windows)]
-        {
-            let lower = command.to_ascii_lowercase();
-            if !lower.ends_with(".exe") && !command.contains('\\') && !command.contains('/') {
-                let mut c = Command::new("cmd");
-                c.arg("/C").arg(command).args(&effective_args);
-                c
-            } else {
-                let mut c = Command::new(command);
-                c.args(&effective_args);
-                c
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let mut c = Command::new(command);
-            c.args(&effective_args);
-            #[cfg(unix)]
-            {
-                c.process_group(0);
-            }
-            c
-        }
-    };
+    let mut cmd = build_stdio_command(command, &effective_args);
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1924,31 +1966,7 @@ async fn call_mcp_tool_stdio(
 ) -> Result<String, String> {
     validate_stdio_command(command, args)?;
     let effective_args = resolve_stdio_runtime_args(args, required_env)?;
-    let mut cmd = {
-        #[cfg(windows)]
-        {
-            let lower = command.to_ascii_lowercase();
-            if !lower.ends_with(".exe") && !command.contains('\\') && !command.contains('/') {
-                let mut c = Command::new("cmd");
-                c.arg("/C").arg(command).args(&effective_args);
-                c
-            } else {
-                let mut c = Command::new(command);
-                c.args(&effective_args);
-                c
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            let mut c = Command::new(command);
-            c.args(&effective_args);
-            #[cfg(unix)]
-            {
-                c.process_group(0);
-            }
-            c
-        }
-    };
+    let mut cmd = build_stdio_command(command, &effective_args);
 
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2287,5 +2305,32 @@ rl.on("close",()=>process.exit(3));"#,
             "postgresql://user:pass@127.0.0.1:5432/appdb;whoami",
         );
         assert!(resolve_stdio_runtime_args(&base_args, &req_env).is_err());
+    }
+
+    #[tokio::test]
+    async fn build_stdio_command_passes_ampersand_and_percent_literally() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("echo_arg.js");
+        std::fs::write(&script, "process.stdout.write(process.argv[2] || '');").unwrap();
+        let literal_url =
+            "postgresql://user:p%USERNAME%40@127.0.0.1:5432/appdb?sslmode=require&connect_timeout=10";
+        let args = vec![
+            script.to_string_lossy().into_owned(),
+            literal_url.to_string(),
+        ];
+        let mut cmd = build_stdio_command("node", &args);
+        let out = cmd
+            .output()
+            .await
+            .expect("spawn node via build_stdio_command");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), literal_url);
     }
 }
