@@ -1,65 +1,137 @@
-# Dalang Harness
+<p align="center">
+  <img src="logo.jpeg" width="170" alt="Logo Dalang Harness" />
+</p>
 
-**"Satu Dalang, semua model."** — CLI & TUI multi-provider AI coding harness berbasis Rust (~6 MB native binary) untuk bekerja langsung di folder proyek lokal dengan mode **Plan vs Build**, kontrol konteks eksplisit, persetujuan diff atomik, OAuth 2.0 + PKCE, dan direktori plugin web di **[dalangharness.web.id](https://dalangharness.web.id)**.
+<h1 align="center">Dalang Harness</h1>
+
+<p align="center">
+  <strong>Satu Dalang, semua model.</strong><br />
+  CLI &amp; TUI multi-provider AI coding harness berbasis Rust untuk bekerja langsung di folder proyek lokal — dengan kontrol konteks eksplisit, persetujuan diff atomik, dan pemantauan biaya.
+</p>
+
+<p align="center">
+  <a href="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml"><img src="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/lisensi-MIT-3da639?style=flat-square" alt="Lisensi: MIT" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-edition%202021-DEA584?logo=rust&logoColor=black&style=flat-square" alt="Rust edition 2021" /></a>
+  <img src="https://img.shields.io/badge/versi-0.1.0-F0A35E?style=flat-square" alt="Versi 0.1.0" />
+</p>
+
+<p align="center">
+  <a href="https://dalangharness.web.id"><strong>Website</strong></a> ·
+  <a href="https://dalangharness.web.id/docs"><strong>Dokumentasi</strong></a> ·
+  <a href="https://dalangharness.web.id/plugins"><strong>Plugins &amp; MCP</strong></a> ·
+  <a href="https://github.com/nuellpr/Dalang-Harness/releases"><strong>Releases</strong></a> ·
+  <a href="SECURITY.md"><strong>Keamanan</strong></a>
+</p>
+
+---
+
+**Dalang Harness** adalah harness terminal untuk mengerjakan tugas coding dengan model AI apa pun. Anda memilih file konteks secara eksplisit, meninjau setiap perubahan file sebagai diff dengan verifikasi SHA-256, dan memantau biaya token — semuanya dari folder proyek lokal tanpa upload repositori ke mana pun.
+
+- **Binary native ringan** (±6 MB) — Rust, Ratatui, Tokio, SQLite WAL.
+- **Multi-provider** — OpenAI-compatible & Anthropic Messages API dalam satu sesi, bisa pindah model di tengah percakapan.
+- **Kendali penuh** — mode PLAN read-only, persetujuan diff atomik, `/undo`, shell guard dua tahap, dan scrubbing kredensial.
+
+## Daftar Isi
+
+- [Fitur Utama](#fitur-utama)
+- [Mode PLAN vs BUILD](#mode-plan-vs-build)
+- [Instalasi](#instalasi)
+- [Mulai Cepat](#mulai-cepat)
+- [Pintasan TUI & Slash Commands](#pintasan-tui--slash-commands)
+- [CLI Flags Penting](#cli-flags-penting)
+- [Konfigurasi & Lokasi File](#konfigurasi--lokasi-file)
+- [Override Tarif Model](#override-tarif-model)
+- [Ekstensi: MCP, Plugins, Skills & OAuth](#ekstensi-mcp-plugins-skills--oauth)
+- [Keamanan](#keamanan)
+- [Pengembangan & Pengujian](#pengembangan--pengujian)
+- [Struktur Proyek](#struktur-proyek)
+- [Lisensi](#lisensi)
 
 ---
 
 ## Fitur Utama
 
-- **Multi-Provider dalam Satu Sesi**: Mendukung OpenAI-compatible (`/provider`) dan Anthropic Messages API dengan perpindahan model di tengah percakapan tanpa mengulang konteks.
-- **Mode `PLAN` (Read-Only) vs `BUILD`** *(gaya OpenCode & Claude Code)*: Tekan **`Tab`** di TUI (atau `/plan`, `/build`, `dalang --plan`) untuk berganti instan antara mode baca/arsitektur murni (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`) dan mode edit/shell penuh.
-- **Auto-Load Instruksi Proyek**: Otomatis memuat `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, dan `.dalang/AGENTS.md` dari root proyek ke system prompt (menolak symlink keluar root).
-- **Konteks File Eksplisit & `.gitignore`-Aware**: Menghormati `.gitignore`, melewati `.git`, `target`, `node_modules`, `.venv`, `.env*`, dan memblokir akses path di luar canonical root.
-- **Persetujuan Diff Atomik & `/undo`**: Setiap `edit_file` dan `write_file` diverifikasi dengan hash SHA-256 snapshot awal, diterapkan atomik via `NamedTempFile`, dan dapat di-`/undo`.
-- **Two-Stage Shell Guard & Env Scrubbing**: `run_command` memblokir perintah destruktif dan otomatis menghapus variabel sensitif (`*_API_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `SECRET_*`, `DALANG_*`, `PRIVATE_KEY`) dari proses anak.
-- **MCP Marketplace, Plugins, Skills & OAuth 2.0 + PKCE**:
-  - Katalog kurasi lengkap (GitHub, Google Workspace, Gmail, Google Calendar, Google Drive, Figma, Linear, Notion, Atlassian, Asana, Slack, Sentry, Stripe, Supabase, Vercel, Cloudflare, Playwright, Zapier, HubSpot, Intercom, Datadog, Airtable, Context7, dll.) + Official MCP Registry.
-  - Alur OAuth 2.0 + PKCE (`S256`), discovery RFC 9728 / RFC 8414, Dynamic Client Registration RFC 7591, dan auto-refresh token.
-  - Token OAuth & web sync dienkripsi dengan **Windows DPAPI** (`DPAPI_V1:`) di Windows dan izin `0600` di Unix.
-- **Sinkronisasi CLI ↔ Website**: Kelola plugin di **[dalangharness.web.id/plugins](https://dalangharness.web.id/plugins)** (dilengkapi login Google + OTP Email 6 digit) lalu tarik ke CLI lewat `dalang --login-web` & `dalang --sync-plugins` (atau `/sync` di TUI).
-- **Memori Proyek SQLite WAL & Tarif Harga Kustom**: Riwayat sesi & biaya token disimpan lokal di `.dalang/state.db` dengan dukungan override tarif di `~/.dalang/pricing.json`.
+### Model & Sesi
+- **Multi-provider dalam satu sesi** — OpenAI-compatible (`/provider`) dan Anthropic Messages API, lengkap dengan SSE streaming dan level reasoning effort (`low`–`max`).
+- **Pindah model tanpa kehilangan konteks** — riwayat diteruskan ke model tujuan dengan ringkasan kapasitas dan peringatan privasi.
+- **Memori proyek SQLite WAL** — riwayat sesi, izin baca file, dan pemakaian biaya tersimpan lokal di `.dalang/state.db` per root proyek.
+- **Meter anggaran** — batas USD per proyek, peringatan persentase, deduplikasi `request_ref`, dan penanda jujur bila biaya tidak diketahui.
+
+### Konteks & Perubahan File
+- **Konteks eksplisit & `.gitignore`-aware** — hanya file yang Anda pilih yang dikirim; menghormati `.gitignore` root maupun nested, melewati `target`, `node_modules`, `.venv`, `.env*`, dan menolak symlink keluar root.
+- **Auto-load instruksi proyek** — `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, dan `.dalang/AGENTS.md` dari root proyek otomatis masuk system prompt.
+- **Persetujuan diff atomik & `/undo`** — setiap `edit_file`/`write_file` terikat hash SHA-256 snapshot awal, ditulis atomik via `NamedTempFile`, dan bisa dibatalkan dengan `/undo`.
+- **Native workspace & Git tools** — `list_files`, `read_file`, `search_files`, `git_status`, `git_diff` berjalan otomatis; aksi tulis dan `run_command` selalu meminta izin.
+
+### Keamanan
+- **Mode PLAN read-only** — hanya tool baca yang tersedia; tidak ada edit maupun shell.
+- **Two-stage shell guard & env scrubbing** — perintah destruktif diblokir sebelum spawn; variabel sensitif (`*_API_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `PRIVATE_KEY`, `DALANG_*`) dihapus dari proses anak.
+- **Isolasi secret** — API key di `~/.dalang/.env` dan token OAuth di `~/.dalang/oauth_tokens.json` (izin `0600` di Unix, Windows DPAPI di Windows), terpisah dari `providers.json`, `mcp.json`, dan SQLite.
+
+### Ekstensi & Integrasi
+- **MCP Marketplace** — katalog kurasi provider besar (GitHub, Google Workspace, Figma, Linear, Notion, Atlassian, Slack, Supabase, Vercel, Cloudflare, Stripe, dan lainnya) + pencarian Official MCP Registry.
+- **Plugins & Skills** — bundle MCP + `SKILL.md` lokal/global yang bisa diaktifkan per sesi.
+- **OAuth 2.0 + PKCE** — alur browser `S256`, discovery RFC 9728 / RFC 8414, Dynamic Client Registration RFC 7591, auto-refresh token, dan token hanya dikirim ke endpoint katalog tepercaya.
+- **Sinkronisasi CLI ↔ Website** — kelola plugin di [dalangharness.web.id/plugins](https://dalangharness.web.id/plugins), lalu tarik ke CLI lewat `--login-web` dan `--sync-plugins`.
+
+---
+
+## Mode PLAN vs BUILD
+
+| | **PLAN** (read-only) | **BUILD** |
+| :--- | :--- | :--- |
+| Tool | `list_files`, `read_file`, `search_files`, `git_status`, `git_diff` | Semua tool + edit/write + `run_command` + MCP |
+| Edit file | Ditolak | Diff per file + persetujuan |
+| Shell | Tidak tersedia | Two-stage shell guard |
+| Cocok untuk | Audit, arsitektur, eksplorasi codebase | Implementasi perubahan |
+
+Beralih dengan **`Tab`** di TUI, `/plan` · `/build`, atau `dalang --plan`.
 
 ---
 
 ## Instalasi
 
 ### Windows (PowerShell)
+
 ```powershell
 irm https://raw.githubusercontent.com/nuellpr/Dalang-Harness/main/install.ps1 | iex
 ```
 
 ### Linux & macOS
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/nuellpr/Dalang-Harness/main/install.sh | sh
 ```
 
-### Dari Source (Rust Toolchain)
+### Dari source (Rust toolchain)
+
 ```bash
 git clone https://github.com/nuellpr/Dalang-Harness.git
 cd Dalang-Harness
 cargo install --path .
 ```
 
-Binary prebuilt (`.zip` / `.tar.gz`) beserta `SHA256SUMS.txt` juga tersedia di **[GitHub Releases](https://github.com/nuellpr/Dalang-Harness/releases)**.
+Binary prebuilt (`.zip` / `.tar.gz`) beserta `SHA256SUMS.txt` tersedia di **[GitHub Releases](https://github.com/nuellpr/Dalang-Harness/releases)**. Verifikasi checksum sebelum menjalankan binary unduhan.
 
 ---
 
-## Penggunaan Cepat
+## Mulai Cepat
 
 ```bash
 # Buka TUI interaktif di folder proyek aktif
 dalang
 
-# Jalankan satu tugas lewat CLI
+# Satu tugas langsung lewat CLI
 dalang "jelaskan alur autentikasi proyek ini"
 
 # Mode PLAN (read-only: audit & rencana tanpa edit/shell)
 dalang --plan "audit keamanan endpoint auth"
 
-# Mode non-interaktif (print)
+# Mode non-interaktif (print) untuk skrip/pipeline
 dalang -p -m openai:gpt-4o-mini "ringkas README"
 
-# Mode full-auto / YOLO (edit, shell aman, & MCP otomatis)
+# Mode full-auto: edit, shell aman, & MCP otomatis
 dalang --yolo --new-session
 
 # Sinkronisasi plugin dari akun https://dalangharness.web.id/plugins
@@ -68,9 +140,13 @@ dalang --sync-plugins
 dalang --logout-web
 ```
 
-### Pintasan & Slash Commands (TUI)
+Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) atau isi langsung di TUI via `F5 /provider`.
 
-| Pintasan / Command | Fungsi |
+---
+
+## Pintasan TUI & Slash Commands
+
+| Pintasan | Fungsi |
 | :--- | :--- |
 | `Tab` · `/plan` · `/build` | Toggle mode `BUILD ⇄ PLAN (read-only)` |
 | `F2` · `/files` | Pilih file konteks & pratinjau payload |
@@ -80,11 +156,60 @@ dalang --logout-web
 | `F6` · `/models` | Pilih model & level reasoning effort |
 | `F7`–`F9` · `/market` `/plugins` `/skills` `/oauth` | Kelola ekstensi & login OAuth (`Ctrl+L` login, `Ctrl+X` putus) |
 | `F10` · `/sessions` | Lanjutkan, pilih, atau hapus riwayat sesi |
-| `/sync` · `/undo` · `/compact` · `/doctor` · `/auto` · `/yolo` · `/new` | Utilitas sesi & sinkronisasi |
+| `Ctrl+C` | Batalkan tool/permintaan berjalan tanpa keluar |
+| `Ctrl+W` | Hapus satu kata sebelum kursor di input chat |
+| `Esc` | Tutup panel/overlay yang terbuka |
+
+**Slash commands lengkap:**
+`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/new` · `/exit`
 
 ---
 
-## Override Tarif Model (`~/.dalang/pricing.json`)
+## CLI Flags Penting
+
+| Flag | Fungsi |
+| :--- | :--- |
+| `[TASK]` | Tugas satu kali; tanpa argumen membuka TUI |
+| `-m, --model <MODEL>` | Pilih model `provider:model` |
+| `-e, --effort <LEVEL>` | Reasoning effort: `low` · `medium` · `high` · `xhigh` · `max` |
+| `-f, --file <FILE>` | File konteks relatif terhadap root proyek (boleh diulang) |
+| `--skill <SKILL>` | Aktifkan skill `SKILL.md` (boleh diulang) |
+| `-c, --continue` | Lanjutkan sesi terakhir proyek |
+| `--new-session` | Mulai sesi baru secara eksplisit |
+| `-p, --print` | Mode non-interaktif (cetak jawaban lalu keluar) |
+| `--plan` | Mulai dalam mode PLAN read-only |
+| `-y, --yes` | Auto-approve `edit_file`/`write_file` |
+| `--yolo` | Full-auto: edit, shell aman, MCP, lanjut langkah |
+| `--db <PATH>` | Lokasi SQLite (default `.dalang/state.db`) |
+| `--budget-usd <USD>` · `--warn-pct <PCT>` | Anggaran kumulatif proyek & ambang peringatan |
+| `--login-web` · `--web-token <TOKEN>` · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website |
+
+Referensi lengkap: **[dalangharness.web.id/docs#cli](https://dalangharness.web.id/docs#cli)**.
+
+---
+
+## Konfigurasi & Lokasi File
+
+| Path | Isi |
+| :--- | :--- |
+| `~/.dalang/.env` | API key provider (rahasia; `0600` / DPAPI) |
+| `~/.dalang/providers.json` | Konfigurasi provider non-rahasia (base URL, model aktif) |
+| `~/.dalang/mcp.json` | Server MCP terpasang & kustom |
+| `~/.dalang/oauth_tokens.json` | Token OAuth 2.0 (rahasia; `0600` / DPAPI) |
+| `~/.dalang/web_sync.json` | Sesi login website untuk sinkronisasi plugin |
+| `~/.dalang/pricing.json` | Override tarif harga model per juta token |
+| `~/.dalang/skills/<slug>/SKILL.md` | Skill global |
+| `.dalang/state.db` | State proyek: riwayat sesi, izin file, pemakaian biaya (SQLite WAL) |
+| `.dalang/skills/` | Skill khusus proyek |
+| `.dalang/AGENTS.md` | Instruksi proyek tambahan |
+
+> `.dalang/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi — jangan bagikan folder `.dalang/` secara publik.
+
+---
+
+## Override Tarif Model
+
+Tarif default bisa ditimpa di `~/.dalang/pricing.json`:
 
 ```json
 {
@@ -101,17 +226,72 @@ dalang --logout-web
 
 ---
 
+## Ekstensi: MCP, Plugins, Skills & OAuth
+
+- **MCP Marketplace (`F7` / `/market`)** — katalog kurasi + pencarian Official MCP Registry; server stdio/HTTP otomatis diekspor sebagai tool native `mcp__<server>__<tool>`.
+- **Plugins (`F8` / `/plugins`)** — bundle MCP + skill yang bisa diaktifkan sekaligus; sinkronkan dari [direktori plugin](https://dalangharness.web.id/plugins) dengan `/sync`.
+- **Skills (`F9` / `/skills`)** — berkas `SKILL.md` proyek atau global dengan dukungan frontmatter OAuth.
+- **OAuth 2.0 + PKCE** — `Ctrl+L` untuk login browser, `Ctrl+X` untuk memutus koneksi; token di-refresh otomatis dan hanya dikirim ke endpoint yang cocok dengan katalog tepercaya.
+
+Panduan detail ada di **[dalangharness.web.id/docs](https://dalangharness.web.id/docs)**.
+
+---
+
+## Keamanan
+
+- Batas workspace ketat: path kanonis, symlink keluar root ditolak, `.git/`, `.dalang/`, dan `.env*` diblokir.
+- Persetujuan manusia untuk setiap perubahan file dan perintah shell; verdict berisiko tetap meminta konfirmasi walau mode YOLO aktif.
+- Scrubbing variabel rahasia dari proses anak (`run_command`, `git`, MCP stdio).
+- Token OAuth tidak pernah ditempelkan ke endpoint sembarangan; MCP hasil `/sync` tidak aktif otomatis.
+- Detail model keamanan & cara melaporkan kerentanan: **[SECURITY.md](SECURITY.md)**.
+
+---
+
 ## Pengembangan & Pengujian
 
 ```bash
+# Format, lint, dan tes Rust
 cargo fmt --check
-cargo test --locked --all-targets
 cargo clippy --all-targets -- -D warnings
+cargo test --locked --all-targets
+
+# Audit dependensi (RustSec)
+cargo audit
+
+# Tes self-check Web API (OTP, Google OAuth, plugins)
 python3 website/backend/test_server.py
+
+# Build release
+cargo build --locked --release
+```
+
+CI di GitHub Actions menjalankan seluruh pemeriksaan di atas pada Linux, Windows, dan macOS, ditambah CodeQL. Branch `main` dilindungi ruleset: wajib PR, check hijau, riwayat linear, tanpa force-push.
+
+---
+
+## Struktur Proyek
+
+```text
+.
+├── src/
+│   ├── main.rs            # Entry point CLI & argumen
+│   ├── change/            # Proposal diff, validasi, apply atomik, undo
+│   ├── context/           # ContextPolicy, .gitignore nested, batas workspace
+│   ├── extensions/        # MCP, plugins, skills, OAuth 2.0 + PKCE, sync web
+│   ├── provider/          # Adapter OpenAI-compatible & Anthropic
+│   ├── session/           # Runner sesi, SQLite store, switch model
+│   ├── tools/             # Tool built-in & shell guard
+│   ├── ui/                # TUI Ratatui (app, markdown, provider, review, ...)
+│   └── usage/             # Meter biaya & pricing table
+├── tests/                 # Integration tests
+├── migrations/            # Skema SQLite
+├── website/               # Landing page, /docs, direktori plugin, Web API
+├── install.ps1 / install.sh
+└── SECURITY.md · SECURITY_AUDIT.md · LICENSE
 ```
 
 ---
 
 ## Lisensi
 
-Proyek ini dilisensikan di bawah [MIT License](LICENSE).
+Dilisensikan di bawah **[MIT License](LICENSE)**.
