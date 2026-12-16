@@ -1,4 +1,5 @@
 use super::*;
+use ratatui::layout::Rect;
 
 pub(super) fn cached_markdown_lines(
     cache: &mut HashMap<u64, (String, Vec<Line<'static>>)>,
@@ -62,7 +63,7 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
         && state.in_flight.is_none()
         && state.streaming_text.is_empty()
         && !state.show_callout;
-    let header_height = if is_welcome { 9 } else { 2 };
+    let header_height = 2;
 
     let root_layout = Layout::default()
         .direction(Direction::Vertical)
@@ -102,20 +103,23 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
             Style::default().fg(SLATE_BASE),
         ));
     }
+    model_spans.push(Span::raw("  "));
     match state.agent_mode {
         AgentMode::Build => {
             model_spans.push(Span::styled(
-                "  ·  [BUILD]",
+                " BUILD ",
                 Style::default()
-                    .fg(Color::Green)
+                    .fg(Color::Black)
+                    .bg(Color::Green)
                     .add_modifier(Modifier::BOLD),
             ));
         }
         AgentMode::Plan => {
             model_spans.push(Span::styled(
-                "  ·  [PLAN · READ-ONLY]",
+                " PLAN · READ-ONLY ",
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ));
         }
@@ -132,80 +136,46 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
         ));
     }
 
-    if is_welcome {
-        // Header: Gunungan Wayang pixel-art logo (from logo.jpeg) on left, metadata on right
-        let header_cols = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(22), Constraint::Min(30)])
-            .split(root_layout[0]);
+    let mut row1 = vec![
+        Span::styled(
+            " ◆ Dalang ",
+            Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            concat!(env!("CARGO_PKG_VERSION"), "  ·  "),
+            Style::default().fg(FLAME_GOLD),
+        ),
+    ];
+    row1.extend(model_spans);
+    let branch_part = state
+        .git_branch
+        .as_deref()
+        .map(|b| format!("  ·  ⎇ {b}"))
+        .unwrap_or_default();
+    let row2 = Line::from(vec![
+        Span::styled(
+            format!("   {}  ·  ", display_root(state.runner.policy.root())),
+            Style::default().fg(SLATE_BASE),
+        ),
+        Span::styled(
+            format!(
+                "Biaya: {} / {}{branch_part}",
+                state.budget_view.spent_label, state.budget_view.budget_label
+            ),
+            Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                Color::Red
+            } else {
+                SLATE_LIGHT
+            }),
+        ),
+    ]);
+    frame.render_widget(Paragraph::new(vec![Line::from(row1), row2]), root_layout[0]);
 
-        frame.render_widget(Paragraph::new(gunungan_logo_lines()), header_cols[0]);
-
-        let meta_lines = vec![
-            Line::from(""),
-            Line::from(vec![
-                Span::styled(
-                    "Dalang CLI ",
-                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
-            ]),
-            Line::from(Span::styled(
-                "Satu Dalang, semua model",
-                Style::default().fg(SLATE_LIGHT),
-            )),
-            Line::from(model_spans),
-            Line::from(Span::styled(
-                display_root(state.runner.policy.root()),
-                Style::default().fg(SLATE_BASE),
-            )),
-            Line::from(Span::styled(
-                format!(
-                    "Biaya: {} / {}",
-                    state.budget_view.spent_label, state.budget_view.budget_label
-                ),
-                Style::default().fg(if state.budget_view.warning_banner.is_some() {
-                    Color::Red
-                } else {
-                    SLATE_BASE
-                }),
-            )),
-        ];
-        frame.render_widget(Paragraph::new(meta_lines), header_cols[1]);
-    } else {
-        let mut row1 = vec![
-            Span::styled(
-                " ◆ Dalang ",
-                Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                concat!(env!("CARGO_PKG_VERSION"), "  ·  "),
-                Style::default().fg(FLAME_GOLD),
-            ),
-        ];
-        row1.extend(model_spans);
-        let row2 = Line::from(vec![
-            Span::styled(
-                format!("   {}  ·  ", display_root(state.runner.policy.root())),
-                Style::default().fg(SLATE_BASE),
-            ),
-            Span::styled(
-                format!(
-                    "Biaya: {} / {}",
-                    state.budget_view.spent_label, state.budget_view.budget_label
-                ),
-                Style::default().fg(if state.budget_view.warning_banner.is_some() {
-                    Color::Red
-                } else {
-                    SLATE_LIGHT
-                }),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(vec![Line::from(row1), row2]), root_layout[0]);
-    }
-
-    // Main content (priority: Tool approval modal > MCP approval modal > model switch modal > active view)
-    if let Some(pending) = &state.pending_tool_approval {
+    // Main content (priority: overlay > tool approval modal > MCP approval modal > model switch modal > active view)
+    let overlay_snapshot = state.overlay.clone();
+    if let Some(overlay) = overlay_snapshot {
+        render_overlay(frame, root_layout[1], state, &overlay);
+    } else if let Some(pending) = &state.pending_tool_approval {
         match pending {
             PendingToolApproval::Write(action) => {
                 let mut modal_lines = vec![Line::from(Span::styled(
@@ -335,167 +305,177 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
     } else {
         match state.view {
             ActiveView::Chat => {
-                let mut lines: Vec<Line> = Vec::new();
-                if let Some(banner) = &state.budget_view.warning_banner {
-                    lines.push(Line::from(vec![
-                        Span::styled("▎ ", Style::default().fg(Color::Red)),
-                        Span::styled(
-                            banner.clone(),
-                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
-                        ),
-                    ]));
-                    lines.push(Line::from(""));
-                }
-                if state.show_callout {
-                    lines.push(Line::from(vec![
-                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
-                        Span::styled(
-                            "Dalang siap digunakan",
-                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
-                        ),
-                    ]));
-                    lines.push(Line::from(vec![
-                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
-                        Span::styled(state.callout_text.clone(), Style::default().fg(SLATE_LIGHT)),
-                    ]));
-                    lines.push(Line::from(vec![
-                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
-                        Span::styled("esc to dismiss", Style::default().fg(SLATE_BASE)),
-                    ]));
-                    lines.push(Line::from(""));
-                }
-                for msg in state.runner.history.messages() {
-                    if msg.role == Role::Tool {
-                        let tname = msg.tool_name.as_deref().unwrap_or("tool");
-                        let is_err = msg.text.trim_start().starts_with("Error:");
-                        let (icon, icon_color) = if is_err {
-                            ("✗", Color::Red)
-                        } else {
-                            ("✓", Color::Green)
-                        };
-                        let total_lines = msg.text.lines().count();
-                        let first_line: String = msg
-                            .text
-                            .lines()
-                            .next()
-                            .unwrap_or("selesai")
-                            .chars()
-                            .take(86)
-                            .collect();
-                        let suffix = if total_lines > 1 {
-                            format!(" (+{} baris)", total_lines - 1)
-                        } else {
-                            String::new()
-                        };
+                if is_welcome {
+                    render_welcome(frame, root_layout[1], state, ctx_pct, ctx_color);
+                } else {
+                    let mut lines: Vec<Line> = Vec::new();
+                    if let Some(banner) = &state.budget_view.warning_banner {
                         lines.push(Line::from(vec![
-                            Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
-                            Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
+                            Span::styled("▎ ", Style::default().fg(Color::Red)),
                             Span::styled(
-                                format!(" — {first_line}{suffix}"),
-                                Style::default().fg(SLATE_BASE),
+                                banner.clone(),
+                                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
                             ),
                         ]));
-                        continue;
+                        lines.push(Line::from(""));
                     }
-                    if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
-                        if !msg.text.trim().is_empty() {
-                            let label = msg.model_ref.as_deref().unwrap_or("Dalang");
-                            lines.push(Line::from(Span::styled(
-                                format!("● {label}"),
+                    if state.show_callout {
+                        lines.push(Line::from(vec![
+                            Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                            Span::styled(
+                                "Dalang siap digunakan",
                                 Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
-                            )));
-                            lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
-                        }
-                        for tc in &msg.tool_calls {
+                            ),
+                        ]));
+                        lines.push(Line::from(vec![
+                            Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                            Span::styled(
+                                state.callout_text.clone(),
+                                Style::default().fg(SLATE_LIGHT),
+                            ),
+                        ]));
+                        lines.push(Line::from(vec![
+                            Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                            Span::styled("esc to dismiss", Style::default().fg(SLATE_BASE)),
+                        ]));
+                        lines.push(Line::from(""));
+                    }
+                    for msg in state.runner.history.messages() {
+                        if msg.role == Role::Tool {
+                            let tname = msg.tool_name.as_deref().unwrap_or("tool");
+                            let is_err = msg.text.trim_start().starts_with("Error:");
+                            let (icon, icon_color) = if is_err {
+                                ("✗", Color::Red)
+                            } else {
+                                ("✓", Color::Green)
+                            };
+                            let total_lines = msg.text.lines().count();
+                            let first_line: String = msg
+                                .text
+                                .lines()
+                                .next()
+                                .unwrap_or("selesai")
+                                .chars()
+                                .take(86)
+                                .collect();
+                            let suffix = if total_lines > 1 {
+                                format!(" (+{} baris)", total_lines - 1)
+                            } else {
+                                String::new()
+                            };
                             lines.push(Line::from(vec![
-                                Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+                                Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
+                                Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
                                 Span::styled(
-                                    format_tool_call_summary(tc),
-                                    Style::default().fg(SLATE_LIGHT),
+                                    format!(" — {first_line}{suffix}"),
+                                    Style::default().fg(SLATE_BASE),
                                 ),
                             ]));
+                            continue;
                         }
-                        if !msg.text.trim().is_empty() {
-                            lines.push(Line::from(""));
+                        if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+                            if !msg.text.trim().is_empty() {
+                                let label = msg.model_ref.as_deref().unwrap_or("Dalang");
+                                lines.push(Line::from(Span::styled(
+                                    format!("● {label}"),
+                                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                                )));
+                                lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
+                            }
+                            for tc in &msg.tool_calls {
+                                lines.push(Line::from(vec![
+                                    Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+                                    Span::styled(
+                                        format_tool_call_summary(tc),
+                                        Style::default().fg(SLATE_LIGHT),
+                                    ),
+                                ]));
+                            }
+                            if !msg.text.trim().is_empty() {
+                                lines.push(Line::from(""));
+                            }
+                            continue;
                         }
-                        continue;
+                        let (label, color) = match msg.role {
+                            Role::User => ("Kamu", TERRACOTTA),
+                            Role::Assistant => {
+                                (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD)
+                            }
+                            Role::System => ("Sistem", SLATE_BASE),
+                            Role::Tool => ("Tool", Color::Cyan),
+                        };
+                        lines.push(Line::from(Span::styled(
+                            format!("● {label}"),
+                            Style::default().fg(color).add_modifier(Modifier::BOLD),
+                        )));
+                        if msg.role == Role::Assistant {
+                            lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
+                        } else {
+                            for l in msg.text.lines() {
+                                lines.push(Line::from(format!("  {l}")));
+                            }
+                        }
+                        lines.push(Line::from(""));
                     }
-                    let (label, color) = match msg.role {
-                        Role::User => ("Kamu", TERRACOTTA),
-                        Role::Assistant => {
-                            (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD)
-                        }
-                        Role::System => ("Sistem", SLATE_BASE),
-                        Role::Tool => ("Tool", Color::Cyan),
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("● {label}"),
-                        Style::default().fg(color).add_modifier(Modifier::BOLD),
-                    )));
-                    if msg.role == Role::Assistant {
-                        lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
-                    } else {
-                        for l in msg.text.lines() {
-                            lines.push(Line::from(format!("  {l}")));
-                        }
-                    }
-                    lines.push(Line::from(""));
-                }
 
-                if state.shell_call_running {
-                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
-                    lines.push(Line::from(Span::styled(
-                        format!("{spin} Menjalankan perintah shell..."),
-                        Style::default().fg(FLAME_GOLD),
-                    )));
-                } else if let Some(ref tool_name) = state.readonly_tool_running {
-                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
-                    lines.push(Line::from(Span::styled(
-                        format!("{spin} Menjalankan tool {tool_name}..."),
-                        Style::default().fg(Color::Cyan),
-                    )));
-                } else if state.mcp_call_running {
-                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
-                    lines.push(Line::from(Span::styled(
-                        format!("{spin} Menjalankan tool MCP..."),
-                        Style::default().fg(FLAME_GOLD),
-                    )));
-                } else if let Some((_, started)) = &state.in_flight {
-                    let frame_char = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
-                    let secs = started.elapsed().as_secs_f32();
-                    if !state.streaming_text.is_empty() {
+                    if state.shell_call_running {
+                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
                         lines.push(Line::from(Span::styled(
-                            format!("● {} {frame_char} ({secs:.1}s)", state.runner.active_model),
-                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                            format!("{spin} Menjalankan perintah shell..."),
+                            Style::default().fg(FLAME_GOLD),
                         )));
-                        lines.extend(render_markdown_lines(&state.streaming_text));
+                    } else if let Some(ref tool_name) = state.readonly_tool_running {
+                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
                         lines.push(Line::from(Span::styled(
-                            "  ▍",
-                            Style::default().fg(TERRACOTTA),
+                            format!("{spin} Menjalankan tool {tool_name}..."),
+                            Style::default().fg(Color::Cyan),
                         )));
-                    } else {
+                    } else if state.mcp_call_running {
+                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
                         lines.push(Line::from(Span::styled(
+                            format!("{spin} Menjalankan tool MCP..."),
+                            Style::default().fg(FLAME_GOLD),
+                        )));
+                    } else if let Some((_, started)) = &state.in_flight {
+                        let frame_char = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                        let secs = started.elapsed().as_secs_f32();
+                        if !state.streaming_text.is_empty() {
+                            lines.push(Line::from(Span::styled(
+                                format!(
+                                    "● {} {frame_char} ({secs:.1}s)",
+                                    state.runner.active_model
+                                ),
+                                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                            )));
+                            lines.extend(render_markdown_lines(&state.streaming_text));
+                            lines.push(Line::from(Span::styled(
+                                "  ▍",
+                                Style::default().fg(TERRACOTTA),
+                            )));
+                        } else {
+                            lines.push(Line::from(Span::styled(
                             format!(
                                 "{frame_char} Mengirim ke {} ({effort_label}, {secs:.1}s · Esc untuk batal)",
                                 state.runner.active_model
                             ),
                             Style::default().fg(FLAME_GOLD),
                         )));
+                        }
                     }
-                }
 
-                let chat = Paragraph::new(lines).wrap(Wrap { trim: false });
-                let content_rows =
-                    u16::try_from(chat.line_count(root_layout[1].width)).unwrap_or(u16::MAX);
-                let max_scroll = content_rows.saturating_sub(root_layout[1].height);
-                if state.auto_scroll {
-                    state.scroll = max_scroll;
-                } else if state.scroll >= max_scroll {
-                    state.scroll = max_scroll;
-                    state.auto_scroll = true;
-                }
+                    let chat = Paragraph::new(lines).wrap(Wrap { trim: false });
+                    let content_rows =
+                        u16::try_from(chat.line_count(root_layout[1].width)).unwrap_or(u16::MAX);
+                    let max_scroll = content_rows.saturating_sub(root_layout[1].height);
+                    if state.auto_scroll {
+                        state.scroll = max_scroll;
+                    } else if state.scroll >= max_scroll {
+                        state.scroll = max_scroll;
+                        state.auto_scroll = true;
+                    }
 
-                frame.render_widget(chat.scroll((state.scroll, 0)), root_layout[1]);
+                    frame.render_widget(chat.scroll((state.scroll, 0)), root_layout[1]);
+                }
             }
             ActiveView::Files => {
                 let fallback = PayloadPreview {
@@ -618,10 +598,10 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
             .map(|(cmd, desc)| {
                 Line::from(vec![
                     Span::styled(
-                        format!("  {:<11}", cmd.trim()),
+                        format!("  {:<14}", cmd.trim()),
                         Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(*desc, Style::default().fg(SLATE_LIGHT)),
+                    Span::styled(desc.clone(), Style::default().fg(SLATE_LIGHT)),
                 ])
             })
             .collect();
@@ -774,7 +754,7 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
 
     let (mcp_cnt, plug_cnt, skill_cnt) = state.extensions.active_counts();
     let left_text = if state.status_notice.is_empty() {
-        " ? help · /provider · /market · /sessions · /undo".to_string()
+        " F1/? bantuan · Ctrl+P perintah · /undo".to_string()
     } else {
         format!(" {}", state.status_notice)
     };
@@ -805,4 +785,213 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
             .alignment(ratatui::layout::Alignment::Right),
         footer_cols[1],
     );
+}
+
+fn render_welcome(
+    frame: &mut Frame,
+    area: Rect,
+    state: &AppState,
+    ctx_pct: usize,
+    ctx_color: Color,
+) {
+    let logo = gunungan_logo_lines();
+    let effort = state.active_effort_label();
+    let branch = state
+        .git_branch
+        .as_deref()
+        .map(|b| format!("  ·  ⎇ {b}"))
+        .unwrap_or_default();
+    let mode_span = match state.agent_mode {
+        AgentMode::Build => Span::styled(
+            " BUILD ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        AgentMode::Plan => Span::styled(
+            " PLAN · READ-ONLY ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+    };
+    let right: Vec<Vec<Span<'static>>> = vec![
+        vec![],
+        vec![
+            Span::styled(
+                "DALANG ",
+                Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
+            Span::styled(
+                "  ·  CLI & TUI multi-provider",
+                Style::default().fg(SLATE_LIGHT),
+            ),
+        ],
+        vec![Span::styled(
+            "Satu Dalang, semua model",
+            Style::default().fg(SLATE_LIGHT),
+        )],
+        vec![
+            Span::styled(
+                state.runner.active_model.as_id(),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  ·  effort: {effort}  "),
+                Style::default().fg(FLAME_GOLD),
+            ),
+            mode_span,
+        ],
+        vec![Span::styled(
+            format!("{}{branch}", display_root(state.runner.policy.root())),
+            Style::default().fg(SLATE_BASE),
+        )],
+        vec![Span::styled(
+            format!(
+                "Biaya: {} / {}",
+                state.budget_view.spent_label, state.budget_view.budget_label
+            ),
+            Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                Color::Red
+            } else {
+                SLATE_BASE
+            }),
+        )],
+        vec![
+            Span::styled("Konteks: ", Style::default().fg(SLATE_BASE)),
+            Span::styled(format!("{ctx_pct}%"), Style::default().fg(ctx_color)),
+        ],
+        vec![],
+    ];
+
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, logo_line) in logo.iter().enumerate() {
+        let mut spans = logo_line.spans.clone();
+        spans.push(Span::raw("   "));
+        if let Some(extra) = right.get(i) {
+            spans.extend(extra.clone());
+        }
+        lines.push(Line::from(spans));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        " Mulai cepat",
+        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+    )));
+    for (prompt, hint) in [
+        (
+            "Jelaskan arsitektur & alur utama proyek ini",
+            "ketik lalu Enter",
+        ),
+        ("/plan audit keamanan endpoint auth", "mode read-only"),
+        ("/init", "buat DALANG.md panduan proyek"),
+        ("/help", "semua pintasan & perintah"),
+    ] {
+        lines.push(Line::from(vec![
+            Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+            Span::styled(prompt.to_string(), Style::default().fg(SLATE_LIGHT)),
+            Span::styled(format!("   {hint}"), Style::default().fg(SLATE_BASE)),
+        ]));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled("  F1", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" bantuan  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("Ctrl+P", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" palette  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("Tab", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" PLAN/BUILD  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("F2", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" files  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("F3", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" review  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("F10", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" sessions", Style::default().fg(SLATE_BASE)),
+    ]));
+    let welcome = Paragraph::new(lines).wrap(Wrap { trim: false });
+    frame.render_widget(welcome, area);
+}
+
+fn render_overlay(frame: &mut Frame, area: Rect, state: &AppState, overlay: &Overlay) {
+    match overlay {
+        Overlay::Help { scroll } => {
+            let lines = help_lines(&state.custom_commands);
+            let para = Paragraph::new(lines)
+                .wrap(Wrap { trim: false })
+                .scroll((*scroll, 0))
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(TERRACOTTA))
+                        .title("Bantuan & Pintasan · F1/? (↑/↓/PgUp/PgDn gulir · Esc tutup)"),
+                );
+            frame.render_widget(para, area);
+        }
+        Overlay::Palette { query, cursor } => {
+            let items = state.palette_items();
+            let filtered = filter_palette(&items, query);
+            let mut lines: Vec<Line> = vec![
+                Line::from(vec![
+                    Span::styled(" Cari: ", Style::default().fg(SLATE_BASE)),
+                    Span::styled(
+                        query.clone(),
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled("▌", Style::default().fg(TERRACOTTA)),
+                ]),
+                Line::from(""),
+            ];
+            if filtered.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "  Tidak ada perintah yang cocok. Coba kata lain atau Esc.",
+                    Style::default().fg(SLATE_BASE),
+                )));
+            } else {
+                let visible_rows = area.height.saturating_sub(5).max(1) as usize;
+                let start = if *cursor >= visible_rows {
+                    cursor + 1 - visible_rows
+                } else {
+                    0
+                };
+                for (pos, &idx) in filtered.iter().enumerate().skip(start).take(visible_rows) {
+                    let item = &items[idx];
+                    let selected = pos == *cursor;
+                    let title_style = if selected {
+                        Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default().fg(SLATE_LIGHT)
+                    };
+                    let marker = if selected { "▸ " } else { "  " };
+                    lines.push(Line::from(vec![
+                        Span::styled(format!("  {marker}"), Style::default().fg(TERRACOTTA)),
+                        Span::styled(format!("{:<18}", item.title), title_style),
+                        Span::styled(
+                            item.hint.clone(),
+                            Style::default().fg(if selected { SLATE_LIGHT } else { SLATE_BASE }),
+                        ),
+                    ]));
+                }
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "  {} perintah · ↑/↓ pilih · Enter jalankan · Esc tutup",
+                        filtered.len()
+                    ),
+                    Style::default().fg(SLATE_BASE),
+                )));
+            }
+            let para = Paragraph::new(lines).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(TERRACOTTA))
+                    .title("Command Palette · Ctrl+P"),
+            );
+            frame.render_widget(para, area);
+        }
+    }
 }

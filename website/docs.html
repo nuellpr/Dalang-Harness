@@ -121,6 +121,7 @@
               <a href="#cli">CLI Flags</a>
               <a href="#tui">Pintasan TUI</a>
               <a href="#slash">Slash Commands</a>
+              <a href="#perintah-kustom">Perintah Kustom</a>
               <a href="#konfigurasi">Path &amp; Konfigurasi</a>
             </div>
             <div class="docs-group">
@@ -406,6 +407,8 @@ dalang --sync-plugins
                 <thead><tr><th>Pintasan</th><th>Fungsi</th></tr></thead>
                 <tbody>
                   <tr><td><code>Tab</code></td><td>Toggle mode PLAN ⇄ BUILD</td></tr>
+                  <tr><td><code>F1</code> · <code>?</code></td><td>Buka overlay bantuan: keymap, slash commands, &amp; perintah kustom</td></tr>
+                  <tr><td><code>Ctrl+P</code></td><td>Command palette — cari &amp; jalankan perintah (termasuk perintah kustom)</td></tr>
                   <tr><td><code>F2</code></td><td>Pilih file konteks &amp; pratinjau payload (<code>/files</code>)</td></tr>
                   <tr><td><code>F3</code></td><td>Tinjau &amp; terapkan diff per file (<code>/review</code>)</td></tr>
                   <tr><td><code>F4</code></td><td>Anggaran proyek (<code>/budget</code>)</td></tr>
@@ -451,10 +454,37 @@ dalang --sync-plugins
                   <tr><td><code>/budget &lt;usd&gt; &lt;warn%&gt;</code></td><td>Lihat atau atur anggaran proyek</td></tr>
                   <tr><td><code>/compact</code></td><td>Padatkan riwayat pesan lama secara eksplisit</td></tr>
                   <tr><td><code>/doctor</code></td><td>Cek kesehatan provider, auth, ekstensi, model, &amp; konteks</td></tr>
+                  <tr><td><code>/init</code></td><td>Minta model membuat/memperbarui <code>DALANG.md</code> panduan proyek</td></tr>
+                  <tr><td><code>/copy</code></td><td>Salin balasan asisten terakhir ke clipboard terminal (OSC 52)</td></tr>
+                  <tr><td><code>/help</code> · <code>?</code></td><td>Buka overlay bantuan &amp; daftar pintasan (<code>F1</code>)</td></tr>
                   <tr><td><code>/new</code> · <code>/exit</code></td><td>Mulai sesi baru bersih atau keluar</td></tr>
                 </tbody>
               </table>
             </div>
+          </section>
+
+          <!-- PERINTAH KUSTOM -->
+          <section class="docs-section" id="perintah-kustom">
+            <h2>Perintah Kustom</h2>
+            <p>Buat slash command sendiri dari file Markdown — muncul otomatis di autocomplete dan command palette (<code>Ctrl+P</code>).</p>
+            <ul>
+              <li><strong>Proyek:</strong> <code>.dalang/commands/&lt;nama&gt;.md</code> (menimpa perintah global dengan nama sama).</li>
+              <li><strong>Global:</strong> <code>~/.dalang/commands/&lt;nama&gt;.md</code>.</li>
+              <li>Frontmatter opsional <code>description:</code> dipakai sebagai keterangan di autocomplete &amp; bantuan.</li>
+              <li>Placeholder <code>$ARGUMENTS</code> diganti argumen setelah nama perintah; jika tidak ada placeholder, argumen ditambahkan di akhir prompt.</li>
+            </ul>
+            <div class="code-block">
+              <div class="code-block-top">
+                <span>.dalang/commands/review-pr.md</span>
+                <button type="button" class="copy-btn" data-copy-target="doc-custom-cmd">Salin</button>
+              </div>
+              <pre><code id="doc-custom-cmd">---
+description: Review pull request dengan checklist keamanan
+---
+Tinjau perubahan pada $ARGUMENTS. Fokus pada bug, regresi keamanan,
+dan cakupan tes. Ringkas temuan per prioritas lalu usulkan perbaikan.</code></pre>
+            </div>
+            <p>Panggil dengan <code>/review-pr src/auth.rs</code>. Perintah kustom juga muncul di overlay bantuan (<code>F1</code>) dan command palette.</p>
           </section>
 
           <!-- KONFIGURASI -->
@@ -474,6 +504,8 @@ dalang --sync-plugins
                   <tr><td><code>.dalang/state.db</code></td><td>State proyek: riwayat sesi, izin file, pemakaian biaya (SQLite WAL)</td></tr>
                   <tr><td><code>.dalang/skills/</code></td><td>Skill khusus proyek</td></tr>
                   <tr><td><code>.dalang/AGENTS.md</code></td><td>Instruksi proyek tambahan</td></tr>
+                  <tr><td><code>.dalang/commands/&lt;nama&gt;.md</code></td><td>Perintah slash kustom proyek (<code>$ARGUMENTS</code> didukung)</td></tr>
+                  <tr><td><code>~/.dalang/commands/</code></td><td>Perintah slash kustom global</td></tr>
                 </tbody>
               </table>
             </div>
@@ -544,6 +576,7 @@ dalang --sync-plugins
           <a href="#cli">CLI Flags</a>
           <a href="#tui">Pintasan TUI</a>
           <a href="#slash">Slash Commands</a>
+          <a href="#perintah-kustom">Perintah Kustom</a>
           <a href="#konfigurasi">Path &amp; Konfigurasi</a>
           <a href="#keamanan">Keamanan</a>
           <a href="#troubleshooting">Troubleshooting</a>

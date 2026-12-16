@@ -591,3 +591,140 @@ fn tui_round6_esc_drains_tools_sessions_preserves_effort_and_budget_clamps_posit
     assert!(state.status_notice.contains("Anggaran diatur"));
     assert!(!state.status_notice.contains("Gagal"));
 }
+
+fn rendered_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    let area = buffer.area;
+    let mut out = String::new();
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let idx = (y as usize) * (area.width as usize) + (x as usize);
+            if let Some(cell) = buffer.content().get(idx) {
+                out.push_str(cell.symbol());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn tui_help_overlay_opens_via_f1_question_mark_and_slash_help() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let welcome = rendered_text(&terminal);
+    assert!(welcome.contains("Mulai cepat"));
+    assert!(welcome.contains("DALANG"));
+
+    state.handle_key(KeyCode::F(1), KeyModifiers::NONE);
+    assert!(matches!(state.overlay, Some(Overlay::Help { .. })));
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let help = rendered_text(&terminal);
+    assert!(help.contains("Bantuan & Pintasan"));
+    assert!(help.contains("Ctrl+P"));
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(state.overlay.is_none());
+
+    // '?' pada input kosong membuka bantuan; saat mengetik tetap jadi karakter biasa.
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(matches!(state.overlay, Some(Overlay::Help { .. })));
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    state.input = "apa kabar".into();
+    state.input_cursor = state.input.chars().count();
+    state.handle_key(KeyCode::Char('?'), KeyModifiers::NONE);
+    assert!(state.input.ends_with('?'));
+    assert!(state.overlay.is_none());
+
+    state.input = "/help".into();
+    state.submit_input();
+    assert!(matches!(state.overlay, Some(Overlay::Help { .. })));
+}
+
+#[test]
+fn tui_command_palette_ctrl_p_filters_and_executes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    let backend = ratatui::backend::TestBackend::new(110, 32);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    assert!(matches!(state.overlay, Some(Overlay::Palette { .. })));
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    assert!(rendered_text(&terminal).contains("Command Palette"));
+
+    for c in "plan".chars() {
+        state.handle_key(KeyCode::Char(c), KeyModifiers::NONE);
+    }
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(state.overlay.is_none());
+    assert_eq!(state.agent_mode, AgentMode::Plan);
+    assert!(state.status_notice.contains("PLAN"));
+
+    state.handle_key(KeyCode::Char('p'), KeyModifiers::CONTROL);
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(state.overlay.is_none());
+    assert_eq!(state.agent_mode, AgentMode::Plan);
+}
+
+#[test]
+fn slash_copy_without_reply_reports_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.input = "/copy".into();
+    state.submit_input();
+    assert!(state.status_notice.contains("Belum ada balasan"));
+    assert!(state.last_assistant_text().is_none());
+}
+
+#[test]
+fn custom_commands_are_discovered_and_suggested() {
+    let dir = tempfile::tempdir().unwrap();
+    let cmds = dir.path().join(".dalang").join("commands");
+    std::fs::create_dir_all(&cmds).unwrap();
+    std::fs::write(
+        cmds.join("audit-auth.md"),
+        "---\ndescription: Audit auth\n---\nAudit $ARGUMENTS",
+    )
+    .unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    assert!(state
+        .custom_commands
+        .iter()
+        .any(|c| c.name == "audit-auth" && c.description == "Audit auth"));
+    state.input = "/aud".into();
+    let matches = state.matching_slash_commands();
+    assert!(matches
+        .iter()
+        .any(|(c, d)| c == "/audit-auth" && d == "Audit auth"));
+    let items = state.palette_items();
+    assert!(items.iter().any(|i| i.title == "/audit-auth"));
+}
+
+#[test]
+fn header_shows_git_branch_and_welcome_renders_at_small_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::write(
+        dir.path().join(".git").join("HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    assert_eq!(state.git_branch.as_deref(), Some("main"));
+
+    for (w, h) in [(40u16, 12u16), (80, 24)] {
+        let backend = ratatui::backend::TestBackend::new(w, h);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    }
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let text = rendered_text(&terminal);
+    assert!(text.contains("main"));
+    assert!(text.contains("Mulai cepat"));
+}

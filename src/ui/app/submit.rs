@@ -369,10 +369,33 @@ impl AppState {
             return;
         }
         if raw == "/help" || raw == "?" {
-            self.show_callout = true;
-            self.callout_text =
-                "Pintasan: F2 /files · F3 /review · F4 /budget · F5 /provider · F6 /models · F7 /market · F8 /plugins · F9 /skills · F10 /sessions · /undo · /compact · /doctor · Shift+Enter baris baru"
-                    .into();
+            self.open_help_overlay();
+            return;
+        }
+        if raw == "/copy" {
+            match self.last_assistant_text() {
+                Some(text) if !text.trim().is_empty() => {
+                    let payload = base64_encode(text.as_bytes());
+                    let seq = format!("\x1b]52;c;{payload}\x07");
+                    use std::io::Write as _;
+                    let mut out = std::io::stdout();
+                    let _ = out.write_all(seq.as_bytes());
+                    let _ = out.flush();
+                    self.status_notice =
+                        "Balasan terakhir disalin ke clipboard (OSC 52) — didukung terminal modern."
+                            .into();
+                }
+                _ => {
+                    self.status_notice = "Belum ada balasan asisten untuk disalin.".into();
+                }
+            }
+            return;
+        }
+        if raw == "/init" {
+            self.start_user_task(
+                "Analisis struktur proyek ini (gunakan list_files/read_file seperlunya), lalu buat atau perbarui file `DALANG.md` di root proyek berisi panduan singkat untuk agen AI berikutnya: ringkasan proyek, perintah build/test/lint, struktur folder penting, konvensi kode, dan hal yang harus dihindari. Gunakan write_file dan jelaskan ringkas setelah selesai."
+                    .to_string(),
+            );
             return;
         }
         if let Some(model_arg) = raw.strip_prefix("/model ") {
@@ -386,6 +409,24 @@ impl AppState {
                 }
             }
             return;
+        }
+
+        if let Some(rest) = raw.strip_prefix('/') {
+            let mut parts = rest.splitn(2, char::is_whitespace);
+            let name = parts.next().unwrap_or("").to_lowercase();
+            let args = parts.next().unwrap_or("").trim();
+            if let Some(cc) = self.custom_commands.iter().find(|c| c.name == name) {
+                let prompt = expand_custom_command(&cc.template, args);
+                if prompt.is_empty() {
+                    self.status_notice = format!(
+                        "Perintah /{} kosong. Isi templat di .dalang/commands/{}.md.",
+                        cc.name, cc.name
+                    );
+                } else {
+                    self.start_user_task(prompt);
+                }
+                return;
+            }
         }
 
         self.start_user_task(raw);

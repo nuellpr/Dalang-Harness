@@ -56,12 +56,15 @@ use crate::ui::provider::{
 };
 use crate::ui::review::{render_review_panel, ReviewPanelState};
 use crate::ui::SPINNER_FRAMES;
+
+mod commands;
 use crate::usage::meter::{PricingTable, RecordedUsage, UsageMeter};
+use commands::*;
 
 const MAX_AGENT_STEPS: usize = 12;
 const MAX_YOLO_STEPS: usize = 48;
 
-const SLASH_COMMANDS: [(&str, &str); 25] = [
+const SLASH_COMMANDS: &[(&str, &str)] = &[
     (
         "/plan",
         "Beralih ke mode PLAN (read-only: analisis & arsitektur; atau tekan Tab)",
@@ -149,6 +152,18 @@ const SLASH_COMMANDS: [(&str, &str); 25] = [
         "Cek kesehatan provider, autentikasi, ekstensi, model, & konteks",
     ),
     ("/new", "Mulai sesi baru yang bersih untuk proyek ini"),
+    (
+        "/init",
+        "Minta model membuat/memperbarui DALANG.md panduan proyek",
+    ),
+    (
+        "/copy",
+        "Salin balasan asisten terakhir ke clipboard terminal (OSC 52)",
+    ),
+    (
+        "/help",
+        "Buka overlay bantuan: pintasan, slash commands, & perintah kustom (F1)",
+    ),
     ("/exit", "Keluar dari Dalang (alias /quit)"),
 ];
 
@@ -241,6 +256,12 @@ struct OAuthLoginResult {
     result: Result<OAuthTokenRecord, String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Overlay {
+    Help { scroll: u16 },
+    Palette { query: String, cursor: usize },
+}
+
 struct AppState {
     runner: SessionRunner,
     store: SessionStore,
@@ -276,6 +297,9 @@ struct AppState {
     agent_mode: AgentMode,
     workspace_file_count: usize,
     workspace_files: Vec<String>,
+    overlay: Option<Overlay>,
+    custom_commands: Vec<CustomCommand>,
+    git_branch: Option<String>,
     agent_step_count: usize,
     pending_tool_queue: VecDeque<ToolCall>,
     active_tool_calls: Vec<(String, String)>,
@@ -424,6 +448,9 @@ impl AppState {
         let (oauth_tx, oauth_rx) = mpsc::unbounded_channel();
         let (web_sync_tx, web_sync_rx) = mpsc::unbounded_channel();
         let (workspace_files_tx, workspace_files_rx) = mpsc::unbounded_channel();
+        let custom_commands = discover_custom_commands(runner.policy.root());
+        let git_branch = detect_git_branch(runner.policy.root());
+        let resumed_session = !runner.history.is_empty();
         let callout_text = if runner.history.is_empty() {
             "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /provider · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
                 .to_string()
@@ -449,7 +476,7 @@ impl AppState {
             queued_prompts: VecDeque::new(),
             scroll: 0,
             auto_scroll: true,
-            show_callout: true,
+            show_callout: resumed_session,
             callout_text,
             status_notice: String::new(),
             picker,
@@ -472,6 +499,9 @@ impl AppState {
             },
             workspace_file_count: 0,
             workspace_files: Vec::new(),
+            overlay: None,
+            custom_commands,
+            git_branch,
             agent_step_count: 0,
             pending_tool_queue: VecDeque::new(),
             active_tool_calls: Vec::new(),
@@ -594,16 +624,73 @@ impl AppState {
         "auto".to_string()
     }
 
-    fn matching_slash_commands(&self) -> Vec<(&'static str, &'static str)> {
+    fn matching_slash_commands(&self) -> Vec<(String, String)> {
         if !self.input.starts_with('/') || self.input.contains('\n') {
             return Vec::new();
         }
         let q = self.input.trim_start();
-        SLASH_COMMANDS
+        let mut out: Vec<(String, String)> = SLASH_COMMANDS
             .iter()
-            .copied()
             .filter(|(cmd, _)| cmd.starts_with(q) || q.starts_with(cmd.trim_end()))
-            .collect()
+            .map(|(cmd, desc)| ((*cmd).to_string(), (*desc).to_string()))
+            .collect();
+        for cc in &self.custom_commands {
+            let cmd = format!("/{}", cc.name);
+            if cmd.starts_with(q) || q == cmd || q.starts_with(&format!("{cmd} ")) {
+                out.push((cmd, cc.description.clone()));
+            }
+        }
+        out
+    }
+
+    fn open_help_overlay(&mut self) {
+        self.overlay = Some(Overlay::Help { scroll: 0 });
+    }
+
+    fn open_palette(&mut self) {
+        self.overlay = Some(Overlay::Palette {
+            query: String::new(),
+            cursor: 0,
+        });
+    }
+
+    fn palette_items(&self) -> Vec<PaletteItem> {
+        build_palette_items(&self.custom_commands, self.agent_mode == AgentMode::Plan)
+    }
+
+    fn last_assistant_text(&self) -> Option<String> {
+        self.runner
+            .history
+            .messages()
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Assistant && !m.text.trim().is_empty())
+            .map(|m| m.text.clone())
+    }
+
+    fn execute_palette_action(&mut self, action: PaletteAction) {
+        match action {
+            PaletteAction::Command(cmd) => {
+                self.input = cmd;
+                self.input_cursor = self.input.chars().count();
+                if !self.input.ends_with(' ') {
+                    self.submit_input();
+                }
+            }
+            PaletteAction::ToggleMode => {
+                self.agent_mode = self.agent_mode.toggle();
+                self.sync_preamble();
+                self.status_notice = match self.agent_mode {
+                    AgentMode::Plan => {
+                        "Beralih ke mode PLAN (read-only — tekan Tab untuk kembali ke BUILD)."
+                            .into()
+                    }
+                    AgentMode::Build => {
+                        "Beralih ke mode BUILD (akses penuh dengan persetujuan diff/shell).".into()
+                    }
+                };
+            }
+        }
     }
 
     fn refresh_budget(&mut self) {
@@ -767,6 +854,7 @@ impl AppState {
         self.pending_mcp_call = None;
         self.pending_mcp_native_call = None;
         self.pending_continue_steps = false;
+        self.overlay = None;
         self.agent_step_count = 0;
         self.review = None;
         self.pending_switch = None;
