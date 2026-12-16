@@ -361,7 +361,7 @@ fn base64url_no_pad(bytes: &[u8]) -> String {
 /// Generates `(code_verifier, code_challenge)` for OAuth 2.0 PKCE (`S256`).
 pub fn generate_pkce_pair() -> Result<(String, String), String> {
     let mut verifier_bytes = [0u8; 32];
-    getrandom::getrandom(&mut verifier_bytes)
+    getrandom::fill(&mut verifier_bytes)
         .map_err(|e| format!("Gagal menghasilkan entropy acak (CSPRNG) untuk PKCE: {e}"))?;
     let verifier = base64url_no_pad(&verifier_bytes);
 
@@ -373,7 +373,7 @@ pub fn generate_pkce_pair() -> Result<(String, String), String> {
 
 pub fn generate_state() -> Result<String, String> {
     let mut state_bytes = [0u8; 16];
-    getrandom::getrandom(&mut state_bytes)
+    getrandom::fill(&mut state_bytes)
         .map_err(|e| format!("Gagal menghasilkan entropy acak (CSPRNG) untuk state OAuth: {e}"))?;
     Ok(base64url_no_pad(&state_bytes))
 }
