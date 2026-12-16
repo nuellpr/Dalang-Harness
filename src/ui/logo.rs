@@ -66,6 +66,19 @@ pub fn gunungan_logo_lines() -> Vec<Line<'static>> {
     lines
 }
 
+/// Monochrome half-block Gunungan banner shown in `dalang --help`.
+pub const CLI_LOGO: &str = "       ▄▀▀▄
+       ▄██▄
+     ▄█ ██ █▄
+   ▄█ ▀▄██▄▀ █▄
+ ▄▀ █ ▀▄██▄▀ █ ▀▄
+ ▀▄▀██▀▄██▄▀██▀▄▀
+  ██ ██ ▀▀ ██ ██
+  ██ ██ ██ ██ ██
+
+Dalang Harness — Satu Dalang, semua model.
+";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +88,12 @@ mod tests {
         let rows = gunungan_logo_lines();
         assert_eq!(rows.len(), 8);
         assert!(rows.iter().all(|r| r.spans.len() == 19));
+    }
+
+    #[test]
+    fn cli_logo_banner_contains_logo_and_tagline() {
+        assert!(CLI_LOGO.contains("██"));
+        assert!(CLI_LOGO.contains("Satu Dalang, semua model"));
+        assert!(CLI_LOGO.lines().count() >= 9);
     }
 }

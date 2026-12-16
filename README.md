@@ -149,6 +149,8 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | Pintasan | Fungsi |
 | :--- | :--- |
 | `Tab` · `/plan` · `/build` | Toggle mode `BUILD ⇄ PLAN (read-only)` |
+| `F1` · `?` | Buka overlay bantuan: keymap, slash commands, perintah kustom |
+| `Ctrl+P` | Command palette — cari & jalankan perintah |
 | `F2` · `/files` | Pilih file konteks & pratinjau payload |
 | `F3` · `/review` | Tinjau dan terapkan diff per file |
 | `F4` · `/budget <usd> <warn%>` | Atur anggaran & peringatan proyek |
@@ -161,7 +163,11 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `Esc` | Tutup panel/overlay yang terbuka |
 
 **Slash commands lengkap:**
-`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/new` · `/exit`
+`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/init` · `/copy` · `/help` · `/new` · `/exit`
+
+**Perintah kustom:** buat file Markdown di `.dalang/commands/<nama>.md` (proyek) atau `~/.dalang/commands/<nama>.md` (global) dengan frontmatter `description:` opsional, lalu gunakan `$ARGUMENTS` di isi prompt. Panggil dengan `/<nama> <argumen>` — otomatis muncul di autocomplete dan command palette (`Ctrl+P`).
+
+**Logo & bantuan:** logo Gunungan tampil di layar selamat datang TUI dan banner `dalang --help`; tekan `F1` atau `?` kapan pun untuk overlay bantuan.
 
 ---
 
@@ -201,6 +207,7 @@ Referensi lengkap: **[dalangharness.web.id/docs#cli](https://dalangharness.web.i
 | `~/.dalang/skills/<slug>/SKILL.md` | Skill global |
 | `.dalang/state.db` | State proyek: riwayat sesi, izin file, pemakaian biaya (SQLite WAL) |
 | `.dalang/skills/` | Skill khusus proyek |
+| `.dalang/commands/<nama>.md` | Perintah slash kustom proyek (`$ARGUMENTS` didukung) |
 | `.dalang/AGENTS.md` | Instruksi proyek tambahan |
 
 > `.dalang/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi — jangan bagikan folder `.dalang/` secara publik.

@@ -28,7 +28,8 @@ use dalang::{display_root, resolve_project_root, sanitize_terminal_text};
 #[command(
     name = "dalang",
     version,
-    about = "Satu Dalang, semua model — jalankan tugas AI di folder proyek aktif"
+    about = "Satu Dalang, semua model — jalankan tugas AI di folder proyek aktif",
+    before_help = dalang::ui::logo::CLI_LOGO
 )]
 pub struct Cli {
     /// Tugas yang ingin dikerjakan AI pada proyek di direktori aktif

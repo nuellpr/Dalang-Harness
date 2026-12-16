@@ -2,6 +2,76 @@ use super::render::render_ui;
 use super::*;
 
 impl AppState {
+    fn handle_overlay_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        let Some(overlay) = self.overlay.take() else {
+            return;
+        };
+        match overlay {
+            Overlay::Help { mut scroll } => {
+                match code {
+                    KeyCode::Esc | KeyCode::Char('q') => return,
+                    KeyCode::Up | KeyCode::Char('k') => scroll = scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => scroll = scroll.saturating_add(1),
+                    KeyCode::PageUp => scroll = scroll.saturating_sub(10),
+                    KeyCode::PageDown => scroll = scroll.saturating_add(10),
+                    KeyCode::Home => scroll = 0,
+                    KeyCode::End => scroll = 10_000,
+                    _ => {}
+                }
+                self.overlay = Some(Overlay::Help { scroll });
+            }
+            Overlay::Palette {
+                mut query,
+                mut cursor,
+            } => {
+                let items = self.palette_items();
+                match code {
+                    KeyCode::Esc => return,
+                    KeyCode::Up => cursor = cursor.saturating_sub(1),
+                    KeyCode::Down => {
+                        let max = filter_palette(&items, &query).len().saturating_sub(1);
+                        cursor = (cursor + 1).min(max);
+                    }
+                    KeyCode::PageUp => cursor = cursor.saturating_sub(8),
+                    KeyCode::PageDown => {
+                        let max = filter_palette(&items, &query).len().saturating_sub(1);
+                        cursor = (cursor + 8).min(max);
+                    }
+                    KeyCode::Backspace => {
+                        query.pop();
+                        cursor = 0;
+                    }
+                    KeyCode::Char('u') if modifiers.contains(KeyModifiers::CONTROL) => {
+                        query.clear();
+                        cursor = 0;
+                    }
+                    KeyCode::Char(c)
+                        if !modifiers.contains(KeyModifiers::CONTROL)
+                            && !modifiers.contains(KeyModifiers::ALT) =>
+                    {
+                        query.push(c);
+                        cursor = 0;
+                    }
+                    KeyCode::Enter => {
+                        let filtered = filter_palette(&items, &query);
+                        if let Some(&idx) = filtered.get(cursor) {
+                            self.execute_palette_action(items[idx].action.clone());
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+                let len = filter_palette(&items, &query).len();
+                if len == 0 {
+                    cursor = 0;
+                } else if cursor >= len {
+                    cursor = len - 1;
+                }
+                self.overlay = Some(Overlay::Palette { query, cursor });
+            }
+        }
+    }
+
     pub(super) fn handle_paste(&mut self, text: &str) {
         if self.view == ActiveView::Provider {
             self.provider_wizard.handle_paste(text);
@@ -369,6 +439,10 @@ impl AppState {
         }
 
         match code {
+            KeyCode::F(1) => {
+                self.open_help_overlay();
+                return;
+            }
             KeyCode::F(2) => {
                 self.cancel_discovery_in_flight();
                 self.cancel_oauth_in_flight();
@@ -566,6 +640,11 @@ impl AppState {
             return;
         }
 
+        if self.overlay.is_some() {
+            self.handle_overlay_key(code, modifiers);
+            return;
+        }
+
         if code == KeyCode::Esc {
             if let Some((handle, _)) = self.in_flight.take() {
                 handle.cancel();
@@ -606,6 +685,10 @@ impl AppState {
                             self.delete_word_before_cursor();
                             return;
                         }
+                        KeyCode::Char('p') => {
+                            self.open_palette();
+                            return;
+                        }
                         _ => {}
                     }
                 }
@@ -622,7 +705,7 @@ impl AppState {
                     KeyCode::Enter => self.submit_input(),
                     KeyCode::Tab => {
                         if let Some((cmd, _)) = self.matching_slash_commands().first() {
-                            self.input = (*cmd).to_string();
+                            self.input = cmd.clone();
                             self.input_cursor = self.input.chars().count();
                         } else {
                             self.agent_mode = self.agent_mode.toggle();
@@ -702,6 +785,10 @@ impl AppState {
                         if !modifiers.contains(KeyModifiers::CONTROL)
                             && !modifiers.contains(KeyModifiers::ALT) =>
                     {
+                        if c == '?' && self.input.is_empty() {
+                            self.open_help_overlay();
+                            return;
+                        }
                         let byte_idx = char_to_byte_idx(&self.input, self.input_cursor);
                         self.input.insert(byte_idx, c);
                         self.input_cursor += 1;
