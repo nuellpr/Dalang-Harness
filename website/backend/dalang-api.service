@@ -4,8 +4,8 @@ After=network.target
 
 [Service]
 Type=simple
-User=dalang-api
-Group=dalang-api
+User=www-data
+Group=www-data
 WorkingDirectory=/opt/dalang-web
 Environment=DALANG_API_HOST=127.0.0.1
 Environment=DALANG_API_PORT=8787
@@ -17,10 +17,6 @@ Restart=always
 RestartSec=2
 NoNewPrivileges=true
 PrivateTmp=true
-StateDirectory=dalang-web
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/dalang-web
 
 [Install]
 WantedBy=multi-user.target
