@@ -297,7 +297,7 @@ dependencies = [
  "async-trait",
  "clap",
  "crossterm",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "ratatui",
  "reqwest",
  "rusqlite",
