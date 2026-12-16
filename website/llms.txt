@@ -1,0 +1,56 @@
+# Dalang Harness
+
+> Satu Dalang, semua model. CLI & TUI multi-provider AI coding harness berbasis Rust (~6 MB binary) untuk bekerja langsung di folder proyek lokal dengan kontrol konteks eksplisit, persetujuan diff atomik + SHA-256, MCP/plugins/skills, OAuth 2.0 + PKCE, dan meter anggaran lokal.
+
+## Halaman Utama
+
+- [Beranda](https://dalangharness.web.id/): fitur, perbandingan, keamanan, referensi perintah, FAQ, riwayat rilis, dan mulai cepat.
+- [Dokumentasi](https://dalangharness.web.id/docs): instalasi, mode PLAN & BUILD, konteks & review, provider & model, anggaran, MCP, plugins, skills, OAuth, CLI flags, pintasan TUI, slash commands, path konfigurasi, troubleshooting.
+- [Plugins & MCP Directory](https://dalangharness.web.id/plugins): katalog Plugin Suite, MCP Server, dan Skill dengan status OAuth dan sinkronisasi ke CLI.
+- [Kebijakan Privasi](https://dalangharness.web.id/privacy)
+- [Ketentuan Layanan](https://dalangharness.web.id/terms)
+
+## Fakta Kunci
+
+- Bahasa: Rust (CLI/TUI: Ratatui, Tokio, SQLite WAL) + Python (Web API) + JavaScript/CSS statis.
+- Lisensi: MIT.
+- Repositori: https://github.com/nuellpr/Dalang-Harness
+- Rilis: https://github.com/nuellpr/Dalang-Harness/releases
+- Keamanan: https://github.com/nuellpr/Dalang-Harness/blob/main/SECURITY.md
+
+## Instalasi
+
+- Windows (PowerShell): `irm https://raw.githubusercontent.com/nuellpr/Dalang-Harness/main/install.ps1 | iex`
+- Linux & macOS: `curl -fsSL https://raw.githubusercontent.com/nuellpr/Dalang-Harness/main/install.sh | sh`
+- Source: `git clone https://github.com/nuellpr/Dalang-Harness.git && cd Dalang-Harness && cargo install --path .`
+
+## Perintah CLI Umum
+
+- `dalang` — buka TUI interaktif di folder proyek.
+- `dalang "tugas"` — satu tugas langsung lewat CLI.
+- `dalang --plan "tugas"` — mode PLAN read-only (tanpa edit/shell).
+- `dalang -p -m openai:gpt-4o-mini "tugas"` — mode non-interaktif (print).
+- `dalang --yolo --new-session` — mode full-auto.
+- `dalang --login-web --web-token <TOKEN>` lalu `dalang --sync-plugins` — sinkronisasi plugin dari akun web.
+- `dalang --logout-web` — hapus sesi web lokal.
+
+## Fitur
+
+- Multi-provider: OpenAI-compatible dan Anthropic Messages API dalam satu sesi, reasoning effort, pricing override.
+- Mode PLAN (read-only) vs BUILD, toggle dengan Tab.
+- Konteks file eksplisit: `.gitignore` aware (termasuk nested), validasi path kanonis, blokir `.env*`/`.git`/`.dalang`, tolak symlink keluar root.
+- Persetujuan diff per file: verifikasi SHA-256, penulisan atomik, `/undo`, deteksi konflik.
+- Two-stage shell guard + scrubbing variabel rahasia dari proses anak.
+- MCP Marketplace (katalog kurasi + Official MCP Registry), Plugin Suite, Skills (`SKILL.md`), OAuth 2.0 + PKCE.
+- Memori proyek SQLite WAL (`.dalang/state.db`) dan meter anggaran USD per proyek.
+
+## Konfigurasi Lokal
+
+- `~/.dalang/.env` — API key (0600 / Windows DPAPI)
+- `~/.dalang/providers.json` — konfigurasi provider non-rahasia
+- `~/.dalang/mcp.json` — server MCP
+- `~/.dalang/oauth_tokens.json` — token OAuth
+- `~/.dalang/web_sync.json` — sesi login website
+- `~/.dalang/pricing.json` — override tarif model
+- `~/.dalang/skills/<slug>/SKILL.md` — skill global
+- `.dalang/state.db`, `.dalang/skills/`, `.dalang/AGENTS.md` — state & skill proyek

@@ -1,0 +1,22 @@
+{
+  "name": "Dalang Harness",
+  "short_name": "Dalang",
+  "description": "Satu Dalang, semua model — CLI & TUI multi-provider AI coding harness berbasis Rust.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090d",
+  "theme_color": "#07090d",
+  "icons": [
+    {
+      "src": "/assets/logo-120.png",
+      "sizes": "120x120",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/logo.jpeg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}

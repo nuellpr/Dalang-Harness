@@ -8,6 +8,7 @@
     kind: 'all',
     category: 'all',
     query: '',
+    sort: 'popular',
     activePluginId: null,
   };
 
@@ -195,7 +196,7 @@
 
   function filteredPlugins() {
     const q = ui.query.trim().toLowerCase();
-    return ui.plugins.filter((p) => {
+    const list = ui.plugins.filter((p) => {
       if (ui.scope === 'popular' && !p.popular) return false;
       if (ui.scope === 'oauth' && !p.oauth) return false;
       if (ui.scope === 'installed' && !p.installed) return false;
@@ -210,6 +211,25 @@
       }
       return true;
     });
+
+    const byName = (a, b) => String(a.name).localeCompare(String(b.name), 'id', { sensitivity: 'base' });
+    const kindRank = { plugin: 0, mcp: 1, skill: 2 };
+    const sorted = list.slice();
+    if (ui.sort === 'name') {
+      sorted.sort(byName);
+    } else if (ui.sort === 'kind') {
+      sorted.sort((a, b) => (kindRank[a.kind] ?? 9) - (kindRank[b.kind] ?? 9) || byName(a, b));
+    } else if (ui.sort === 'installed') {
+      sorted.sort((a, b) => Number(Boolean(b.installed)) - Number(Boolean(a.installed)) || byName(a, b));
+    } else if (ui.sort === 'popular') {
+      sorted.sort(
+        (a, b) =>
+          Number(Boolean(b.popular)) - Number(Boolean(a.popular)) ||
+          Number(Boolean(b.official)) - Number(Boolean(a.official)) ||
+          byName(a, b)
+      );
+    }
+    return sorted;
   }
 
   function renderDirectory() {
@@ -230,7 +250,8 @@
     }
 
     const list = filteredPlugins();
-    countEl.textContent = `Menampilkan ${list.length} dari ${ui.plugins.length} ekstensi`;
+    const officialCount = ui.plugins.filter((p) => p.official).length;
+    countEl.textContent = `Menampilkan ${list.length} dari ${ui.plugins.length} ekstensi · ${officialCount} official`;
 
     if (list.length === 0) {
       grid.innerHTML = '';
@@ -243,7 +264,7 @@
       .map((p, idx) => {
         const statusBadge = p.installed
           ? p.oauth && p.oauth_connected
-            ? '<span class="p-badge p-badge-green">OAuth ✓</span>'
+            ? '<span class="p-badge p-badge-muted">Label Akun</span>'
             : p.enabled
               ? '<span class="p-badge p-badge-green">Terpasang</span>'
               : '<span class="p-badge p-badge-muted">Nonaktif</span>'
@@ -374,7 +395,7 @@
           method: 'POST',
           body: JSON.stringify({ plugin_id: item.id, account_label: accountLabel }),
         });
-        showToast(`OAuth "${item.name}" terhubung.`);
+        showToast(`Label akun "${item.name}" disimpan (login OAuth penuh tetap dijalankan di CLI).`);
         await loadPlugins();
       } catch (err) {
         showToast(err.message, true);
@@ -389,7 +410,7 @@
           method: 'POST',
           body: JSON.stringify({ plugin_id: item.id }),
         });
-        showToast(`Koneksi OAuth "${item.name}" diputuskan.`);
+        showToast(`Label akun "${item.name}" dihapus.`);
         await loadPlugins();
       } catch (err) {
         showToast(err.message, true);
@@ -426,7 +447,7 @@
     if (item.oauth) {
       badges.push(
         item.oauth_connected
-          ? '<span class="p-badge p-badge-green">Akun Terkait ✓</span>'
+          ? '<span class="p-badge p-badge-muted">Label Akun Tersimpan</span>'
           : '<span class="p-badge p-badge-gold">OAuth 2.0 + PKCE</span>'
       );
     }
@@ -466,10 +487,10 @@
       const accInput = document.getElementById('pm-oauth-account');
       const oauthBtn = document.getElementById('pm-oauth-btn');
       if (item.oauth_connected) {
-        document.getElementById('pm-oauth-title').textContent = `Akun Terkait (${item.oauth.provider_id})`;
-        document.getElementById('pm-oauth-sub').textContent = `Label akun: ${item.connected_account || 'Aktif'}. Untuk login OAuth PKCE penuh, jalankan /sync lalu tekan Ctrl+L di TUI Dalang.`;
+        document.getElementById('pm-oauth-title').textContent = `Label Akun (${item.oauth.provider_id})`;
+        document.getElementById('pm-oauth-sub').textContent = `Label akun tersimpan: ${item.connected_account || 'Aktif'}. Ini bukan koneksi OAuth sungguhan — untuk login OAuth PKCE penuh, jalankan /sync lalu tekan Ctrl+L di TUI Dalang.`;
         accInput.hidden = true;
-        oauthBtn.textContent = 'Putuskan Tautan';
+        oauthBtn.textContent = 'Hapus Label';
         oauthBtn.className = 'btn btn-danger btn-sm';
         oauthBtn.onclick = () => disconnectOAuth(item);
       } else {
@@ -549,6 +570,13 @@
       renderDirectory();
     });
   }
+  const sortSelect = document.getElementById('plugin-sort');
+  if (sortSelect) {
+    sortSelect.addEventListener('change', () => {
+      ui.sort = sortSelect.value || 'popular';
+      renderDirectory();
+    });
+  }
   document.addEventListener('keydown', (ev) => {
     if (
       ev.key === '/' &&
@@ -572,7 +600,9 @@
     ui.kind = 'all';
     ui.category = 'all';
     ui.query = '';
+    ui.sort = 'popular';
     if (searchInput) searchInput.value = '';
+    if (sortSelect) sortSelect.value = 'popular';
     document.querySelectorAll('.dir-scope-tab').forEach((t) => t.classList.toggle('is-active', t.getAttribute('data-scope') === 'all'));
     document.querySelectorAll('#type-filters [data-kind]').forEach((c) => c.classList.toggle('is-active', c.getAttribute('data-kind') === 'all'));
     renderCategoryChips();
