@@ -29,6 +29,11 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings
+      - name: Security audit (cargo-audit)
+        if: runner.os == 'Linux'
+        run: |
+          cargo install cargo-audit --locked
+          cargo audit
       - name: Run Web API self-check tests
         if: runner.os == 'Linux'
         run: python3 website/backend/test_server.py

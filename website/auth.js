@@ -499,6 +499,12 @@
         errEl.hidden = false;
         return;
       }
+      if (data.generic || !data.challenge_id) {
+        document.getElementById('forgot-sub').textContent =
+          data.message ||
+          'Jika email tersebut terdaftar, kode OTP reset telah dikirim. Periksa Inbox atau folder Spam.';
+        return;
+      }
       state.challengeId = data.challenge_id;
       state.challengeEmail = email;
       state.challengePurpose = 'reset';

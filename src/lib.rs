@@ -18,6 +18,15 @@ pub fn resolve_project_root(dir: Option<&Path>) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(base)
 }
 
+/// Strips terminal control characters (C0/C1/DEL) except newline, carriage return, and tab.
+/// Prevents untrusted model output or file excerpts from injecting ANSI/OSC escape sequences.
+pub fn sanitize_terminal_text(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
+        .collect()
+}
+
 /// Formats a canonical path for display (strips Windows verbatim `\\?\` and `\\?\UNC\` prefixes if present).
 pub fn display_root(path: &Path) -> String {
     let raw = path.to_string_lossy();
@@ -50,5 +59,15 @@ mod tests {
             r"C:\Users\dev\proj"
         );
         assert_eq!(display_root(Path::new("/home/dev/proj")), "/home/dev/proj");
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_escape_sequences_but_keeps_layout() {
+        let raw = "ok\x1b]52;c;ZXZpbA==\x07\nline2\tcol\x7f\u{9b}31m";
+        let cleaned = sanitize_terminal_text(raw);
+        assert_eq!(cleaned, "ok]52;c;ZXZpbA==\nline2\tcol31m");
+        assert!(!cleaned
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')));
     }
 }

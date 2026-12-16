@@ -87,10 +87,29 @@ impl SessionStore {
         if let Some(parent) = db_path.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    // Session DB may contain file excerpts; keep the state directory private.
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
             }
         }
         let conn = Connection::open(db_path)?;
-        Self::init(conn)
+        let store = Self::init(conn)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for suffix in ["", "-wal", "-shm"] {
+                let mut os = db_path.as_os_str().to_os_string();
+                os.push(suffix);
+                let path = std::path::PathBuf::from(os);
+                if path.exists() {
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {

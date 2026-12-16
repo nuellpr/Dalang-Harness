@@ -103,849 +103,23 @@ impl McpMarketplaceEntry {
     }
 }
 
-pub(super) fn oauth_cfg(
-    provider_id: &str,
-    auth_url: Option<&str>,
-    token_url: Option<&str>,
-    scopes: &[&str],
-    env_var: Option<&str>,
-) -> OAuthConfig {
-    OAuthConfig {
-        provider_id: provider_id.to_string(),
-        authorize_url: auth_url.map(str::to_string),
-        token_url: token_url.map(str::to_string),
-        client_id: None,
-        scopes: scopes.iter().map(|s| (*s).to_string()).collect(),
-        env_token_var: env_var.map(str::to_string),
-    }
-}
-
 /// Curated featured MCP Marketplace grouped into big-provider shelves (works offline too).
+/// Curated featured MCP Marketplace grouped into big-provider shelves (works offline too).
+/// Single source of truth: `website/backend/curated_catalog.json` (shared with the Web API).
 pub fn featured_mcp_marketplace() -> Vec<McpMarketplaceEntry> {
-    vec![
-        // Shelf 1: Developer & Code
-        McpMarketplaceEntry {
-            id: "github".into(),
-            name: "GitHub Official".into(),
-            shelf: "Developer & Code".into(),
-            description: "Akses repositori, Pull Request, Issues, dan pencarian kode GitHub."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-github".into()],
-            },
-            required_env: vec!["GITHUB_PERSONAL_ACCESS_TOKEN".into()],
-            oauth: Some(oauth_cfg(
-                "github",
-                Some("https://github.com/login/oauth/authorize"),
-                Some("https://github.com/login/oauth/access_token"),
-                &["repo", "read:user"],
-                Some("GITHUB_PERSONAL_ACCESS_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "context7".into(),
-            name: "Context7 Docs".into(),
-            shelf: "Developer & Code".into(),
-            description: "Dokumentasi library & framework terbaru langsung dari sumber resmi."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.context7.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "git".into(),
-            name: "Git Repository".into(),
-            shelf: "Developer & Code".into(),
-            description: "Inspeksi git status, diff, log, branch, dan riwayat commit lokal.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "uvx".into(),
-                args: vec!["mcp-server-git".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "filesystem".into(),
-            name: "Scoped Filesystem".into(),
-            shelf: "Developer & Code".into(),
-            description: "Operasi baca/pencarian direktori terbatas untuk integrasi MCP standar."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![
-                    "-y".into(),
-                    "@modelcontextprotocol/server-filesystem".into(),
-                    ".".into(),
-                ],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "vercel".into(),
-            name: "Vercel".into(),
-            shelf: "Developer & Code".into(),
-            description: "Kelola project, deployment, log runtime, dan dokumentasi resmi Vercel."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.vercel.com".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "vercel",
-                None,
-                None,
-                &["openid", "profile"],
-                None,
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "linear".into(),
-            name: "Linear".into(),
-            shelf: "Developer & Code".into(),
-            description: "Baca dan kelola issue, cycle, project, dan roadmap tim di Linear.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.linear.app/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "linear",
-                Some("https://linear.app/oauth/authorize"),
-                Some("https://api.linear.app/oauth/token"),
-                &["read", "write"],
-                None,
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "sentry".into(),
-            name: "Sentry".into(),
-            shelf: "Developer & Code".into(),
-            description: "Inspeksi error, stack trace, dan release issue produksi di Sentry."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.sentry.dev/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "gitlab".into(),
-            name: "GitLab".into(),
-            shelf: "Developer & Code".into(),
-            description: "Akses repositori, Merge Request, pipeline, dan issue GitLab.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-gitlab".into()],
-            },
-            required_env: vec!["GITLAB_PERSONAL_ACCESS_TOKEN".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "docker".into(),
-            name: "Docker".into(),
-            shelf: "Developer & Code".into(),
-            description: "Kelola container, image, compose stack, dan log Docker lokal.".into(),
-            version: "community".into(),
-            transport: McpTransport::Stdio {
-                command: "uvx".into(),
-                args: vec!["docker-mcp".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: false,
-        },
-        McpMarketplaceEntry {
-            id: "atlassian".into(),
-            name: "Atlassian (Jira & Confluence)".into(),
-            shelf: "Developer & Code".into(),
-            description: "Cari tiket Jira, halaman Confluence, dan konteks sprint tim.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.atlassian.com/v1/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "atlassian",
-                Some("https://auth.atlassian.com/authorize"),
-                Some("https://auth.atlassian.com/oauth/token"),
-                &[
-                    "read:jira-work",
-                    "read:confluence-content.all",
-                    "offline_access",
-                ],
-                None,
-            )),
-            official: true,
-        },
-        // Shelf 2: Web & Search
-        McpMarketplaceEntry {
-            id: "playwright".into(),
-            name: "Playwright Browser".into(),
-            shelf: "Web & Search".into(),
-            description: "Otomasi browser, snapshot DOM, konsol, dan pengujian UI web.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@playwright/mcp@latest".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "fetch".into(),
-            name: "Web Fetch".into(),
-            shelf: "Web & Search".into(),
-            description: "Ambil konten halaman web dan konversi ke Markdown bersih.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "uvx".into(),
-                args: vec!["mcp-server-fetch".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "brave-search".into(),
-            name: "Brave Search".into(),
-            shelf: "Web & Search".into(),
-            description: "Pencarian web & lokal real-time menggunakan Brave Search API.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![
-                    "-y".into(),
-                    "@modelcontextprotocol/server-brave-search".into(),
-                ],
-            },
-            required_env: vec!["BRAVE_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "exa".into(),
-            name: "Exa AI Search".into(),
-            shelf: "Web & Search".into(),
-            description: "Riset mendalam dan pencarian semantik web/kode/makalah dengan Exa."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.exa.ai/mcp".into(),
-            },
-            required_env: vec!["EXA_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "firecrawl".into(),
-            name: "Firecrawl".into(),
-            shelf: "Web & Search".into(),
-            description: "Crawl situs web, ekstrak data terstruktur, dan konversi ke Markdown."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "firecrawl-mcp".into()],
-            },
-            required_env: vec!["FIRECRAWL_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "tavily".into(),
-            name: "Tavily Search".into(),
-            shelf: "Web & Search".into(),
-            description: "Pencarian web dan ekstraksi konten yang dioptimalkan untuk AI agent."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "tavily-mcp@latest".into()],
-            },
-            required_env: vec!["TAVILY_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "puppeteer".into(),
-            name: "Puppeteer Browser".into(),
-            shelf: "Web & Search".into(),
-            description: "Otomasi Chrome/Puppeteer, screenshot, dan inspeksi halaman web.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-puppeteer".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "perplexity".into(),
-            name: "Perplexity Ask".into(),
-            shelf: "Web & Search".into(),
-            description: "Riset web dengan sitasi real-time menggunakan Perplexity Sonar API."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "server-perplexity-ask".into()],
-            },
-            required_env: vec!["PERPLEXITY_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        // Shelf 3: Cloud & Data
-        McpMarketplaceEntry {
-            id: "cloudflare".into(),
-            name: "Cloudflare Docs".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Dokumentasi Cloudflare Workers, D1, R2, Durable Objects, dan Zero Trust."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://docs.mcp.cloudflare.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "postgres".into(),
-            name: "PostgreSQL".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Inspeksi skema tabel dan kueri SQL read-only pada PostgreSQL.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-postgres".into()],
-            },
-            required_env: vec!["POSTGRES_URL".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "sqlite".into(),
-            name: "SQLite".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Eksplorasi skema dan analisis tabel database SQLite lokal.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![
-                    "-y".into(),
-                    "mcp-server-sqlite-npx".into(),
-                    ".dalang/state.db".into(),
-                ],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "supabase".into(),
-            name: "Supabase".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Kelola proyek, migrasi, edge functions, dan skema Supabase.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@supabase/mcp-server-supabase@latest".into()],
-            },
-            required_env: vec!["SUPABASE_ACCESS_TOKEN".into()],
-            oauth: Some(oauth_cfg(
-                "supabase",
-                Some("https://api.supabase.com/v1/oauth/authorize"),
-                Some("https://api.supabase.com/v1/oauth/token"),
-                &["all"],
-                Some("SUPABASE_ACCESS_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "neon".into(),
-            name: "Neon Postgres".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Kelola branch database serverless, skema, dan query Neon Postgres."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.neon.tech/mcp".into(),
-            },
-            required_env: vec!["NEON_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "upstash".into(),
-            name: "Upstash Redis".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Kelola database Redis/Vector Upstash, cache, dan rate limiter.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@upstash/mcp-server".into()],
-            },
-            required_env: vec!["UPSTASH_API_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "mongodb".into(),
-            name: "MongoDB".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Inspeksi koleksi, indeks, dan agregasi database MongoDB.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "mongodb-mcp-server".into()],
-            },
-            required_env: vec!["MDB_MCP_CONNECTION_STRING".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "firebase".into(),
-            name: "Firebase".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Kelola Firestore, Auth, Hosting, dan proyek Firebase resmi.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![
-                    "-y".into(),
-                    "firebase-tools@latest".into(),
-                    "experimental:mcp".into(),
-                ],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "aws-docs".into(),
-            name: "AWS Documentation".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Pencarian dan pembacaan dokumentasi resmi layanan AWS.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "uvx".into(),
-                args: vec!["awslabs.aws-documentation-mcp-server@latest".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "stripe".into(),
-            name: "Stripe".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Kelola produk, pelanggan, invoice, dan webhook Stripe.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@stripe/mcp".into()],
-            },
-            required_env: vec!["STRIPE_SECRET_KEY".into()],
-            oauth: None,
-            official: true,
-        },
-        // Shelf 4: Design & Productivity
-        McpMarketplaceEntry {
-            id: "figma".into(),
-            name: "Figma Dev Mode".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Baca design context, variabel token, dan struktur layer Figma.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.figma.com/mcp".into(),
-            },
-            required_env: vec!["FIGMA_API_KEY".into()],
-            oauth: Some(oauth_cfg(
-                "figma",
-                Some("https://www.figma.com/oauth"),
-                Some("https://api.figma.com/v1/oauth/token"),
-                &["file_read"],
-                Some("FIGMA_API_KEY"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "obsidian".into(),
-            name: "Obsidian Vault".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari, baca, dan perbarui catatan Markdown di vault Obsidian.".into(),
-            version: "partner".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "mcp-obsidian".into()],
-            },
-            required_env: vec!["OBSIDIAN_API_KEY".into()],
-            oauth: None,
-            official: false,
-        },
-        McpMarketplaceEntry {
-            id: "memory".into(),
-            name: "Knowledge Graph Memory".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Memori graf entitas & relasi persisten lintas sesi.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-memory".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "sequential-thinking".into(),
-            name: "Sequential Thinking".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Alat penalaran bertahap terstruktur untuk pemecahan masalah kompleks."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec![
-                    "-y".into(),
-                    "@modelcontextprotocol/server-sequential-thinking".into(),
-                ],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "notion".into(),
-            name: "Notion".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari, baca, dan perbarui halaman serta database Notion workspace.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.notion.com/mcp".into(),
-            },
-            required_env: vec!["NOTION_TOKEN".into()],
-            oauth: Some(oauth_cfg(
-                "notion",
-                Some("https://api.notion.com/v1/oauth/authorize"),
-                Some("https://api.notion.com/v1/oauth/token"),
-                &[],
-                Some("NOTION_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "slack".into(),
-            name: "Slack".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Baca channel, thread, dan kirim pesan ringkasan ke Slack.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-slack".into()],
-            },
-            required_env: vec!["SLACK_BOT_TOKEN".into()],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "google-drive".into(),
-            name: "Google Drive".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari dan baca dokumen, spreadsheet, dan file di Google Drive.".into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-gdrive".into()],
-            },
-            required_env: vec![],
-            oauth: None,
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "canva".into(),
-            name: "Canva".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari, baca, dan kelola desain serta aset brand di Canva.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.canva.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "canva",
-                None,
-                None,
-                &["design:content:read"],
-                None,
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "google-workspace".into(),
-            name: "Google Workspace (OAuth)".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Akses Gmail, Google Calendar, Docs, Sheets, dan Drive via OAuth 2.0."
-                .into(),
-            version: "official".into(),
-            transport: McpTransport::Stdio {
-                command: "npx".into(),
-                args: vec!["-y".into(), "@modelcontextprotocol/server-gdrive".into()],
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "google-workspace",
-                Some("https://accounts.google.com/o/oauth2/v2/auth"),
-                Some("https://oauth2.googleapis.com/token"),
-                &[
-                    "https://www.googleapis.com/auth/drive.readonly",
-                    "https://www.googleapis.com/auth/gmail.readonly",
-                    "https://www.googleapis.com/auth/calendar.readonly",
-                ],
-                Some("GOOGLE_OAUTH_ACCESS_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "gmail".into(),
-            name: "Gmail".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari, baca, dan buat draf email Gmail melalui OAuth 2.0.".into(),
-            version: "official".into(),
-            transport: McpTransport::Http {
-                url: "https://gmail.mcp.claude.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "google-gmail",
-                Some("https://accounts.google.com/o/oauth2/v2/auth"),
-                Some("https://oauth2.googleapis.com/token"),
-                &["https://www.googleapis.com/auth/gmail.readonly"],
-                Some("GOOGLE_OAUTH_ACCESS_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "google-calendar".into(),
-            name: "Google Calendar".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Lihat jadwal rapat, cari slot kosong, dan kelola agenda kalender.".into(),
-            version: "official".into(),
-            transport: McpTransport::Http {
-                url: "https://gcal.mcp.claude.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "google-calendar",
-                Some("https://accounts.google.com/o/oauth2/v2/auth"),
-                Some("https://oauth2.googleapis.com/token"),
-                &["https://www.googleapis.com/auth/calendar.readonly"],
-                Some("GOOGLE_OAUTH_ACCESS_TOKEN"),
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "asana".into(),
-            name: "Asana".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Kelola tugas, proyek, timeline, dan status tim Asana via remote MCP."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.asana.com/sse".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("asana", None, None, &["default"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "zapier".into(),
-            name: "Zapier".into(),
-            shelf: "Automation & Business".into(),
-            description: "Hubungkan ribuan aplikasi dan jalankan otomatisasi Zapier via MCP."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.zapier.com/api/mcp/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("zapier", None, None, &["mcp:execute"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "intercom".into(),
-            name: "Intercom".into(),
-            shelf: "Automation & Business".into(),
-            description: "Telusuri percakapan pelanggan, kontak, dan tiket dukungan Intercom."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.intercom.com/sse".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("intercom", None, None, &["read"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "hubspot".into(),
-            name: "HubSpot".into(),
-            shelf: "Automation & Business".into(),
-            description: "Analisis pipeline CRM, kontak, perusahaan, dan deal HubSpot.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.hubspot.com".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "hubspot",
-                None,
-                None,
-                &["crm.objects.contacts.read"],
-                None,
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "paypal".into(),
-            name: "PayPal".into(),
-            shelf: "Automation & Business".into(),
-            description: "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.paypal.com/sse".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("paypal", None, None, &["openid"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "square".into(),
-            name: "Square".into(),
-            shelf: "Automation & Business".into(),
-            description: "Akses katalog produk, order, dan pembayaran POS Square via MCP.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.squareup.com/sse".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "square",
-                None,
-                None,
-                &["MERCHANT_PROFILE_READ"],
-                None,
-            )),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "box".into(),
-            name: "Box".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Cari, baca, dan rangkum dokumen enterprise langsung dari Box.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.box.com".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("box", None, None, &["root_readonly"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "monday".into(),
-            name: "monday.com".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Kelola board, item sprint, dan alur kerja tim di monday.com.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.monday.com/sse".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("monday", None, None, &["boards:read"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "miro".into(),
-            name: "Miro".into(),
-            shelf: "Design & Productivity".into(),
-            description: "Baca dan buat diagram whiteboard, sticky notes, dan alur di Miro.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.miro.com".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("miro", None, None, &["boards:read"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "datadog".into(),
-            name: "Datadog".into(),
-            shelf: "Developer & Code".into(),
-            description: "Investigasi log, metrik APM, trace, dan monitor insiden Datadog.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("datadog", None, None, &["logs_read_data"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "honeycomb".into(),
-            name: "Honeycomb".into(),
-            shelf: "Developer & Code".into(),
-            description:
-                "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.".into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.honeycomb.io/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg("honeycomb", None, None, &["queries:read"], None)),
-            official: true,
-        },
-        McpMarketplaceEntry {
-            id: "airtable".into(),
-            name: "Airtable".into(),
-            shelf: "Cloud & Data".into(),
-            description: "Baca skema base, cari record, dan perbarui tabel Airtable via MCP."
-                .into(),
-            version: "hosted".into(),
-            transport: McpTransport::Http {
-                url: "https://mcp.airtable.com/mcp".into(),
-            },
-            required_env: vec![],
-            oauth: Some(oauth_cfg(
-                "airtable",
-                None,
-                None,
-                &["data.records:read"],
-                None,
-            )),
-            official: true,
-        },
-    ]
+    #[derive(Deserialize)]
+    struct CatalogFile {
+        mcps: Vec<McpMarketplaceEntry>,
+    }
+    static CATALOG: std::sync::OnceLock<Vec<McpMarketplaceEntry>> = std::sync::OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            let raw = include_str!("../../website/backend/curated_catalog.json");
+            serde_json::from_str::<CatalogFile>(raw)
+                .expect("katalog MCP bawaan (curated_catalog.json) tidak valid")
+                .mcps
+        })
+        .clone()
 }
 
 fn percent_encode_query(input: &str) -> String {
@@ -1191,7 +365,7 @@ fn validate_stdio_command(command: &str, args: &[String]) -> Result<(), String> 
     Ok(())
 }
 
-fn is_safe_bearer_url(url: &str) -> bool {
+pub(crate) fn is_safe_bearer_url(url: &str) -> bool {
     let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
         return false;
     };
@@ -1208,11 +382,12 @@ fn is_safe_bearer_url(url: &str) -> bool {
 
 fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
     let allowed: HashSet<&str> = required_env.iter().map(String::as_str).collect();
-    for (k, _) in std::env::vars() {
-        if allowed.contains(k.as_str()) {
+    for (k, _) in std::env::vars_os() {
+        let lossy = k.to_string_lossy();
+        if allowed.contains(lossy.as_ref()) {
             continue;
         }
-        let upper = k.to_ascii_uppercase();
+        let upper = lossy.to_ascii_uppercase();
         if upper.starts_with("DALANG_")
             || upper.starts_with("SECRET_")
             || upper.ends_with("_API_KEY")
@@ -1399,6 +574,32 @@ pub async fn probe_mcp_server(server: &McpServerConfig) -> Result<Vec<McpToolInf
     }
 }
 
+fn origin_serialized(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http") {
+        return None;
+    }
+    Some(parsed.origin().ascii_serialization())
+}
+
+/// Returns true only when `(provider_id, url)` matches a curated marketplace entry.
+/// Stored OAuth access tokens are never attached to arbitrary user-supplied endpoints.
+fn is_curated_oauth_endpoint(provider_id: &str, url: &str) -> bool {
+    let Some(target_origin) = origin_serialized(url) else {
+        return false;
+    };
+    featured_mcp_marketplace().iter().any(|entry| {
+        let McpTransport::Http { url: entry_url } = &entry.transport else {
+            return false;
+        };
+        let Some(ocfg) = entry.oauth.as_ref() else {
+            return false;
+        };
+        ocfg.provider_id == provider_id
+            && origin_serialized(entry_url).is_some_and(|origin| origin == target_origin)
+    })
+}
+
 async fn resolve_http_bearer(
     url: &str,
     required_env: &[String],
@@ -1408,8 +609,12 @@ async fn resolve_http_bearer(
         return None;
     }
     if let Some(ocfg) = oauth {
-        if let Some(tok) = crate::extensions::resolve_oauth_access_token(&ocfg.provider_id).await {
-            return Some(tok);
+        if is_curated_oauth_endpoint(&ocfg.provider_id, url) {
+            if let Some(tok) =
+                crate::extensions::resolve_oauth_access_token(&ocfg.provider_id).await
+            {
+                return Some(tok);
+            }
         }
     }
     required_env
@@ -1461,6 +666,12 @@ async fn probe_mcp_http(
     required_env: &[String],
     oauth: Option<&OAuthConfig>,
 ) -> Result<Vec<McpToolInfo>, String> {
+    if !is_safe_bearer_url(url) {
+        return Err(
+            "URL MCP HTTP harus https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)."
+                .into(),
+        );
+    }
     let client = Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
@@ -1854,6 +1065,12 @@ async fn call_mcp_tool_http(
     tool_name: &str,
     arguments: Value,
 ) -> Result<String, String> {
+    if !is_safe_bearer_url(url) {
+        return Err(
+            "URL MCP HTTP harus https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)."
+                .into(),
+        );
+    }
     let client = Client::builder()
         .timeout(Duration::from_secs(45))
         .build()
@@ -2332,5 +1549,42 @@ rl.on("close",()=>process.exit(3));"#,
             .expect("spawn node via build_stdio_command");
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout), literal_url);
+    }
+
+    #[test]
+    fn oauth_bearer_only_attached_to_curated_provider_endpoints() {
+        assert!(is_curated_oauth_endpoint(
+            "vercel",
+            "https://mcp.vercel.com"
+        ));
+        assert!(is_curated_oauth_endpoint(
+            "linear",
+            "https://mcp.linear.app/mcp"
+        ));
+        // Same provider id but attacker-controlled host must be rejected.
+        assert!(!is_curated_oauth_endpoint(
+            "github",
+            "https://evil.example/mcp"
+        ));
+        assert!(!is_curated_oauth_endpoint(
+            "vercel",
+            "https://mcp.vercel.com.evil.example/mcp"
+        ));
+        // Curated host paired with the wrong provider id must be rejected.
+        assert!(!is_curated_oauth_endpoint(
+            "linear",
+            "https://mcp.vercel.com"
+        ));
+        // Unknown provider id must be rejected.
+        assert!(!is_curated_oauth_endpoint(
+            "unknown-provider",
+            "https://mcp.vercel.com"
+        ));
+        // Plain HTTP or malformed URLs must be rejected.
+        assert!(!is_curated_oauth_endpoint(
+            "vercel",
+            "http://mcp.vercel.com/mcp"
+        ));
+        assert!(!is_curated_oauth_endpoint("github", "not a url"));
     }
 }

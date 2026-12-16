@@ -1,0 +1,808 @@
+use super::*;
+
+pub(super) fn cached_markdown_lines(
+    cache: &mut HashMap<u64, (String, Vec<Line<'static>>)>,
+    text: &str,
+) -> Vec<Line<'static>> {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    let key = hasher.finish();
+    if let Some((cached_text, hit)) = cache.get(&key) {
+        if cached_text == text {
+            return hit.clone();
+        }
+    }
+    let rendered = render_markdown_lines(text);
+    if cache.len() >= 256 {
+        cache.clear();
+    }
+    cache.insert(key, (text.to_string(), rendered.clone()));
+    rendered
+}
+
+pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
+    let slash_matches = if state.view == ActiveView::Chat
+        && state.pending_switch.is_none()
+        && state.pending_mcp_call.is_none()
+        && state.pending_tool_approval.is_none()
+        && !state.pending_continue_steps
+    {
+        state.matching_slash_commands()
+    } else {
+        Vec::new()
+    };
+    let popup_height = if slash_matches.is_empty() {
+        0
+    } else {
+        (slash_matches.len() as u16).min(9) + 2
+    };
+    let input_line_count = state.input.split('\n').count().clamp(1, 4) as u16;
+    let input_box_height = input_line_count + 2;
+
+    let granted_count = state.runner.policy.granted_paths().len();
+    let effort_label = state.active_effort_label();
+    let est_chars = state.runner.history.estimated_chars();
+    let max_chars = state
+        .registry
+        .find_model(&state.runner.active_model)
+        .map(|m| m.max_context_chars())
+        .unwrap_or(120_000)
+        .max(1);
+    let ctx_pct = est_chars.saturating_mul(100) / max_chars;
+    let ctx_color = if ctx_pct >= 80 {
+        Color::Red
+    } else if ctx_pct >= 55 {
+        FLAME_GOLD
+    } else {
+        Color::Green
+    };
+
+    let is_welcome = state.view == ActiveView::Chat
+        && state.runner.history.is_empty()
+        && state.in_flight.is_none()
+        && state.streaming_text.is_empty()
+        && !state.show_callout;
+    let header_height = if is_welcome { 9 } else { 2 };
+
+    let root_layout = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(header_height), // Welcome logo or compact 2-row status header
+            Constraint::Min(5),                // Main pane
+            Constraint::Length(popup_height),  // Optional slash-command popup
+            Constraint::Length(1),             // Pinned 1-row live activity bar
+            Constraint::Length(input_box_height), // Multiline prompt input `> `
+            Constraint::Length(1),             // Split footer bar
+        ])
+        .split(frame.area());
+
+    let mut model_spans = vec![
+        Span::styled(
+            state.runner.active_model.as_id(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  ·  effort: {effort_label}"),
+            Style::default().fg(FLAME_GOLD),
+        ),
+        Span::styled(
+            format!("  ·  {} file workspace", state.workspace_file_count),
+            Style::default().fg(Color::Cyan),
+        ),
+        Span::styled(
+            format!("  ·  ctx:{ctx_pct}%"),
+            Style::default().fg(ctx_color),
+        ),
+    ];
+    if granted_count > 0 {
+        model_spans.push(Span::styled(
+            format!("  ·  {granted_count} pinned"),
+            Style::default().fg(SLATE_BASE),
+        ));
+    }
+    match state.agent_mode {
+        AgentMode::Build => {
+            model_spans.push(Span::styled(
+                "  ·  [BUILD]",
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+        AgentMode::Plan => {
+            model_spans.push(Span::styled(
+                "  ·  [PLAN · READ-ONLY]",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    if state.auto_approve_all {
+        model_spans.push(Span::styled(
+            "  ·  YOLO",
+            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+        ));
+    } else if state.auto_approve_edits {
+        model_spans.push(Span::styled(
+            "  ·  auto-edit",
+            Style::default().fg(Color::Green),
+        ));
+    }
+
+    if is_welcome {
+        // Header: Gunungan Wayang pixel-art logo (from logo.jpeg) on left, metadata on right
+        let header_cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(22), Constraint::Min(30)])
+            .split(root_layout[0]);
+
+        frame.render_widget(Paragraph::new(gunungan_logo_lines()), header_cols[0]);
+
+        let meta_lines = vec![
+            Line::from(""),
+            Line::from(vec![
+                Span::styled(
+                    "Dalang CLI ",
+                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
+            ]),
+            Line::from(Span::styled(
+                "Satu Dalang, semua model",
+                Style::default().fg(SLATE_LIGHT),
+            )),
+            Line::from(model_spans),
+            Line::from(Span::styled(
+                display_root(state.runner.policy.root()),
+                Style::default().fg(SLATE_BASE),
+            )),
+            Line::from(Span::styled(
+                format!(
+                    "Biaya: {} / {}",
+                    state.budget_view.spent_label, state.budget_view.budget_label
+                ),
+                Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                    Color::Red
+                } else {
+                    SLATE_BASE
+                }),
+            )),
+        ];
+        frame.render_widget(Paragraph::new(meta_lines), header_cols[1]);
+    } else {
+        let mut row1 = vec![
+            Span::styled(
+                " ◆ Dalang ",
+                Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                concat!(env!("CARGO_PKG_VERSION"), "  ·  "),
+                Style::default().fg(FLAME_GOLD),
+            ),
+        ];
+        row1.extend(model_spans);
+        let row2 = Line::from(vec![
+            Span::styled(
+                format!("   {}  ·  ", display_root(state.runner.policy.root())),
+                Style::default().fg(SLATE_BASE),
+            ),
+            Span::styled(
+                format!(
+                    "Biaya: {} / {}",
+                    state.budget_view.spent_label, state.budget_view.budget_label
+                ),
+                Style::default().fg(if state.budget_view.warning_banner.is_some() {
+                    Color::Red
+                } else {
+                    SLATE_LIGHT
+                }),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(vec![Line::from(row1), row2]), root_layout[0]);
+    }
+
+    // Main content (priority: Tool approval modal > MCP approval modal > model switch modal > active view)
+    if let Some(pending) = &state.pending_tool_approval {
+        match pending {
+            PendingToolApproval::Write(action) => {
+                let mut modal_lines = vec![Line::from(Span::styled(
+                    format!(
+                        "File: {} ({})",
+                        action.proposal.relative_path,
+                        if action.proposal.is_new_file {
+                            "FILE BARU"
+                        } else {
+                            "EDIT"
+                        }
+                    ),
+                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                ))];
+                if let Some(reason) = &action.proposal.rationale {
+                    modal_lines.push(Line::from(Span::styled(
+                        format!("Alasan: {reason}"),
+                        Style::default().fg(SLATE_LIGHT),
+                    )));
+                }
+                modal_lines.push(Line::from(""));
+                for dline in action.proposal.unified_diff.lines() {
+                    let style = if dline.starts_with('+') && !dline.starts_with("+++") {
+                        Style::default().fg(Color::Green)
+                    } else if dline.starts_with('-') && !dline.starts_with("---") {
+                        Style::default().fg(Color::Red)
+                    } else if dline.starts_with("@@") {
+                        Style::default().fg(Color::Cyan)
+                    } else {
+                        Style::default().fg(SLATE_LIGHT)
+                    };
+                    modal_lines.push(Line::from(Span::styled(dline.to_string(), style)));
+                }
+                modal_lines.push(Line::from(""));
+                modal_lines.push(Line::from(Span::styled(
+                    "[y] Terapkan   [a] Auto-edit sesi ini   [n/Esc] Tolak   [↑/↓/PgUp/PgDn] Scroll",
+                    Style::default()
+                        .fg(FLAME_GOLD)
+                        .add_modifier(Modifier::BOLD),
+                )));
+                let modal = Paragraph::new(modal_lines)
+                    .wrap(Wrap { trim: false })
+                    .scroll((state.tool_approval_scroll, 0))
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(TERRACOTTA))
+                            .title("Persetujuan Perubahan File (Diff)"),
+                    );
+                frame.render_widget(modal, root_layout[1]);
+            }
+            PendingToolApproval::Shell { command, .. } => {
+                let risk_badge = match assess_shell_command(command) {
+                    CommandSafetyVerdict::Block(reason) => {
+                        format!("\n  [DIBLOKIR] : {reason}")
+                    }
+                    CommandSafetyVerdict::Warn(reason) => {
+                        format!("\n  [PERINGATAN]: {reason}")
+                    }
+                    CommandSafetyVerdict::Allow => String::new(),
+                };
+                let modal = Paragraph::new(format!(
+                    "Model meminta menjalankan perintah shell:\n\n  Root     : {}\n  Perintah : {}{}\n\nTekan [y] untuk menjalankan, atau [n] / [Esc] untuk menolak.",
+                    display_root(state.runner.policy.root()),
+                    command,
+                    risk_badge
+                ))
+                .style(Style::default().fg(FLAME_GOLD))
+                .wrap(Wrap { trim: false })
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(TERRACOTTA))
+                        .title("Persetujuan Perintah Shell"),
+                );
+                frame.render_widget(modal, root_layout[1]);
+            }
+        }
+    } else if let Some((srv, req)) = &state.pending_mcp_call {
+        let pretty_args =
+            serde_json::to_string_pretty(&req.arguments).unwrap_or_else(|_| "{}".into());
+        let modal = Paragraph::new(format!(
+            "Model meminta eksekusi tool MCP:\n\n  Server   : {} ({})\n  Tool     : {}\n  Argumen  :\n{}\n\nTekan [y] untuk mengizinkan eksekusi, atau [n] / [Esc] untuk menolak.",
+            srv.name, srv.id, req.tool_name, pretty_args
+        ))
+        .style(Style::default().fg(FLAME_GOLD))
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(TERRACOTTA))
+                .title("Persetujuan Eksekusi Tool MCP"),
+        );
+        frame.render_widget(modal, root_layout[1]);
+    } else if let Some((conf, _)) = &state.pending_switch {
+        let modal = Paragraph::new(format!(
+            "{}\n\nTekan [y] untuk mengonfirmasi dan melanjutkan, atau [n] / [Esc] untuk membatalkan.",
+            conf.warning_text()
+        ))
+        .style(Style::default().fg(FLAME_GOLD))
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(TERRACOTTA))
+                .title("Konfirmasi Perpindahan Model"),
+        );
+        frame.render_widget(modal, root_layout[1]);
+    } else if state.pending_continue_steps {
+        let step_limit = if state.auto_approve_all {
+            MAX_YOLO_STEPS
+        } else {
+            MAX_AGENT_STEPS
+        };
+        let modal = Paragraph::new(format!(
+            "Agent telah menyelesaikan {step_limit} langkah tool berturut-turut.\n\nTekan [y] untuk melanjutkan {step_limit} langkah lagi, atau [n] / [Esc] untuk berhenti."
+        ))
+        .style(Style::default().fg(FLAME_GOLD))
+        .wrap(Wrap { trim: false })
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(TERRACOTTA))
+                .title("Batas Langkah Agent"),
+        );
+        frame.render_widget(modal, root_layout[1]);
+    } else {
+        match state.view {
+            ActiveView::Chat => {
+                let mut lines: Vec<Line> = Vec::new();
+                if let Some(banner) = &state.budget_view.warning_banner {
+                    lines.push(Line::from(vec![
+                        Span::styled("▎ ", Style::default().fg(Color::Red)),
+                        Span::styled(
+                            banner.clone(),
+                            Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                    lines.push(Line::from(""));
+                }
+                if state.show_callout {
+                    lines.push(Line::from(vec![
+                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                        Span::styled(
+                            "Dalang siap digunakan",
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                        ),
+                    ]));
+                    lines.push(Line::from(vec![
+                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                        Span::styled(state.callout_text.clone(), Style::default().fg(SLATE_LIGHT)),
+                    ]));
+                    lines.push(Line::from(vec![
+                        Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
+                        Span::styled("esc to dismiss", Style::default().fg(SLATE_BASE)),
+                    ]));
+                    lines.push(Line::from(""));
+                }
+                for msg in state.runner.history.messages() {
+                    if msg.role == Role::Tool {
+                        let tname = msg.tool_name.as_deref().unwrap_or("tool");
+                        let is_err = msg.text.trim_start().starts_with("Error:");
+                        let (icon, icon_color) = if is_err {
+                            ("✗", Color::Red)
+                        } else {
+                            ("✓", Color::Green)
+                        };
+                        let total_lines = msg.text.lines().count();
+                        let first_line: String = msg
+                            .text
+                            .lines()
+                            .next()
+                            .unwrap_or("selesai")
+                            .chars()
+                            .take(86)
+                            .collect();
+                        let suffix = if total_lines > 1 {
+                            format!(" (+{} baris)", total_lines - 1)
+                        } else {
+                            String::new()
+                        };
+                        lines.push(Line::from(vec![
+                            Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
+                            Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
+                            Span::styled(
+                                format!(" — {first_line}{suffix}"),
+                                Style::default().fg(SLATE_BASE),
+                            ),
+                        ]));
+                        continue;
+                    }
+                    if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+                        if !msg.text.trim().is_empty() {
+                            let label = msg.model_ref.as_deref().unwrap_or("Dalang");
+                            lines.push(Line::from(Span::styled(
+                                format!("● {label}"),
+                                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                            )));
+                            lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
+                        }
+                        for tc in &msg.tool_calls {
+                            lines.push(Line::from(vec![
+                                Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+                                Span::styled(
+                                    format_tool_call_summary(tc),
+                                    Style::default().fg(SLATE_LIGHT),
+                                ),
+                            ]));
+                        }
+                        if !msg.text.trim().is_empty() {
+                            lines.push(Line::from(""));
+                        }
+                        continue;
+                    }
+                    let (label, color) = match msg.role {
+                        Role::User => ("Kamu", TERRACOTTA),
+                        Role::Assistant => {
+                            (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD)
+                        }
+                        Role::System => ("Sistem", SLATE_BASE),
+                        Role::Tool => ("Tool", Color::Cyan),
+                    };
+                    lines.push(Line::from(Span::styled(
+                        format!("● {label}"),
+                        Style::default().fg(color).add_modifier(Modifier::BOLD),
+                    )));
+                    if msg.role == Role::Assistant {
+                        lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
+                    } else {
+                        for l in msg.text.lines() {
+                            lines.push(Line::from(format!("  {l}")));
+                        }
+                    }
+                    lines.push(Line::from(""));
+                }
+
+                if state.shell_call_running {
+                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                    lines.push(Line::from(Span::styled(
+                        format!("{spin} Menjalankan perintah shell..."),
+                        Style::default().fg(FLAME_GOLD),
+                    )));
+                } else if let Some(ref tool_name) = state.readonly_tool_running {
+                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                    lines.push(Line::from(Span::styled(
+                        format!("{spin} Menjalankan tool {tool_name}..."),
+                        Style::default().fg(Color::Cyan),
+                    )));
+                } else if state.mcp_call_running {
+                    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                    lines.push(Line::from(Span::styled(
+                        format!("{spin} Menjalankan tool MCP..."),
+                        Style::default().fg(FLAME_GOLD),
+                    )));
+                } else if let Some((_, started)) = &state.in_flight {
+                    let frame_char = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                    let secs = started.elapsed().as_secs_f32();
+                    if !state.streaming_text.is_empty() {
+                        lines.push(Line::from(Span::styled(
+                            format!("● {} {frame_char} ({secs:.1}s)", state.runner.active_model),
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+                        )));
+                        lines.extend(render_markdown_lines(&state.streaming_text));
+                        lines.push(Line::from(Span::styled(
+                            "  ▍",
+                            Style::default().fg(TERRACOTTA),
+                        )));
+                    } else {
+                        lines.push(Line::from(Span::styled(
+                            format!(
+                                "{frame_char} Mengirim ke {} ({effort_label}, {secs:.1}s · Esc untuk batal)",
+                                state.runner.active_model
+                            ),
+                            Style::default().fg(FLAME_GOLD),
+                        )));
+                    }
+                }
+
+                let chat = Paragraph::new(lines).wrap(Wrap { trim: false });
+                let content_rows =
+                    u16::try_from(chat.line_count(root_layout[1].width)).unwrap_or(u16::MAX);
+                let max_scroll = content_rows.saturating_sub(root_layout[1].height);
+                if state.auto_scroll {
+                    state.scroll = max_scroll;
+                } else if state.scroll >= max_scroll {
+                    state.scroll = max_scroll;
+                    state.auto_scroll = true;
+                }
+
+                frame.render_widget(chat.scroll((state.scroll, 0)), root_layout[1]);
+            }
+            ActiveView::Files => {
+                let fallback = PayloadPreview {
+                    project_root: display_root(state.runner.policy.root()),
+                    target_model: state.runner.active_model.as_id(),
+                    files: vec![],
+                    total_bytes: 0,
+                };
+                let preview = state.cached_payload_preview.as_ref().unwrap_or(&fallback);
+                render_context_panel(
+                    frame,
+                    root_layout[1],
+                    &state.picker,
+                    &state.runner.policy,
+                    preview,
+                );
+            }
+            ActiveView::Review => {
+                if let Some(panel) = &state.review {
+                    render_review_panel(frame, root_layout[1], panel);
+                } else {
+                    let empty = Paragraph::new(
+                        "Belum ada usulan diff pada sesi ini. Tekan Esc untuk kembali.",
+                    )
+                    .block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .title("Tinjauan Diff"),
+                    );
+                    frame.render_widget(empty, root_layout[1]);
+                }
+            }
+            ActiveView::Budget => {
+                render_budget_panel(frame, root_layout[1], &state.budget_view);
+            }
+            ActiveView::Provider => {
+                render_provider_panel(
+                    frame,
+                    root_layout[1],
+                    &state.provider_wizard,
+                    &state.registry,
+                    state.tick,
+                );
+            }
+            ActiveView::Extensions => {
+                render_extensions_panel(
+                    frame,
+                    root_layout[1],
+                    &state.ext_view,
+                    &state.extensions,
+                    state.tick,
+                );
+            }
+            ActiveView::Sessions => {
+                let items: Vec<ListItem> = state
+                    .sessions_list
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, s)| {
+                        let active_mark = if state.session_id == Some(s.id) {
+                            " [AKTIF]"
+                        } else {
+                            ""
+                        };
+                        let prefix = if idx == state.sessions_cursor {
+                            "▸ "
+                        } else {
+                            "  "
+                        };
+                        let style = if idx == state.sessions_cursor {
+                            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(Color::White)
+                        };
+                        ListItem::new(Line::from(vec![
+                            Span::styled(format!("{prefix}#{:<3}", s.id), style),
+                            Span::styled(
+                                format!(
+                                    " {} ({} pesan){} — ",
+                                    s.updated_at, s.message_count, active_mark
+                                ),
+                                Style::default().fg(SLATE_BASE),
+                            ),
+                            Span::styled(s.preview.clone(), style),
+                        ]))
+                    })
+                    .collect();
+                let list = if items.is_empty() {
+                    List::new(vec![ListItem::new(
+                        "  Belum ada sesi tersimpan untuk proyek ini.",
+                    )])
+                } else {
+                    List::new(items)
+                };
+                let mut list_state = ListState::default();
+                if !state.sessions_list.is_empty() {
+                    list_state.select(Some(
+                        state.sessions_cursor.min(state.sessions_list.len() - 1),
+                    ));
+                }
+                frame.render_stateful_widget(
+                    list.block(
+                        Block::default()
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(TERRACOTTA))
+                            .title("Riwayat Sesi Proyek (Enter muat · Ctrl+D hapus · Esc kembali)"),
+                    ),
+                    root_layout[1],
+                    &mut list_state,
+                );
+            }
+        }
+    }
+
+    // Slash-command autocomplete popup
+    if !slash_matches.is_empty() {
+        let popup_lines: Vec<Line> = slash_matches
+            .iter()
+            .take(9)
+            .map(|(cmd, desc)| {
+                Line::from(vec![
+                    Span::styled(
+                        format!("  {:<11}", cmd.trim()),
+                        Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(*desc, Style::default().fg(SLATE_LIGHT)),
+                ])
+            })
+            .collect();
+        let popup = Paragraph::new(popup_lines).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(SLATE_BASE))
+                .title("Perintah (Tab lengkapi · Enter jalankan)"),
+        );
+        frame.render_widget(popup, root_layout[2]);
+    }
+
+    // Pinned 1-row live activity bar directly above the input box
+    let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+    let max_steps = if state.auto_approve_all {
+        MAX_YOLO_STEPS
+    } else {
+        MAX_AGENT_STEPS
+    };
+    let step_badge = if state.agent_step_count > 0 {
+        format!(" · langkah {}/{max_steps}", state.agent_step_count + 1)
+    } else {
+        String::new()
+    };
+    let queue_badge = if state.queued_prompts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {} antrean", state.queued_prompts.len())
+    };
+    let activity_line = if state.shell_call_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan perintah shell...{step_badge}{queue_badge}"),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else if let Some(ref tool_name) = state.readonly_tool_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan {tool_name}...{step_badge}{queue_badge}"),
+            Style::default().fg(Color::Cyan),
+        ))
+    } else if state.mcp_call_running {
+        Line::from(Span::styled(
+            format!(" {spin} Menjalankan tool MCP...{step_badge}{queue_badge}"),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else if let Some((_, started)) = &state.in_flight {
+        let secs = started.elapsed().as_secs_f32();
+        if !state.streaming_text.is_empty() {
+            Line::from(Span::styled(
+                format!(
+                    " {spin} Menulis respons ({secs:.1}s){step_badge}{queue_badge} · Anda masih bisa mengetik untuk antre · Esc batal"
+                ),
+                Style::default().fg(FLAME_GOLD),
+            ))
+        } else {
+            Line::from(Span::styled(
+                format!(
+                    " {spin} Mengirim ke {} ({effort_label}, {secs:.1}s){step_badge}{queue_badge} · Esc untuk batal",
+                    state.runner.active_model
+                ),
+                Style::default().fg(FLAME_GOLD),
+            ))
+        }
+    } else if let Some(ref label) = state.ext_view.loading_label {
+        Line::from(Span::styled(
+            format!(" {spin} {label}"),
+            Style::default().fg(Color::Cyan),
+        ))
+    } else if !state.queued_prompts.is_empty() {
+        Line::from(Span::styled(
+            format!(
+                " {} prompt dalam antrean menunggu...",
+                state.queued_prompts.len()
+            ),
+            Style::default().fg(FLAME_GOLD),
+        ))
+    } else {
+        Line::from(vec![
+            Span::styled(
+                " Enter kirim · Alt+Enter baris baru · ↑/↓ riwayat · @file · Esc batal  ·  konteks ",
+                Style::default().fg(SLATE_BASE),
+            ),
+            Span::styled(format!("{ctx_pct}%"), Style::default().fg(ctx_color)),
+        ])
+    };
+    frame.render_widget(Paragraph::new(activity_line), root_layout[3]);
+
+    // Multiline cursor-editable input box `> `
+    let input_lines: Vec<Line> = state
+        .input
+        .split('\n')
+        .enumerate()
+        .map(|(i, l)| {
+            let prefix = if i == 0 { "> " } else { "· " };
+            Line::from(vec![
+                Span::styled(
+                    prefix,
+                    Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(l.to_string()),
+            ])
+        })
+        .collect();
+    let before_byte = char_to_byte_idx(&state.input, state.input_cursor);
+    let before = &state.input[..before_byte];
+    let row_offset = before.matches('\n').count() as u16;
+    let input_scroll_y = row_offset.saturating_sub(input_line_count.saturating_sub(1));
+    let input_box = Paragraph::new(input_lines)
+        .scroll((input_scroll_y, 0))
+        .block(
+            Block::default()
+                .borders(Borders::TOP | Borders::BOTTOM)
+                .border_style(Style::default().fg(TERRACOTTA)),
+        );
+    frame.render_widget(input_box, root_layout[4]);
+
+    if state.view == ActiveView::Chat
+        && state.pending_switch.is_none()
+        && state.pending_mcp_call.is_none()
+        && state.pending_tool_approval.is_none()
+        && !state.pending_continue_steps
+    {
+        let col_offset = before
+            .rsplit('\n')
+            .next()
+            .map(|s| s.chars().count())
+            .unwrap_or(0) as u16;
+        let cursor_x = root_layout[4]
+            .x
+            .saturating_add(2)
+            .saturating_add(col_offset);
+        let cursor_y = root_layout[4]
+            .y
+            .saturating_add(1)
+            .saturating_add(row_offset.saturating_sub(input_scroll_y));
+        let area = frame.area();
+        if cursor_x < root_layout[4].x.saturating_add(root_layout[4].width)
+            && cursor_y < root_layout[4].y.saturating_add(root_layout[4].height)
+            && cursor_x < area.width
+            && cursor_y < area.height
+        {
+            frame.set_cursor_position((cursor_x, cursor_y));
+        }
+    }
+
+    // Split footer bar
+    let footer_cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(root_layout[5]);
+
+    let (mcp_cnt, plug_cnt, skill_cnt) = state.extensions.active_counts();
+    let left_text = if state.status_notice.is_empty() {
+        " ? help · /provider · /market · /sessions · /undo".to_string()
+    } else {
+        format!(" {}", state.status_notice)
+    };
+    let auto_badge = if state.auto_approve_all {
+        " · YOLO"
+    } else if state.auto_approve_edits {
+        " · AUTO"
+    } else {
+        ""
+    };
+    let right_text = format!(
+        "{} · {} · {} · {}f{auto_badge} · mcp:{}/p:{}/s:{} ",
+        state.runner.active_model.provider,
+        state.runner.active_model.model,
+        effort_label,
+        granted_count,
+        mcp_cnt,
+        plug_cnt,
+        skill_cnt
+    );
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(left_text, Style::default().fg(SLATE_BASE))),
+        footer_cols[0],
+    );
+    frame.render_widget(
+        Paragraph::new(Span::styled(right_text, Style::default().fg(SLATE_LIGHT)))
+            .alignment(ratatui::layout::Alignment::Right),
+        footer_cols[1],
+    );
+}

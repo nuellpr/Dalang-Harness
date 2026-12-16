@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -48,753 +49,62 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 OTP_CODE_RE = re.compile(r"^\d{6}$")
 CLI_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+# Server-side pepper for OTP hashes (set DALANG_OTP_PEPPER in production so hashes survive restarts).
+OTP_PEPPER = os.environ.get("DALANG_OTP_PEPPER", "").strip().encode("utf-8") or secrets.token_bytes(32)
 
 # Curated catalog mirroring Dalang's Rust extensions (plugins.rs, mcp.rs, skills.rs)
-CURATED_CATALOG: list[dict[str, Any]] = [
-    {
-        "id": "github-workflow",
-        "name": "GitHub Dev Suite",
-        "kind": "plugin",
-        "category": "Developer",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "GH",
-        "accent": "#8b949e",
-        "summary": "Review PR, cari kode lintas repo, dan kelola issue GitHub langsung dari sesi Dalang.",
-        "description": "Bundel lengkap untuk alur kerja GitHub: menyertakan GitHub Official MCP (HTTP + OAuth 2.0 PKCE) dan skill PR Review untuk audit diff terstruktur.",
-        "oauth": {"provider_id": "github", "scopes": ["repo", "read:user"], "flow": "OAuth 2.0 + PKCE (S256)"},
-        "transport": "HTTP MCP + Skill",
-        "components": {"mcps": ["github (https://api.githubcopilot.com/mcp/)"], "skills": ["pr-review"]},
-        "cli_hint": "dalang → F8 /plugins → GitHub Dev Suite (Ctrl+L login)",
-    },
-    {
-        "id": "google-workspace-suite",
-        "name": "Google Workspace Suite",
-        "kind": "plugin",
-        "category": "Productivity",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "GW",
-        "accent": "#4285f4",
-        "summary": "Integrasi Docs, Drive, Calendar, dan Gmail dengan login OAuth 2.0 + PKCE.",
-        "description": "Hubungkan akun Google Workspace secara aman untuk membaca dokumen spesifikasi, mencari file Drive, serta menjalankan skill google-workspace-oauth.",
-        "oauth": {
-            "provider_id": "google-workspace",
-            "scopes": ["openid", "email", "drive.readonly", "documents.readonly"],
-            "flow": "OAuth 2.0 + PKCE (S256)",
-        },
-        "transport": "HTTP/Stdio MCP + Skill",
-        "components": {"mcps": ["google-workspace"], "skills": ["google-workspace-oauth"]},
-        "cli_hint": "dalang → F8 /plugins → Google Workspace Suite (Ctrl+L login)",
-    },
-    {
-        "id": "nextjs-vercel-suite",
-        "name": "Next.js & Vercel Suite",
-        "kind": "plugin",
-        "category": "Fullstack",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "VC",
-        "accent": "#e2e8f0",
-        "summary": "Deploy, cek runtime logs Vercel, dan panduan Next.js App Router terbaru via Context7.",
-        "description": "Menggabungkan Vercel MCP (OAuth 2.0), Context7 Docs MCP, dan skill Next.js App Router untuk pengembangan fullstack produksi.",
-        "oauth": {"provider_id": "vercel", "scopes": ["deployments:read", "projects:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP MCP + Skill",
-        "components": {"mcps": ["vercel", "context7"], "skills": ["nextjs-app-router"]},
-        "cli_hint": "dalang → F8 /plugins → Next.js & Vercel Suite",
-    },
-    {
-        "id": "supabase-backend",
-        "name": "Supabase Backend Suite",
-        "kind": "plugin",
-        "category": "Cloud & Data",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "SB",
-        "accent": "#3ecf8e",
-        "summary": "Kelola skema Postgres, migrasi, edge functions, dan audit RLS Supabase.",
-        "description": "Menyertakan Supabase MCP (OAuth 2.0), PostgreSQL MCP, serta skill Supabase RLS & Auth Guard agar setiap tabel aman dari kebocoran akses.",
-        "oauth": {"provider_id": "supabase", "scopes": ["projects:read", "database:write"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP + Stdio MCP + Skill",
-        "components": {"mcps": ["supabase", "postgres"], "skills": ["supabase-rls-guard"]},
-        "cli_hint": "dalang → F8 /plugins → Supabase Backend Suite",
-    },
-    {
-        "id": "frontend-design-studio",
-        "name": "Frontend Design Studio",
-        "kind": "plugin",
-        "category": "Design",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "FG",
-        "accent": "#a259ff",
-        "summary": "Ambil token desain langsung dari Figma Dev Mode dan verifikasi UI via Playwright.",
-        "description": "Alur design-to-code lengkap: tarik konteks desain Figma (OAuth 2.0), uji tampilan live di browser lewat Playwright, dan terapkan standar skill UI Craft & Polish.",
-        "oauth": {"provider_id": "figma", "scopes": ["file_content:read", "file_variables:read"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "HTTP + Stdio MCP + Skill",
-        "components": {"mcps": ["figma", "playwright"], "skills": ["ui-craft"]},
-        "cli_hint": "dalang → F8 /plugins → Frontend Design Studio",
-    },
-    {
-        "id": "product-pm-suite",
-        "name": "Product & PM Suite",
-        "kind": "plugin",
-        "category": "Productivity",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": False,
-        "icon": "PM",
-        "accent": "#5e6ad2",
-        "summary": "Sinkronkan issue Linear, dokumen Notion, dan update Slack dalam satu alur kerja.",
-        "description": "Bundel manajemen produk yang menggabungkan Linear MCP (OAuth), Notion MCP (OAuth), Slack MCP, serta skill PRD & Issue Spec.",
-        "oauth": {"provider_id": "linear", "scopes": ["read", "issues:create"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP + Stdio MCP + Skill",
-        "components": {"mcps": ["linear", "notion", "slack"], "skills": ["spec-writer"]},
-        "cli_hint": "dalang → F8 /plugins → Product & PM Suite",
-    },
-    {
-        "id": "web-qa-suite",
-        "name": "Web QA & A11y Suite",
-        "kind": "plugin",
-        "category": "Web & Search",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": False,
-        "icon": "QA",
-        "accent": "#2ead33",
-        "summary": "Otomasi pengujian browser Playwright dan audit aksesibilitas WCAG.",
-        "description": "Menjalankan inspeksi DOM, screenshot, pengujian alur end-to-end dengan Playwright Browser MCP, serta checklist aksesibilitas A11y & UX Check.",
-        "oauth": None,
-        "transport": "Stdio MCP + Skill",
-        "components": {"mcps": ["playwright"], "skills": ["a11y-check"]},
-        "cli_hint": "dalang → F8 /plugins → Web QA & A11y Suite",
-    },
-    {
-        "id": "cloudflare-stack",
-        "name": "Cloudflare Workers Suite",
-        "kind": "plugin",
-        "category": "Cloud & Data",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": False,
-        "icon": "CF",
-        "accent": "#f38020",
-        "summary": "Referensi resmi Workers, D1, R2, Durable Objects, dan pola arsitektur edge.",
-        "description": "Paket untuk developer Cloudflare Workers berisi Cloudflare Docs MCP dan skill Workers Best Practices.",
-        "oauth": None,
-        "transport": "HTTP MCP + Skill",
-        "components": {"mcps": ["cloudflare"], "skills": ["workers-best-practices"]},
-        "cli_hint": "dalang → F8 /plugins → Cloudflare Workers Suite",
-    },
-    {
-        "id": "security-hardening",
-        "name": "AppSec & Hardening Suite",
-        "kind": "plugin",
-        "category": "Security",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "SC",
-        "accent": "#ef6f6c",
-        "summary": "Audit OWASP Top 10, validasi input, dan pencegahan kebocoran secret.",
-        "description": "Paket khusus keamanan aplikasi dengan skill OWASP Guard untuk review autentikasi, injeksi SQL/shell, path traversal, dan manajemen kredensial.",
-        "oauth": None,
-        "transport": "Skill Suite",
-        "components": {"mcps": [], "skills": ["owasp-guard"]},
-        "cli_hint": "dalang → F8 /plugins → AppSec & Hardening Suite",
-    },
-    {
-        "id": "deep-research-pro",
-        "name": "Deep Web Research Pro",
-        "kind": "plugin",
-        "category": "Research",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": False,
-        "icon": "DR",
-        "accent": "#ecb062",
-        "summary": "Pencarian semantik Exa AI dan scraping bersih Firecrawl untuk riset teknis.",
-        "description": "Cocok untuk riset arsitektur, perbandingan pustaka, dan analisis dokumentasi eksternal dengan sitasi sumber yang akurat.",
-        "oauth": None,
-        "transport": "Stdio/HTTP MCP",
-        "components": {"mcps": ["exa", "firecrawl"], "skills": ["docs-first"]},
-        "cli_hint": "dalang → F8 /plugins → Deep Web Research Pro",
-    },
-    {
-        "id": "mcp-linear",
-        "name": "Linear MCP",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Linear",
-        "official": True,
-        "popular": True,
-        "icon": "LN",
-        "accent": "#5e6ad2",
-        "summary": "Baca, buat, dan perbarui issue, cycle, serta project Linear via OAuth 2.0.",
-        "description": "Server MCP remote resmi Linear dengan discovery RFC 9728 / RFC 8414 dan Dynamic Client Registration otomatis.",
-        "oauth": {"provider_id": "linear", "scopes": ["read", "write"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.linear.app/mcp)",
-        "components": {"mcps": ["linear"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Linear → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-atlassian",
-        "name": "Atlassian (Jira & Confluence)",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Atlassian",
-        "official": True,
-        "popular": False,
-        "icon": "AT",
-        "accent": "#0052cc",
-        "summary": "Akses tiket Jira dan halaman wiki Confluence dengan autentikasi OAuth 2.0.",
-        "description": "Hubungkan workspace Atlassian Cloud melalui remote MCP server resmi untuk menelusuri backlog sprint dan spesifikasi Confluence.",
-        "oauth": {
-            "provider_id": "atlassian",
-            "scopes": ["read:jira-work", "read:confluence-content.all"],
-            "flow": "OAuth 2.0 + PKCE (DCR)",
-        },
-        "transport": "HTTP (https://mcp.atlassian.com/v1/sse)",
-        "components": {"mcps": ["atlassian"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Atlassian → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-notion",
-        "name": "Notion MCP",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Notion",
-        "official": True,
-        "popular": True,
-        "icon": "NT",
-        "accent": "#d8dee9",
-        "summary": "Cari, baca, dan perbarui halaman serta database Notion langsung dari Dalang.",
-        "description": "Server MCP remote resmi Notion dengan alur OAuth 2.0 + PKCE sehingga tidak perlu menyalin integration token manual.",
-        "oauth": {"provider_id": "notion", "scopes": ["read_content", "update_content"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.notion.com/mcp)",
-        "components": {"mcps": ["notion"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Notion → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-canva",
-        "name": "Canva MCP",
-        "kind": "mcp",
-        "category": "Design",
-        "author": "Canva",
-        "official": True,
-        "popular": False,
-        "icon": "CV",
-        "accent": "#00c4cc",
-        "summary": "Cari desain, ekspor aset, dan kelola brand kit Canva via OAuth 2.0.",
-        "description": "Integrasi resmi Canva MCP dengan dukungan OAuth PKCE untuk mengakses desain, folder, dan template brand.",
-        "oauth": {"provider_id": "canva", "scopes": ["design:meta:read", "asset:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.canva.com/mcp)",
-        "components": {"mcps": ["canva"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Canva → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-context7",
-        "name": "Context7 Docs",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "Upstash / Context7",
-        "official": True,
-        "popular": True,
-        "icon": "C7",
-        "accent": "#69d18e",
-        "summary": "Ambil dokumentasi pustaka versi terbaru secara real-time tanpa halusinasi API.",
-        "description": "Zero-config MCP untuk mengambil contoh kode dan referensi API mutakhir untuk Rust, React, Next.js, Tailwind, dan ratusan library lainnya.",
-        "oauth": None,
-        "transport": "HTTP (https://mcp.context7.com/mcp)",
-        "components": {"mcps": ["context7"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Context7 Docs → Enter",
-    },
-    {
-        "id": "mcp-postgres",
-        "name": "PostgreSQL MCP",
-        "kind": "mcp",
-        "category": "Cloud & Data",
-        "author": "MCP Official",
-        "official": True,
-        "popular": False,
-        "icon": "PG",
-        "accent": "#336791",
-        "summary": "Inspeksi skema tabel dan jalankan query read-only ke database PostgreSQL.",
-        "description": "Terhubung melalui stdio dengan variabel environment `DATABASE_URL` yang terisolasi aman di `~/.dalang/.env`.",
-        "oauth": None,
-        "transport": "Stdio (npx @modelcontextprotocol/server-postgres)",
-        "components": {"mcps": ["postgres"], "skills": []},
-        "cli_hint": "dalang → F7 /market → PostgreSQL → Enter",
-    },
-    {
-        "id": "mcp-stripe",
-        "name": "Stripe",
-        "kind": "mcp",
-        "category": "CRM & Business",
-        "author": "Stripe",
-        "official": True,
-        "popular": True,
-        "icon": "ST",
-        "accent": "#635bff",
-        "summary": "Inspeksi produk, harga, pelanggan, invoice, dan webhook billing Stripe.",
-        "description": "Konektor MCP resmi Stripe untuk operasi pembayaran, langganan, dan debugging transaksi dengan persetujuan eksplisit.",
-        "oauth": {"provider_id": "stripe", "scopes": ["read_write"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.stripe.com)",
-        "components": {"mcps": ["stripe"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Stripe → Enter",
-    },
-    {
-        "id": "mcp-github",
-        "name": "GitHub",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "GitHub",
-        "official": True,
-        "popular": True,
-        "icon": "GH",
-        "accent": "#f0f6fc",
-        "summary": "Cari kode, tinjau pull request, kelola issue, dan inspeksi workflow GitHub.",
-        "description": "Server MCP remote resmi GitHub dengan OAuth 2.0 + PKCE langsung dari workspace Dalang.",
-        "oauth": {"provider_id": "github", "scopes": ["repo", "read:user"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "HTTP (https://api.githubcopilot.com/mcp/)",
-        "components": {"mcps": ["github"], "skills": []},
-        "cli_hint": "dalang → F7 /market → GitHub Official → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-gmail",
-        "name": "Gmail",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Google",
-        "official": True,
-        "popular": True,
-        "icon": "GM",
-        "accent": "#ea4335",
-        "summary": "Cari, baca, dan rangkum thread email Gmail langsung dengan OAuth 2.0.",
-        "description": "Konektor MCP Gmail untuk menelusuri kotak masuk, merangkum diskusi penting, dan menyusun draf balasan.",
-        "oauth": {"provider_id": "google-gmail", "scopes": ["gmail.readonly"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "HTTP (https://gmail.mcp.claude.com/mcp)",
-        "components": {"mcps": ["gmail"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Gmail → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-google-calendar",
-        "name": "Google Calendar",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Google",
-        "official": True,
-        "popular": True,
-        "icon": "GC",
-        "accent": "#4285f4",
-        "summary": "Cek jadwal rapat, cari slot kosong, dan kelola agenda Google Calendar.",
-        "description": "Konektor MCP Google Calendar dengan OAuth 2.0 untuk membaca jadwal harian dan merencanakan pertemuan.",
-        "oauth": {"provider_id": "google-calendar", "scopes": ["calendar.readonly"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "HTTP (https://gcal.mcp.claude.com/mcp)",
-        "components": {"mcps": ["google-calendar"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Google Calendar → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-google-drive",
-        "name": "Google Drive",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Google",
-        "official": True,
-        "popular": True,
-        "icon": "GD",
-        "accent": "#0f9d58",
-        "summary": "Cari dan baca Google Docs, Sheets, Slides, serta file PDF di Google Drive.",
-        "description": "Konektor MCP Google Drive untuk menarik spesifikasi proyek dan dokumen tim langsung ke konteks percakapan.",
-        "oauth": {"provider_id": "google-workspace", "scopes": ["drive.readonly"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "Stdio / OAuth 2.0",
-        "components": {"mcps": ["google-drive"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Google Drive → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-slack",
-        "name": "Slack",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Slack",
-        "official": True,
-        "popular": True,
-        "icon": "SL",
-        "accent": "#e01e5a",
-        "summary": "Cari pesan channel, rangkum thread diskusi, dan kirim update tim di Slack.",
-        "description": "Konektor MCP Slack untuk menelusuri riwayat kanal proyek dan sinkronisasi konteks diskusi teknis.",
-        "oauth": {"provider_id": "slack", "scopes": ["channels:history", "search:read"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "Stdio / Remote MCP",
-        "components": {"mcps": ["slack"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Slack → Enter",
-    },
-    {
-        "id": "mcp-figma",
-        "name": "Figma",
-        "kind": "mcp",
-        "category": "Design",
-        "author": "Figma",
-        "official": True,
-        "popular": True,
-        "icon": "FG",
-        "accent": "#a259ff",
-        "summary": "Ambil design context, variabel token, dan screenshot frame Figma Dev Mode.",
-        "description": "Server MCP resmi Figma dengan OAuth 2.0 untuk konversi desain ke kode yang presisi.",
-        "oauth": {"provider_id": "figma", "scopes": ["file_content:read", "file_variables:read"], "flow": "OAuth 2.0 + PKCE"},
-        "transport": "HTTP (https://mcp.figma.com/mcp)",
-        "components": {"mcps": ["figma"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Figma Dev Mode → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-vercel",
-        "name": "Vercel",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "Vercel",
-        "official": True,
-        "popular": True,
-        "icon": "VC",
-        "accent": "#f8fafc",
-        "summary": "Pantau deployment, baca runtime logs, dan kelola proyek Vercel via MCP.",
-        "description": "Konektor MCP remote resmi Vercel dengan Dynamic Client Registration OAuth 2.0.",
-        "oauth": {"provider_id": "vercel", "scopes": ["deployments:read", "projects:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.vercel.com)",
-        "components": {"mcps": ["vercel"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Vercel → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-supabase",
-        "name": "Supabase",
-        "kind": "mcp",
-        "category": "Cloud & Data",
-        "author": "Supabase",
-        "official": True,
-        "popular": True,
-        "icon": "SB",
-        "accent": "#3ecf8e",
-        "summary": "Kelola tabel Postgres, migrasi SQL, edge functions, dan advisor keamanan Supabase.",
-        "description": "Server MCP remote resmi Supabase dengan autentikasi OAuth 2.0.",
-        "oauth": {"provider_id": "supabase", "scopes": ["projects:read", "database:write"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.supabase.com/mcp)",
-        "components": {"mcps": ["supabase"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Supabase → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-cloudflare",
-        "name": "Cloudflare",
-        "kind": "mcp",
-        "category": "Cloud & Data",
-        "author": "Cloudflare",
-        "official": True,
-        "popular": False,
-        "icon": "CF",
-        "accent": "#f38020",
-        "summary": "Kelola Workers, KV, D1, R2, dan cari dokumentasi resmi Cloudflare.",
-        "description": "Konektor MCP Cloudflare untuk pengembangan aplikasi serverless di jaringan edge global.",
-        "oauth": {"provider_id": "cloudflare", "scopes": ["workers:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://docs.mcp.cloudflare.com/mcp)",
-        "components": {"mcps": ["cloudflare"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Cloudflare Docs → Enter",
-    },
-    {
-        "id": "mcp-playwright",
-        "name": "Playwright",
-        "kind": "mcp",
-        "category": "Web & Search",
-        "author": "Microsoft",
-        "official": True,
-        "popular": True,
-        "icon": "PW",
-        "accent": "#2ead33",
-        "summary": "Otomasi browser, inspeksi DOM/aksesibilitas, dan screenshot halaman web live.",
-        "description": "Server MCP Playwright untuk verifikasi UI end-to-end dan pengujian web interaktif.",
-        "oauth": None,
-        "transport": "Stdio (npx @playwright/mcp@latest)",
-        "components": {"mcps": ["playwright"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Playwright Browser → Enter",
-    },
-    {
-        "id": "mcp-sentry",
-        "name": "Sentry",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "Sentry",
-        "official": True,
-        "popular": True,
-        "icon": "SN",
-        "accent": "#7c5cff",
-        "summary": "Investigasi stack trace, error produksi, dan root-cause insiden Sentry.",
-        "description": "Konektor MCP resmi Sentry dengan OAuth 2.0 untuk triase bug dan analisis performa aplikasi.",
-        "oauth": {"provider_id": "sentry", "scopes": ["project:read", "event:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.sentry.dev/mcp)",
-        "components": {"mcps": ["sentry"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Sentry → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-asana",
-        "name": "Asana",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Asana",
-        "official": True,
-        "popular": True,
-        "icon": "AS",
-        "accent": "#f06a6a",
-        "summary": "Kelola tugas, proyek, timeline, dan update status tim Asana via OAuth 2.0.",
-        "description": "Konektor MCP resmi Asana seperti di Claude untuk menyinkronkan rencana kerja dan tugas proyek.",
-        "oauth": {"provider_id": "asana", "scopes": ["default"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.asana.com/sse)",
-        "components": {"mcps": ["asana"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Asana → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-zapier",
-        "name": "Zapier",
-        "kind": "mcp",
-        "category": "Automation",
-        "author": "Zapier",
-        "official": True,
-        "popular": True,
-        "icon": "ZP",
-        "accent": "#ff4f00",
-        "summary": "Picu ribuan aksi otomatisasi lintas aplikasi melalui jembatan MCP Zapier.",
-        "description": "Konektor MCP resmi Zapier untuk menghubungkan Dalang ke lebih dari 7.000 aplikasi SaaS.",
-        "oauth": {"provider_id": "zapier", "scopes": ["mcp:execute"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.zapier.com/api/mcp/mcp)",
-        "components": {"mcps": ["zapier"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Zapier → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-intercom",
-        "name": "Intercom",
-        "kind": "mcp",
-        "category": "CRM & Business",
-        "author": "Intercom",
-        "official": True,
-        "popular": False,
-        "icon": "IC",
-        "accent": "#286efa",
-        "summary": "Telusuri percakapan pelanggan, kontak, dan tiket dukungan di Intercom.",
-        "description": "Konektor MCP resmi Intercom dengan OAuth 2.0 untuk analisis keluhan pelanggan dan riset produk.",
-        "oauth": {"provider_id": "intercom", "scopes": ["read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.intercom.com/sse)",
-        "components": {"mcps": ["intercom"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Intercom → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-hubspot",
-        "name": "HubSpot",
-        "kind": "mcp",
-        "category": "CRM & Business",
-        "author": "HubSpot",
-        "official": True,
-        "popular": True,
-        "icon": "HS",
-        "accent": "#ff7a59",
-        "summary": "Analisis kontak, perusahaan, pipeline deal, dan laporan CRM HubSpot.",
-        "description": "Konektor MCP resmi HubSpot dengan OAuth 2.0 untuk operasional sales dan CRM.",
-        "oauth": {"provider_id": "hubspot", "scopes": ["crm.objects.contacts.read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.hubspot.com)",
-        "components": {"mcps": ["hubspot"], "skills": []},
-        "cli_hint": "dalang → F7 /market → HubSpot → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-paypal",
-        "name": "PayPal",
-        "kind": "mcp",
-        "category": "CRM & Business",
-        "author": "PayPal",
-        "official": True,
-        "popular": False,
-        "icon": "PP",
-        "accent": "#0070ba",
-        "summary": "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP.",
-        "description": "Konektor MCP resmi PayPal untuk memeriksa pembayaran, katalog, dan tagihan bisnis.",
-        "oauth": {"provider_id": "paypal", "scopes": ["openid"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.paypal.com/sse)",
-        "components": {"mcps": ["paypal"], "skills": []},
-        "cli_hint": "dalang → F7 /market → PayPal → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-square",
-        "name": "Square",
-        "kind": "mcp",
-        "category": "CRM & Business",
-        "author": "Square",
-        "official": True,
-        "popular": False,
-        "icon": "SQ",
-        "accent": "#e2e8f0",
-        "summary": "Akses katalog produk, order, dan pembayaran POS Square via MCP.",
-        "description": "Konektor MCP resmi Square untuk manajemen inventaris, penjualan, dan transaksi merchant.",
-        "oauth": {"provider_id": "square", "scopes": ["MERCHANT_PROFILE_READ"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.squareup.com/sse)",
-        "components": {"mcps": ["square"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Square → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-box",
-        "name": "Box",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "Box",
-        "official": True,
-        "popular": False,
-        "icon": "BX",
-        "accent": "#0061d5",
-        "summary": "Cari, baca, dan rangkum dokumen enterprise langsung dari Box.",
-        "description": "Konektor MCP resmi Box dengan OAuth 2.0 untuk akses file dan kontrak perusahaan.",
-        "oauth": {"provider_id": "box", "scopes": ["root_readonly"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.box.com)",
-        "components": {"mcps": ["box"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Box → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-monday",
-        "name": "monday.com",
-        "kind": "mcp",
-        "category": "Productivity",
-        "author": "monday.com",
-        "official": True,
-        "popular": False,
-        "icon": "MN",
-        "accent": "#ff3d57",
-        "summary": "Kelola board, item sprint, dan alur kerja tim di monday.com via MCP.",
-        "description": "Konektor MCP resmi monday.com untuk memperbarui status proyek dan melacak deliverables.",
-        "oauth": {"provider_id": "monday", "scopes": ["boards:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.monday.com/sse)",
-        "components": {"mcps": ["monday"], "skills": []},
-        "cli_hint": "dalang → F7 /market → monday.com → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-miro",
-        "name": "Miro",
-        "kind": "mcp",
-        "category": "Design",
-        "author": "Miro",
-        "official": True,
-        "popular": False,
-        "icon": "MR",
-        "accent": "#ffd02f",
-        "summary": "Baca dan buat diagram whiteboard, sticky notes, dan alur sistem di Miro.",
-        "description": "Konektor MCP resmi Miro untuk kolaborasi arsitektur visual dan brainstorming tim.",
-        "oauth": {"provider_id": "miro", "scopes": ["boards:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.miro.com)",
-        "components": {"mcps": ["miro"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Miro → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-datadog",
-        "name": "Datadog",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "Datadog",
-        "official": True,
-        "popular": False,
-        "icon": "DD",
-        "accent": "#632ca6",
-        "summary": "Investigasi log, metrik APM, trace, dan monitor insiden Datadog.",
-        "description": "Konektor MCP resmi Datadog untuk pemantauan produksi dan triase insiden real-time.",
-        "oauth": {"provider_id": "datadog", "scopes": ["logs_read_data"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.datadoghq.com/api/unstable/mcp-server/mcp)",
-        "components": {"mcps": ["datadog"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Datadog → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-honeycomb",
-        "name": "Honeycomb",
-        "kind": "mcp",
-        "category": "Developer",
-        "author": "Honeycomb",
-        "official": True,
-        "popular": False,
-        "icon": "HC",
-        "accent": "#f5a623",
-        "summary": "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.",
-        "description": "Konektor MCP resmi Honeycomb untuk analisis latensi dan debugging sistem terdistribusi.",
-        "oauth": {"provider_id": "honeycomb", "scopes": ["queries:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.honeycomb.io/mcp)",
-        "components": {"mcps": ["honeycomb"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Honeycomb → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-airtable",
-        "name": "Airtable",
-        "kind": "mcp",
-        "category": "Cloud & Data",
-        "author": "Airtable",
-        "official": True,
-        "popular": True,
-        "icon": "AB",
-        "accent": "#18bfff",
-        "summary": "Baca skema base, cari record, dan perbarui tabel Airtable via MCP.",
-        "description": "Konektor MCP resmi Airtable dengan OAuth 2.0 untuk pengelolaan data operasional.",
-        "oauth": {"provider_id": "airtable", "scopes": ["data.records:read"], "flow": "OAuth 2.0 + PKCE (DCR)"},
-        "transport": "HTTP (https://mcp.airtable.com/mcp)",
-        "components": {"mcps": ["airtable"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Airtable → Enter / Ctrl+L",
-    },
-    {
-        "id": "mcp-obsidian",
-        "name": "Obsidian Vault",
-        "kind": "mcp",
-        "category": "Research",
-        "author": "Community",
-        "official": False,
-        "popular": False,
-        "icon": "OB",
-        "accent": "#9b6bff",
-        "summary": "Cari dan baca catatan Second Brain lokal langsung dari vault Obsidian Anda.",
-        "description": "Menghubungkan folder vault Markdown lokal sehingga Dalang dapat mereferensikan catatan arsitektur dan riset pribadi.",
-        "oauth": None,
-        "transport": "Stdio (local vault path)",
-        "components": {"mcps": ["obsidian"], "skills": []},
-        "cli_hint": "dalang → F7 /market → Obsidian Vault → Enter",
-    },
-    {
-        "id": "skill-google-workspace-oauth",
-        "name": "Google Workspace OAuth Skill",
-        "kind": "skill",
-        "category": "Productivity",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": False,
-        "icon": "SK",
-        "accent": "#ecb062",
-        "summary": "Template SKILL.md dengan frontmatter OAuth untuk membaca dokumen & Drive.",
-        "description": "Menunjukkan cara mendefinisikan `oauth_provider`, `oauth_authorize_url`, `oauth_token_url`, dan `oauth_scopes` langsung pada frontmatter `SKILL.md`.",
-        "oauth": {
-            "provider_id": "google-workspace",
-            "scopes": ["openid", "email", "drive.readonly"],
-            "flow": "OAuth 2.0 + PKCE (SKILL.md frontmatter)",
-        },
-        "transport": "SKILL.md (~/.dalang/skills/)",
-        "components": {"mcps": [], "skills": ["google-workspace-oauth"]},
-        "cli_hint": "dalang → F9 /skills → Template: google-workspace-oauth",
-    },
-    {
-        "id": "skill-rust-clean-code",
-        "name": "Rust Idiomatic & Safety",
-        "kind": "skill",
-        "category": "Developer",
-        "author": "Dalang Official",
-        "official": True,
-        "popular": True,
-        "icon": "RS",
-        "accent": "#d27248",
-        "summary": "Pedoman Rust idiomatik: error handling bersih, zero-clippy, dan tes atomik.",
-        "description": "Skill lokal/global untuk menegakkan standar kode Rust bebas `unwrap()` di path produksi, struktur modul rapi, dan verifikasi `cargo clippy -D warnings`.",
-        "oauth": None,
-        "transport": "SKILL.md (~/.dalang/skills/)",
-        "components": {"mcps": [], "skills": ["rust-clean-code"]},
-        "cli_hint": "dalang → F9 /skills → rust-clean-code",
-    },
-]
+CATALOG_PATH = Path(__file__).resolve().parent / "curated_catalog.json"
+
+
+def _transport_label(transport: dict[str, Any]) -> str:
+    if transport.get("kind") == "http":
+        return f"HTTP ({transport.get('url', '')})"
+    command = transport.get("command", "")
+    args = " ".join(transport.get("args") or [])
+    return f"Stdio ({command} {args})" if args else f"Stdio ({command})"
+
+
+def _load_curated_catalog() -> list[dict[str, Any]]:
+    """Builds the Web catalog from the shared curated_catalog.json.
+
+    Functional data (transport, endpoint, OAuth provider/scopes) is taken from the canonical
+    `plugins`/`mcps` entries that the Rust CLI also embeds at compile time; the `web` section
+    only carries presentation copy. This keeps CLI and website from drifting apart.
+    """
+    with CATALOG_PATH.open("r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    plugins = {p["id"]: p for p in data.get("plugins", [])}
+    mcps = {m["id"]: m for m in data.get("mcps", [])}
+    catalog: list[dict[str, Any]] = []
+    for raw in data.get("web", []):
+        entry = dict(raw)
+        ref = entry.pop("ref", None)
+        flow = entry.pop("oauth_flow", None)
+        if ref:
+            source = plugins.get(ref["id"]) if ref["kind"] == "plugin" else mcps.get(ref["id"])
+            if source is None:
+                raise RuntimeError(f"curated_catalog.json: referensi {ref} tidak ditemukan")
+            if ref["kind"] == "mcp":
+                transport = source["transport"]
+                entry["transport"] = _transport_label(transport)
+                entry["endpoint"] = transport.get("url") or " ".join(
+                    [transport.get("command", ""), *(transport.get("args") or [])]
+                ).strip()
+            oauth = source.get("oauth")
+            entry["oauth"] = (
+                {
+                    "provider_id": oauth["provider_id"],
+                    "scopes": list(oauth.get("scopes") or []),
+                    "flow": flow or "OAuth 2.0 + PKCE",
+                }
+                if oauth
+                else None
+            )
+        catalog.append(entry)
+    return catalog
+
+
+CURATED_CATALOG: list[dict[str, Any]] = _load_curated_catalog()
 
 CURATED_BY_ID = {item["id"]: item for item in CURATED_CATALOG}
 
@@ -802,6 +112,10 @@ _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, list[float]] = {}
 _OTP_EMAIL_LOCKS_GUARD = threading.Lock()
 _OTP_EMAIL_LOCKS: dict[str, threading.Lock] = {}
+# Bound concurrent scrypt work so login floods cannot exhaust CPU/memory.
+_SCRYPT_SEM = threading.BoundedSemaphore(
+    max(1, int(os.environ.get("DALANG_SCRYPT_MAX_CONCURRENCY", "4")))
+)
 
 
 def _otp_email_lock(email: str) -> threading.Lock:
@@ -837,9 +151,14 @@ def _check_rate_limit(key: str, limit: int = 25, window_secs: int = 60) -> bool:
         return True
 
 
+def _scrypt(password: str, salt: bytes) -> bytes:
+    with _SCRYPT_SEM:
+        return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+
+
 def _hash_password(password: str, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    dk = _scrypt(password, salt)
     return f"scrypt${salt.hex()}${dk.hex()}"
 
 
@@ -854,8 +173,16 @@ def _verify_password(password: str, stored: str) -> bool:
         expected = bytes.fromhex(parts[2])
     except ValueError:
         return False
-    dk = hashlib.scrypt(password.encode("utf-8"), salt=salt, n=16384, r=8, p=1, dklen=32)
+    dk = _scrypt(password, salt)
     return hmac.compare_digest(dk, expected)
+
+
+_INVALID_LOGIN_MSG = (
+    "Email atau kata sandi salah. Jika akun Anda terdaftar lewat Google, "
+    "gunakan tombol 'Lanjutkan dengan Google'."
+)
+# Fixed scrypt hash used to equalize timing when the account does not exist / has no password.
+_DUMMY_PASSWORD_HASH = _hash_password("dalang-dummy-password-for-timing")
 
 
 def _hash_token(token: str) -> str:
@@ -863,7 +190,11 @@ def _hash_token(token: str) -> str:
 
 
 def _hash_otp(challenge_id: str, code: str) -> str:
-    return hmac.new(challenge_id.encode("utf-8"), code.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(
+        OTP_PEPPER,
+        f"{challenge_id}:{code}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def _pkce_challenge(verifier: str) -> str:
@@ -1116,7 +447,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         super().setup()
 
     def log_message(self, format: str, *args: Any) -> None:
-        print(f"[dalang-api] {self.client_address[0]} {self.command} {self.path} :: {format % args}")
+        # Redact query strings so OAuth codes/state and OTP challenge IDs never reach logs.
+        safe_path = self.path.split("?", 1)[0].split("#", 1)[0]
+        detail = re.sub(r'\?[^\s"]*', "", format % args)
+        print(f"[dalang-api] {self.client_address[0]} {self.command} {safe_path} :: {detail}")
 
     def _client_ip(self) -> str:
         real_ip = self.headers.get("X-Real-IP", "").strip()
@@ -1139,12 +473,19 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
 
     def _check_same_origin(self) -> bool:
         origin = self.headers.get("Origin")
-        if not origin:
-            return True
         host = self.headers.get("Host", "")
+        if not origin:
+            # Cookie-authenticated state-changing requests must carry Origin (CSRF defense).
+            # Non-browser clients (CLI Bearer tokens, curl) send no cookie and stay unaffected.
+            return not self.headers.get("Cookie")
         parsed = urlparse(origin)
         expected_scheme = "https" if self._is_https() else "http"
         return parsed.scheme == expected_scheme and parsed.netloc == host
+
+    def _reset_lock_key(self, email: str) -> str:
+        # Scope password-reset lockouts per client IP so a third party cannot lock a victim's
+        # reset flow for 24h by submitting wrong codes from their own address.
+        return f"reset:{email}:{self._client_ip()}"
 
     def _read_json(self) -> dict[str, Any] | None:
         try:
@@ -1287,7 +628,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
     ) -> dict[str, Any] | None:
         with _otp_email_lock(email):
             now = int(time.time())
-            lock_key = f"reset:{email}" if purpose == "reset" else email
+            lock_key = self._reset_lock_key(email) if purpose == "reset" else email
             failed, locked_until = self._get_lockout_state(conn, lock_key, now)
             if locked_until > now:
                 rem = locked_until - now
@@ -1687,7 +1028,11 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if not ch or int(ch["expires_at"]) <= now:
                     self._send_json(404, {"error": "Sesi OTP tidak ditemukan atau sudah kedaluwarsa."})
                     return
-                lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
+                lock_key = (
+                    self._reset_lock_key(ch["email"])
+                    if ch["purpose"] == "reset"
+                    else ch["email"]
+                )
                 failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                 conn.commit()
                 if locked_until > now:
@@ -1798,10 +1143,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if len(password) < 8 or len(password) > 128:
                     self._send_json(400, {"error": "Kata sandi minimal 8 karakter."})
                     return
-                existing = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-                if existing:
-                    self._send_json(409, {"error": "Email sudah terdaftar. Silakan masuk."})
-                    return
+                # Always issue an OTP challenge (no early 409) so registration cannot be used
+                # to enumerate registered emails; the duplicate is only revealed after the
+                # requester proves control of the inbox via OTP.
                 pw_hash = _hash_password(password)
                 result = self._issue_otp_challenge(
                     conn,
@@ -1825,13 +1169,15 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     (email,),
                 ).fetchone()
                 if not row:
-                    self._send_json(401, {"error": "Email atau kata sandi salah."})
+                    _verify_password(password, _DUMMY_PASSWORD_HASH)
+                    self._send_json(401, {"error": _INVALID_LOGIN_MSG})
                     return
-                if not row["password_hash"] and row["google_sub"]:
-                    self._send_json(401, {"error": "Akun ini terdaftar lewat Google. Gunakan tombol Lanjutkan dengan Google."})
+                if not row["password_hash"]:
+                    _verify_password(password, _DUMMY_PASSWORD_HASH)
+                    self._send_json(401, {"error": _INVALID_LOGIN_MSG})
                     return
                 if not _verify_password(password, row["password_hash"]):
-                    self._send_json(401, {"error": "Email atau kata sandi salah."})
+                    self._send_json(401, {"error": _INVALID_LOGIN_MSG})
                     return
                 result = self._issue_otp_challenge(
                     conn,
@@ -2007,7 +1353,11 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         conn.commit()
                         self._send_json(400, {"error": "Sesi OTP sudah kedaluwarsa. Ulangi proses masuk/daftar."})
                         return
-                    lock_key = f"reset:{ch['email']}" if ch["purpose"] == "reset" else ch["email"]
+                    lock_key = (
+                        self._reset_lock_key(ch["email"])
+                        if ch["purpose"] == "reset"
+                        else ch["email"]
+                    )
                     failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                     if locked_until > now:
                         rem = locked_until - now
@@ -2066,7 +1416,15 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     (email,),
                 ).fetchone()
                 if not row:
-                    self._send_json(404, {"error": "Email tidak terdaftar di Dalang Harness."})
+                    # Uniform response to avoid leaking which emails are registered.
+                    self._send_json(
+                        200,
+                        {
+                            "ok": True,
+                            "generic": True,
+                            "message": "Jika email tersebut terdaftar, kode OTP reset telah dikirim. Periksa Inbox atau folder Spam.",
+                        },
+                    )
                     return
                 result = self._issue_otp_challenge(
                     conn,
@@ -2105,7 +1463,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 email = ch["email"]
-                lock_key = f"reset:{email}"
+                lock_key = self._reset_lock_key(email)
                 failed, locked_until = self._get_lockout_state(conn, lock_key, now)
                 if locked_until > now:
                     conn.rollback()
@@ -2401,6 +1759,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         "installed": True,
                         "enabled": True,
                         "oauth_connected": True,
+                        "label_only": True,
                         "connected_account": account_label,
                     },
                 )
@@ -2445,8 +1804,20 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
                 if transport == "HTTP":
                     ep_parsed = urlparse(endpoint)
-                    if ep_parsed.scheme not in ("http", "https") or not ep_parsed.netloc:
-                        self._send_json(400, {"error": "Endpoint HTTP harus berupa URL http:// atau https:// yang valid."})
+                    ep_host = (ep_parsed.hostname or "").lower()
+                    is_https_url = ep_parsed.scheme == "https" and bool(ep_parsed.netloc)
+                    is_loopback_http = (
+                        ep_parsed.scheme == "http"
+                        and bool(ep_parsed.netloc)
+                        and ep_host in ("localhost", "127.0.0.1", "::1")
+                    )
+                    if not (is_https_url or is_loopback_http):
+                        self._send_json(
+                            400,
+                            {
+                                "error": "Endpoint HTTP harus https:// (http:// hanya diizinkan untuk localhost)."
+                            },
+                        )
                         return
                 if oauth_provider and not SLUG_RE.match(oauth_provider):
                     self._send_json(400, {"error": "Provider OAuth hanya boleh huruf kecil, angka, '-', '_'."})
@@ -2515,7 +1886,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         )
                         return
                 conn.execute("DELETE FROM otp_challenges WHERE email = ?", (user["email"],))
-                conn.execute("DELETE FROM otp_lockouts WHERE email IN (?, ?)", (user["email"], f"reset:{user['email']}"))
+                conn.execute(
+                    "DELETE FROM otp_lockouts WHERE email = ? OR email = ? OR email LIKE ?",
+                    (user["email"], f"reset:{user['email']}", f"reset:{user['email']}:%"),
+                )
                 conn.execute("DELETE FROM users WHERE id = ?", (user["id"],))
                 conn.commit()
                 self._send_json(200, {"ok": True, "deleted": True}, extra_headers=[self._cookie_header("", 0)])

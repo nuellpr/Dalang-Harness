@@ -36,6 +36,8 @@ def _request(
     headers = {"Content-Type": "application/json"} if data is not None else {}
     if cookie:
         headers["Cookie"] = cookie
+        # Browsers send Origin on same-origin POST/DELETE fetches; mirror that in tests.
+        headers.setdefault("Origin", base_url)
     if extra_headers:
         headers.update(extra_headers)
     req = urllib.request.Request(f"{base_url}{path}", data=data, headers=headers, method=method)
@@ -361,6 +363,34 @@ def main() -> None:
             # Catalog provider_id matches Rust CLI (google-gmail / google-calendar)
             assert api.CURATED_BY_ID["mcp-gmail"]["oauth"]["provider_id"] == "google-gmail"
             assert api.CURATED_BY_ID["mcp-google-calendar"]["oauth"]["provider_id"] == "google-calendar"
+
+            # Catalog single source of truth: web entries resolve to canonical Rust entries
+            raw_catalog = json.loads(api.CATALOG_PATH.read_text(encoding="utf-8"))
+            canonical_plugins = {p["id"]: p for p in raw_catalog["plugins"]}
+            canonical_mcps = {m["id"]: m for m in raw_catalog["mcps"]}
+            catalog_ids = [e["id"] for e in api.CURATED_CATALOG]
+            assert len(catalog_ids) == len(set(catalog_ids)), "duplicate curated catalog ids"
+            for entry in api.CURATED_CATALOG:
+                assert entry.get("transport"), f"missing transport for {entry['id']}"
+                if entry.get("oauth"):
+                    assert entry["oauth"].get("provider_id"), f"missing provider_id for {entry['id']}"
+                if entry["kind"] == "plugin":
+                    source = canonical_plugins.get(entry["id"])
+                elif entry["kind"] == "mcp":
+                    mid = entry["id"][4:] if entry["id"].startswith("mcp-") else entry["id"]
+                    source = canonical_mcps.get(mid)
+                else:
+                    source = None
+                if source is None:
+                    continue
+                canon_oauth = source.get("oauth")
+                if canon_oauth:
+                    assert entry["oauth"]["provider_id"] == canon_oauth["provider_id"]
+                    assert entry["oauth"]["scopes"] == list(canon_oauth.get("scopes") or [])
+                else:
+                    assert entry["oauth"] is None, f"{entry['id']} should not advertise OAuth"
+                if entry["kind"] == "mcp":
+                    assert entry["transport"] == api._transport_label(source["transport"])
 
             # Regression 8: Google OAuth callback ?error= redirects to CLI loopback when state is CLI login
             st, _, hdrs = _request(

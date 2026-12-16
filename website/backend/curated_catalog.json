@@ -1,0 +1,2878 @@
+{
+  "schema": 1,
+  "note": "Single source of truth for the curated catalog. Rust embeds this file at compile time; the Web API loads it at runtime.",
+  "plugins": [
+    {
+      "category": "Developer",
+      "description": "Paket GitHub MCP + skill PR Review & Issue Triage.",
+      "id": "github-workflow",
+      "mcp_servers": [
+        {
+          "category": "Developer & Code",
+          "description": "Akses PR, issue, dan repo GitHub.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "github",
+          "name": "GitHub Official",
+          "oauth": {
+            "authorize_url": "https://github.com/login/oauth/authorize",
+            "env_token_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+            "provider_id": "github",
+            "scopes": [
+              "repo",
+              "read:user"
+            ],
+            "token_url": "https://github.com/login/oauth/access_token"
+          },
+          "required_env": [
+            "GITHUB_PERSONAL_ACCESS_TOKEN"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-github"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "GitHub Dev Suite",
+      "oauth": {
+        "authorize_url": "https://github.com/login/oauth/authorize",
+        "env_token_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "provider_id": "github",
+        "scopes": [
+          "repo",
+          "read:user"
+        ],
+        "token_url": "https://github.com/login/oauth/access_token"
+      },
+      "skills": [
+        {
+          "description": "Audit diff PR untuk risiko regresi, keamanan, dan cakupan tes.",
+          "id": "pr-review",
+          "instructions": "Saat meninjau PR:\n- Cek breaking change, error handling, dan tes.\n- Ringkas temuan berdasarkan prioritas (blocker vs saran).",
+          "name": "PR Review"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Web & QA",
+      "description": "Playwright MCP + skill audit aksesibilitas & performa web.",
+      "id": "web-qa-suite",
+      "mcp_servers": [
+        {
+          "category": "Web & Search",
+          "description": "Inspeksi DOM, screenshot, dan otomasi browser.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "playwright",
+          "name": "Playwright Browser",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "@playwright/mcp@latest"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Web QA & A11y Suite",
+      "skills": [
+        {
+          "description": "Periksa semantic HTML, fokus keyboard, ARIA, dan kontras warna.",
+          "id": "a11y-check",
+          "instructions": "Saat meninjau antarmuka web:\n- Pastikan kontrol interaktif punya label ARIA dan navigasi keyboard.\n- Verifikasi kontras warna memenuhi WCAG AA.",
+          "name": "A11y & UX Check"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Cloud",
+      "description": "Cloudflare Docs MCP + skill best practices Workers/D1/R2.",
+      "id": "cloudflare-stack",
+      "mcp_servers": [
+        {
+          "category": "Cloud & Data",
+          "description": "Referensi resmi Cloudflare Workers, D1, R2, dan KV.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "cloudflare",
+          "name": "Cloudflare Docs",
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://docs.mcp.cloudflare.com/mcp"
+          }
+        }
+      ],
+      "name": "Cloudflare Workers Suite",
+      "skills": [
+        {
+          "description": "Pola produksi untuk Cloudflare Workers, bindings, dan batas CPU.",
+          "id": "workers-best-practices",
+          "instructions": "Saat membangun Cloudflare Workers:\n- Gunakan streaming untuk payload besar dan hindari state global antar request.\n- Simpan secret melalui Wrangler secrets, bukan wrangler.toml.",
+          "name": "Workers Best Practices"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Data",
+      "description": "PostgreSQL + SQLite MCP + skill review migrasi skema aman.",
+      "id": "fullstack-data",
+      "mcp_servers": [
+        {
+          "category": "Cloud & Data",
+          "description": "Inspeksi skema & kueri read-only PostgreSQL.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "postgres",
+          "name": "PostgreSQL",
+          "required_env": [
+            "POSTGRES_URL"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-postgres"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        },
+        {
+          "category": "Cloud & Data",
+          "description": "Analisis database SQLite lokal.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "sqlite",
+          "name": "SQLite",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "mcp-server-sqlite-npx",
+              ".dalang/state.db"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Database & Backend Suite",
+      "skills": [
+        {
+          "description": "Pastikan migrasi SQL idempoten, berindeks, dan tanpa kehilangan data.",
+          "id": "safe-migrations",
+          "instructions": "Saat menulis migrasi SQL:\n- Gunakan constraint FK/UNIQUE yang jelas dan indeks pada kolom query utama.\n- Hindari DROP kolom/tabel destruktif tanpa rencana migrasi data.",
+          "name": "Safe SQL Migrations"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Research",
+      "description": "Context7 + Web Fetch MCP + skill sintesis dokumentasi teknis.",
+      "id": "docs-research",
+      "mcp_servers": [
+        {
+          "category": "Developer & Code",
+          "description": "Dokumentasi API framework & library terkini.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "context7",
+          "name": "Context7 Docs",
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.context7.com/mcp"
+          }
+        },
+        {
+          "category": "Web & Search",
+          "description": "Ambil halaman dokumentasi web ke Markdown.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "fetch",
+          "name": "Web Fetch",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "mcp-server-fetch"
+            ],
+            "command": "uvx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Deep Docs & Research Suite",
+      "skills": [
+        {
+          "description": "Verifikasi signature API dari dokumentasi resmi sebelum menulis kode.",
+          "id": "docs-first",
+          "instructions": "Jangan menebak signature API library eksternal; rujuk dokumentasi versi yang dipakai di manifest proyek.",
+          "name": "Docs-First Accuracy"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Security",
+      "description": "Skill audit OWASP Top 10 + pemeriksaan keamanan diff sebelum apply.",
+      "id": "security-hardening",
+      "mcp_servers": [],
+      "name": "AppSec & Hardening Suite",
+      "skills": [
+        {
+          "description": "Deteksi injeksi, broken access control, SSRF, dan kebocoran secret.",
+          "id": "owasp-guard",
+          "instructions": "Periksa setiap perubahan kode terhadap OWASP Top 10: validasi batas kepercayaan, cegah path traversal, dan jangan log rahasia/API key.",
+          "name": "OWASP Guard"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Fullstack",
+      "description": "Vercel + Context7 MCP + skill arsitektur Next.js App Router & caching.",
+      "id": "nextjs-vercel-suite",
+      "mcp_servers": [
+        {
+          "category": "Developer & Code",
+          "description": "Kelola project, deployment, log, dan dokumentasi Vercel.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "vercel",
+          "name": "Vercel",
+          "oauth": {
+            "provider_id": "vercel",
+            "scopes": [
+              "openid",
+              "profile"
+            ]
+          },
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.vercel.com"
+          }
+        },
+        {
+          "category": "Developer & Code",
+          "description": "Dokumentasi Next.js, React, dan ekosistem terbaru.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "context7",
+          "name": "Context7 Docs",
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.context7.com/mcp"
+          }
+        }
+      ],
+      "name": "Next.js & Vercel Suite",
+      "oauth": {
+        "provider_id": "vercel",
+        "scopes": [
+          "openid",
+          "profile"
+        ]
+      },
+      "skills": [
+        {
+          "description": "Pola Server Components, Server Actions, caching, dan edge routing.",
+          "id": "nextjs-app-router",
+          "instructions": "Prioritaskan Server Components secara default, tandai `'use client'` hanya pada batas interaktif, dan validasi seluruh input Server Actions di sisi server.",
+          "name": "Next.js App Router"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Data",
+      "description": "Supabase + PostgreSQL MCP + skill keamanan RLS & Auth.",
+      "id": "supabase-backend",
+      "mcp_servers": [
+        {
+          "category": "Cloud & Data",
+          "description": "Kelola proyek, migrasi, edge functions, dan skema Supabase.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "supabase",
+          "name": "Supabase",
+          "oauth": {
+            "authorize_url": "https://api.supabase.com/v1/oauth/authorize",
+            "env_token_var": "SUPABASE_ACCESS_TOKEN",
+            "provider_id": "supabase",
+            "scopes": [
+              "all"
+            ],
+            "token_url": "https://api.supabase.com/v1/oauth/token"
+          },
+          "required_env": [
+            "SUPABASE_ACCESS_TOKEN"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@supabase/mcp-server-supabase@latest"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        },
+        {
+          "category": "Cloud & Data",
+          "description": "Inspeksi skema & kueri SQL read-only PostgreSQL.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "postgres",
+          "name": "PostgreSQL",
+          "required_env": [
+            "POSTGRES_URL"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-postgres"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Supabase Backend Suite",
+      "oauth": {
+        "authorize_url": "https://api.supabase.com/v1/oauth/authorize",
+        "env_token_var": "SUPABASE_ACCESS_TOKEN",
+        "provider_id": "supabase",
+        "scopes": [
+          "all"
+        ],
+        "token_url": "https://api.supabase.com/v1/oauth/token"
+      },
+      "skills": [
+        {
+          "description": "Pastikan setiap tabel publik memiliki Row Level Security (RLS) yang ketat.",
+          "id": "supabase-rls-guard",
+          "instructions": "Aktifkan RLS di setiap tabel skema publik, verifikasi policy `auth.uid()` pada SELECT/INSERT/UPDATE/DELETE, dan jangan pernah mengekspos `service_role` key di sisi klien.",
+          "name": "Supabase RLS & Auth Guard"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Design",
+      "description": "Figma + Playwright MCP + skill desain UI modern & verifikasi visual.",
+      "id": "frontend-design-studio",
+      "mcp_servers": [
+        {
+          "category": "Design & Productivity",
+          "description": "Baca design context, token warna, dan struktur layer Figma.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "figma",
+          "name": "Figma Dev Mode",
+          "oauth": {
+            "authorize_url": "https://www.figma.com/oauth",
+            "env_token_var": "FIGMA_API_KEY",
+            "provider_id": "figma",
+            "scopes": [
+              "file_read"
+            ],
+            "token_url": "https://api.figma.com/v1/oauth/token"
+          },
+          "required_env": [
+            "FIGMA_API_KEY"
+          ],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.figma.com/mcp"
+          }
+        },
+        {
+          "category": "Web & Search",
+          "description": "Verifikasi tampilan responsif & interaksi UI di browser.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "playwright",
+          "name": "Playwright Browser",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "@playwright/mcp@latest"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Frontend Design Studio",
+      "oauth": {
+        "authorize_url": "https://www.figma.com/oauth",
+        "env_token_var": "FIGMA_API_KEY",
+        "provider_id": "figma",
+        "scopes": [
+          "file_read"
+        ],
+        "token_url": "https://api.figma.com/v1/oauth/token"
+      },
+      "skills": [
+        {
+          "description": "Tipografi tajam, hierarki visual jelas, responsif mobile/desktop, dan aksesibel.",
+          "id": "ui-craft",
+          "instructions": "Gunakan sistem spacing & skala tipografi yang konsisten, pastikan kontras teks >= 4.5:1 (WCAG AA), dan uji tata letak di viewport mobile maupun desktop.",
+          "name": "UI Craft & Polish"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "DevOps",
+      "description": "Sentry + Docker MCP + skill root-cause debugging & reliabilitas produksi.",
+      "id": "devops-observability",
+      "mcp_servers": [
+        {
+          "category": "Developer & Code",
+          "description": "Inspeksi error, stack trace, dan release issue di Sentry.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "sentry",
+          "name": "Sentry",
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.sentry.dev/mcp"
+          }
+        },
+        {
+          "category": "Developer & Code",
+          "description": "Kelola container, image, dan log Docker lokal.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "docker",
+          "name": "Docker",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "docker-mcp"
+            ],
+            "command": "uvx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "DevOps & Observability Suite",
+      "skills": [
+        {
+          "description": "Lacak akar masalah dari log & stack trace sebelum menulis patch.",
+          "id": "incident-triage",
+          "instructions": "Reproduksi bug atau verifikasi dari stack trace/log terlebih dahulu, perbaiki akar masalah (bukan gejala), lalu tambahkan tes regresi.",
+          "name": "Incident Root-Cause Triage"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Productivity",
+      "description": "Linear + Notion + Slack MCP + skill penulisan spec & triase issue.",
+      "id": "product-pm-suite",
+      "mcp_servers": [
+        {
+          "category": "Developer & Code",
+          "description": "Kelola issue, cycle, dan roadmap di Linear.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "linear",
+          "name": "Linear",
+          "oauth": {
+            "authorize_url": "https://linear.app/oauth/authorize",
+            "provider_id": "linear",
+            "scopes": [
+              "read",
+              "write"
+            ],
+            "token_url": "https://api.linear.app/oauth/token"
+          },
+          "required_env": [],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.linear.app/mcp"
+          }
+        },
+        {
+          "category": "Design & Productivity",
+          "description": "Baca dan perbarui dokumen & database Notion.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "notion",
+          "name": "Notion",
+          "oauth": {
+            "authorize_url": "https://api.notion.com/v1/oauth/authorize",
+            "env_token_var": "NOTION_TOKEN",
+            "provider_id": "notion",
+            "token_url": "https://api.notion.com/v1/oauth/token"
+          },
+          "required_env": [
+            "NOTION_TOKEN"
+          ],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.notion.com/mcp"
+          }
+        },
+        {
+          "category": "Design & Productivity",
+          "description": "Baca thread dan kirim ringkasan status ke Slack.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "slack",
+          "name": "Slack",
+          "required_env": [
+            "SLACK_BOT_TOKEN"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-slack"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Product & PM Suite",
+      "oauth": {
+        "authorize_url": "https://linear.app/oauth/authorize",
+        "provider_id": "linear",
+        "scopes": [
+          "read",
+          "write"
+        ],
+        "token_url": "https://api.linear.app/oauth/token"
+      },
+      "skills": [
+        {
+          "description": "Susun spesifikasi singkat dengan acceptance criteria yang terukur.",
+          "id": "spec-writer",
+          "instructions": "Setiap dokumen spec atau tiket harus memuat: konteks masalah, ruang lingkup (in/out), acceptance criteria yang dapat diuji, dan risiko utama.",
+          "name": "PRD & Issue Spec"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Research",
+      "description": "Exa + Firecrawl + Web Fetch MCP + skill sintesis riset bersumber.",
+      "id": "deep-research-pro",
+      "mcp_servers": [
+        {
+          "category": "Web & Search",
+          "description": "Pencarian semantik web/kode/makalah dengan Exa.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "exa",
+          "name": "Exa AI Search",
+          "required_env": [
+            "EXA_API_KEY"
+          ],
+          "transport": {
+            "kind": "http",
+            "url": "https://mcp.exa.ai/mcp"
+          }
+        },
+        {
+          "category": "Web & Search",
+          "description": "Crawl halaman web & ekstrak konten terstruktur.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "firecrawl",
+          "name": "Firecrawl",
+          "required_env": [
+            "FIRECRAWL_API_KEY"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "firecrawl-mcp"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        },
+        {
+          "category": "Web & Search",
+          "description": "Ambil konten halaman web ke Markdown bersih.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "fetch",
+          "name": "Web Fetch",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "mcp-server-fetch"
+            ],
+            "command": "uvx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Deep Web Research Pro",
+      "skills": [
+        {
+          "description": "Bandingkan sumber primer dan sertakan rujukan URL di setiap klaim.",
+          "id": "cited-synthesis",
+          "instructions": "Utamakan dokumentasi resmi atau sumber primer, bandingkan tanggal rilis/versi, dan cantumkan URL sumber pada setiap kesimpulan penting.",
+          "name": "Cited Research Synthesis"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Productivity",
+      "description": "Obsidian + Memory + Sequential Thinking MCP + skill kurasi catatan.",
+      "id": "knowledge-second-brain",
+      "mcp_servers": [
+        {
+          "category": "Design & Productivity",
+          "description": "Cari, baca, dan perbarui catatan Markdown di vault Obsidian.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "obsidian",
+          "name": "Obsidian Vault",
+          "required_env": [
+            "OBSIDIAN_API_KEY"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "mcp-obsidian"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        },
+        {
+          "category": "Design & Productivity",
+          "description": "Memori graf entitas & relasi persisten lintas sesi.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "memory",
+          "name": "Knowledge Graph Memory",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-memory"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        },
+        {
+          "category": "Design & Productivity",
+          "description": "Penalaran bertahap untuk analisis arsitektur & keputusan.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "sequential-thinking",
+          "name": "Sequential Thinking",
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-sequential-thinking"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Knowledge & Second Brain",
+      "skills": [
+        {
+          "description": "Simpan keputusan teknis dan temuan penting secara ringkas & tertaut.",
+          "id": "atomic-notes",
+          "instructions": "Tulis catatan dengan satu topik inti per catatan, tautkan konsep terkait, dan pisahkan fakta terverifikasi dari asumsi.",
+          "name": "Atomic Knowledge Notes"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Business",
+      "description": "Stripe MCP + skill webhook idempoten & keamanan transaksi.",
+      "id": "payments-fintech",
+      "mcp_servers": [
+        {
+          "category": "Cloud & Data",
+          "description": "Kelola produk, pelanggan, invoice, dan webhook Stripe.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "stripe",
+          "name": "Stripe",
+          "required_env": [
+            "STRIPE_SECRET_KEY"
+          ],
+          "transport": {
+            "args": [
+              "-y",
+              "@stripe/mcp"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Payments & Billing Suite",
+      "skills": [
+        {
+          "description": "Verifikasi signature webhook, gunakan idempotency key, dan hindari floating-point uang.",
+          "id": "idempotent-billing",
+          "instructions": "Selalu verifikasi signature webhook dari raw body, simpan event ID untuk mencegah proses ganda, dan representasikan nominal uang dalam integer unit terkecil (sen/rupiah).",
+          "name": "Idempotent Webhooks & Billing"
+        }
+      ],
+      "version": "1.0.0"
+    },
+    {
+      "category": "Productivity",
+      "description": "Google Workspace MCP + skill Docs, Calendar & Gmail berbasis OAuth 2.0.",
+      "id": "google-workspace-suite",
+      "mcp_servers": [
+        {
+          "category": "Design & Productivity",
+          "description": "Akses Gmail, Calendar, Docs, dan Drive via OAuth 2.0.",
+          "discovered_tools": [],
+          "enabled": true,
+          "id": "google-workspace",
+          "name": "Google Workspace (OAuth)",
+          "oauth": {
+            "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+            "env_token_var": "GOOGLE_OAUTH_ACCESS_TOKEN",
+            "provider_id": "google-workspace",
+            "scopes": [
+              "https://www.googleapis.com/auth/drive.readonly",
+              "https://www.googleapis.com/auth/gmail.readonly",
+              "https://www.googleapis.com/auth/calendar.readonly"
+            ],
+            "token_url": "https://oauth2.googleapis.com/token"
+          },
+          "required_env": [],
+          "transport": {
+            "args": [
+              "-y",
+              "@modelcontextprotocol/server-gdrive"
+            ],
+            "command": "npx",
+            "kind": "stdio"
+          }
+        }
+      ],
+      "name": "Google Workspace OAuth Suite",
+      "oauth": {
+        "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+        "env_token_var": "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "provider_id": "google-workspace",
+        "scopes": [
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ],
+        "token_url": "https://oauth2.googleapis.com/token"
+      },
+      "skills": [
+        {
+          "description": "Panduan aman mengakses dokumen, email, dan jadwal Google Workspace via OAuth.",
+          "id": "workspace-oauth-assistant",
+          "instructions": "Gunakan token OAuth terhubung (jangan pernah mencetak token ke output); minta izin pengguna sebelum membaca atau mengirim data sensitif.",
+          "name": "Workspace OAuth Assistant"
+        }
+      ],
+      "version": "1.0.0"
+    }
+  ],
+  "mcps": [
+    {
+      "description": "Akses repositori, Pull Request, Issues, dan pencarian kode GitHub.",
+      "id": "github",
+      "name": "GitHub Official",
+      "oauth": {
+        "authorize_url": "https://github.com/login/oauth/authorize",
+        "env_token_var": "GITHUB_PERSONAL_ACCESS_TOKEN",
+        "provider_id": "github",
+        "scopes": [
+          "repo",
+          "read:user"
+        ],
+        "token_url": "https://github.com/login/oauth/access_token"
+      },
+      "official": true,
+      "required_env": [
+        "GITHUB_PERSONAL_ACCESS_TOKEN"
+      ],
+      "shelf": "Developer & Code",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-github"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Dokumentasi library & framework terbaru langsung dari sumber resmi.",
+      "id": "context7",
+      "name": "Context7 Docs",
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.context7.com/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Inspeksi git status, diff, log, branch, dan riwayat commit lokal.",
+      "id": "git",
+      "name": "Git Repository",
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "args": [
+          "mcp-server-git"
+        ],
+        "command": "uvx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Operasi baca/pencarian direktori terbatas untuk integrasi MCP standar.",
+      "id": "filesystem",
+      "name": "Scoped Filesystem",
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-filesystem",
+          "."
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola project, deployment, log runtime, dan dokumentasi resmi Vercel.",
+      "id": "vercel",
+      "name": "Vercel",
+      "oauth": {
+        "provider_id": "vercel",
+        "scopes": [
+          "openid",
+          "profile"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.vercel.com"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Baca dan kelola issue, cycle, project, dan roadmap tim di Linear.",
+      "id": "linear",
+      "name": "Linear",
+      "oauth": {
+        "authorize_url": "https://linear.app/oauth/authorize",
+        "provider_id": "linear",
+        "scopes": [
+          "read",
+          "write"
+        ],
+        "token_url": "https://api.linear.app/oauth/token"
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.linear.app/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Inspeksi error, stack trace, dan release issue produksi di Sentry.",
+      "id": "sentry",
+      "name": "Sentry",
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.sentry.dev/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Akses repositori, Merge Request, pipeline, dan issue GitLab.",
+      "id": "gitlab",
+      "name": "GitLab",
+      "official": true,
+      "required_env": [
+        "GITLAB_PERSONAL_ACCESS_TOKEN"
+      ],
+      "shelf": "Developer & Code",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-gitlab"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola container, image, compose stack, dan log Docker lokal.",
+      "id": "docker",
+      "name": "Docker",
+      "official": false,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "args": [
+          "docker-mcp"
+        ],
+        "command": "uvx",
+        "kind": "stdio"
+      },
+      "version": "community"
+    },
+    {
+      "description": "Cari tiket Jira, halaman Confluence, dan konteks sprint tim.",
+      "id": "atlassian",
+      "name": "Atlassian (Jira & Confluence)",
+      "oauth": {
+        "authorize_url": "https://auth.atlassian.com/authorize",
+        "provider_id": "atlassian",
+        "scopes": [
+          "read:jira-work",
+          "read:confluence-content.all",
+          "offline_access"
+        ],
+        "token_url": "https://auth.atlassian.com/oauth/token"
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.atlassian.com/v1/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Otomasi browser, snapshot DOM, konsol, dan pengujian UI web.",
+      "id": "playwright",
+      "name": "Playwright Browser",
+      "official": true,
+      "required_env": [],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "@playwright/mcp@latest"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Ambil konten halaman web dan konversi ke Markdown bersih.",
+      "id": "fetch",
+      "name": "Web Fetch",
+      "official": true,
+      "required_env": [],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "mcp-server-fetch"
+        ],
+        "command": "uvx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Pencarian web & lokal real-time menggunakan Brave Search API.",
+      "id": "brave-search",
+      "name": "Brave Search",
+      "official": true,
+      "required_env": [
+        "BRAVE_API_KEY"
+      ],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-brave-search"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Riset mendalam dan pencarian semantik web/kode/makalah dengan Exa.",
+      "id": "exa",
+      "name": "Exa AI Search",
+      "official": true,
+      "required_env": [
+        "EXA_API_KEY"
+      ],
+      "shelf": "Web & Search",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.exa.ai/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Crawl situs web, ekstrak data terstruktur, dan konversi ke Markdown.",
+      "id": "firecrawl",
+      "name": "Firecrawl",
+      "official": true,
+      "required_env": [
+        "FIRECRAWL_API_KEY"
+      ],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "firecrawl-mcp"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Pencarian web dan ekstraksi konten yang dioptimalkan untuk AI agent.",
+      "id": "tavily",
+      "name": "Tavily Search",
+      "official": true,
+      "required_env": [
+        "TAVILY_API_KEY"
+      ],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "tavily-mcp@latest"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Otomasi Chrome/Puppeteer, screenshot, dan inspeksi halaman web.",
+      "id": "puppeteer",
+      "name": "Puppeteer Browser",
+      "official": true,
+      "required_env": [],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-puppeteer"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Riset web dengan sitasi real-time menggunakan Perplexity Sonar API.",
+      "id": "perplexity",
+      "name": "Perplexity Ask",
+      "official": true,
+      "required_env": [
+        "PERPLEXITY_API_KEY"
+      ],
+      "shelf": "Web & Search",
+      "transport": {
+        "args": [
+          "-y",
+          "server-perplexity-ask"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Dokumentasi Cloudflare Workers, D1, R2, Durable Objects, dan Zero Trust.",
+      "id": "cloudflare",
+      "name": "Cloudflare Docs",
+      "official": true,
+      "required_env": [],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "kind": "http",
+        "url": "https://docs.mcp.cloudflare.com/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Inspeksi skema tabel dan kueri SQL read-only pada PostgreSQL.",
+      "id": "postgres",
+      "name": "PostgreSQL",
+      "official": true,
+      "required_env": [
+        "POSTGRES_URL"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-postgres"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Eksplorasi skema dan analisis tabel database SQLite lokal.",
+      "id": "sqlite",
+      "name": "SQLite",
+      "official": true,
+      "required_env": [],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "mcp-server-sqlite-npx",
+          ".dalang/state.db"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola proyek, migrasi, edge functions, dan skema Supabase.",
+      "id": "supabase",
+      "name": "Supabase",
+      "oauth": {
+        "authorize_url": "https://api.supabase.com/v1/oauth/authorize",
+        "env_token_var": "SUPABASE_ACCESS_TOKEN",
+        "provider_id": "supabase",
+        "scopes": [
+          "all"
+        ],
+        "token_url": "https://api.supabase.com/v1/oauth/token"
+      },
+      "official": true,
+      "required_env": [
+        "SUPABASE_ACCESS_TOKEN"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "@supabase/mcp-server-supabase@latest"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola branch database serverless, skema, dan query Neon Postgres.",
+      "id": "neon",
+      "name": "Neon Postgres",
+      "official": true,
+      "required_env": [
+        "NEON_API_KEY"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.neon.tech/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Kelola database Redis/Vector Upstash, cache, dan rate limiter.",
+      "id": "upstash",
+      "name": "Upstash Redis",
+      "official": true,
+      "required_env": [
+        "UPSTASH_API_KEY"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "@upstash/mcp-server"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Inspeksi koleksi, indeks, dan agregasi database MongoDB.",
+      "id": "mongodb",
+      "name": "MongoDB",
+      "official": true,
+      "required_env": [
+        "MDB_MCP_CONNECTION_STRING"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "mongodb-mcp-server"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola Firestore, Auth, Hosting, dan proyek Firebase resmi.",
+      "id": "firebase",
+      "name": "Firebase",
+      "official": true,
+      "required_env": [],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "firebase-tools@latest",
+          "experimental:mcp"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Pencarian dan pembacaan dokumentasi resmi layanan AWS.",
+      "id": "aws-docs",
+      "name": "AWS Documentation",
+      "official": true,
+      "required_env": [],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "awslabs.aws-documentation-mcp-server@latest"
+        ],
+        "command": "uvx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola produk, pelanggan, invoice, dan webhook Stripe.",
+      "id": "stripe",
+      "name": "Stripe",
+      "official": true,
+      "required_env": [
+        "STRIPE_SECRET_KEY"
+      ],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "args": [
+          "-y",
+          "@stripe/mcp"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Baca design context, variabel token, dan struktur layer Figma.",
+      "id": "figma",
+      "name": "Figma Dev Mode",
+      "oauth": {
+        "authorize_url": "https://www.figma.com/oauth",
+        "env_token_var": "FIGMA_API_KEY",
+        "provider_id": "figma",
+        "scopes": [
+          "file_read"
+        ],
+        "token_url": "https://api.figma.com/v1/oauth/token"
+      },
+      "official": true,
+      "required_env": [
+        "FIGMA_API_KEY"
+      ],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.figma.com/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Cari, baca, dan perbarui catatan Markdown di vault Obsidian.",
+      "id": "obsidian",
+      "name": "Obsidian Vault",
+      "official": false,
+      "required_env": [
+        "OBSIDIAN_API_KEY"
+      ],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "mcp-obsidian"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "partner"
+    },
+    {
+      "description": "Memori graf entitas & relasi persisten lintas sesi.",
+      "id": "memory",
+      "name": "Knowledge Graph Memory",
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-memory"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Alat penalaran bertahap terstruktur untuk pemecahan masalah kompleks.",
+      "id": "sequential-thinking",
+      "name": "Sequential Thinking",
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-sequential-thinking"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Cari, baca, dan perbarui halaman serta database Notion workspace.",
+      "id": "notion",
+      "name": "Notion",
+      "oauth": {
+        "authorize_url": "https://api.notion.com/v1/oauth/authorize",
+        "env_token_var": "NOTION_TOKEN",
+        "provider_id": "notion",
+        "token_url": "https://api.notion.com/v1/oauth/token"
+      },
+      "official": true,
+      "required_env": [
+        "NOTION_TOKEN"
+      ],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.notion.com/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Baca channel, thread, dan kirim pesan ringkasan ke Slack.",
+      "id": "slack",
+      "name": "Slack",
+      "official": true,
+      "required_env": [
+        "SLACK_BOT_TOKEN"
+      ],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-slack"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Cari dan baca dokumen, spreadsheet, dan file di Google Drive.",
+      "id": "google-drive",
+      "name": "Google Drive",
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-gdrive"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Cari, baca, dan kelola desain serta aset brand di Canva.",
+      "id": "canva",
+      "name": "Canva",
+      "oauth": {
+        "provider_id": "canva",
+        "scopes": [
+          "design:content:read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.canva.com/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Akses Gmail, Google Calendar, Docs, Sheets, dan Drive via OAuth 2.0.",
+      "id": "google-workspace",
+      "name": "Google Workspace (OAuth)",
+      "oauth": {
+        "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+        "env_token_var": "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "provider_id": "google-workspace",
+        "scopes": [
+          "https://www.googleapis.com/auth/drive.readonly",
+          "https://www.googleapis.com/auth/gmail.readonly",
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ],
+        "token_url": "https://oauth2.googleapis.com/token"
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "args": [
+          "-y",
+          "@modelcontextprotocol/server-gdrive"
+        ],
+        "command": "npx",
+        "kind": "stdio"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Cari, baca, dan buat draf email Gmail melalui OAuth 2.0.",
+      "id": "gmail",
+      "name": "Gmail",
+      "oauth": {
+        "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+        "env_token_var": "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "provider_id": "google-gmail",
+        "scopes": [
+          "https://www.googleapis.com/auth/gmail.readonly"
+        ],
+        "token_url": "https://oauth2.googleapis.com/token"
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://gmail.mcp.claude.com/mcp"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Lihat jadwal rapat, cari slot kosong, dan kelola agenda kalender.",
+      "id": "google-calendar",
+      "name": "Google Calendar",
+      "oauth": {
+        "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+        "env_token_var": "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "provider_id": "google-calendar",
+        "scopes": [
+          "https://www.googleapis.com/auth/calendar.readonly"
+        ],
+        "token_url": "https://oauth2.googleapis.com/token"
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://gcal.mcp.claude.com/mcp"
+      },
+      "version": "official"
+    },
+    {
+      "description": "Kelola tugas, proyek, timeline, dan status tim Asana via remote MCP.",
+      "id": "asana",
+      "name": "Asana",
+      "oauth": {
+        "provider_id": "asana",
+        "scopes": [
+          "default"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.asana.com/sse"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Hubungkan ribuan aplikasi dan jalankan otomatisasi Zapier via MCP.",
+      "id": "zapier",
+      "name": "Zapier",
+      "oauth": {
+        "provider_id": "zapier",
+        "scopes": [
+          "mcp:execute"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Automation & Business",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.zapier.com/api/mcp/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Telusuri percakapan pelanggan, kontak, dan tiket dukungan Intercom.",
+      "id": "intercom",
+      "name": "Intercom",
+      "oauth": {
+        "provider_id": "intercom",
+        "scopes": [
+          "read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Automation & Business",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.intercom.com/sse"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Analisis pipeline CRM, kontak, perusahaan, dan deal HubSpot.",
+      "id": "hubspot",
+      "name": "HubSpot",
+      "oauth": {
+        "provider_id": "hubspot",
+        "scopes": [
+          "crm.objects.contacts.read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Automation & Business",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.hubspot.com"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP.",
+      "id": "paypal",
+      "name": "PayPal",
+      "oauth": {
+        "provider_id": "paypal",
+        "scopes": [
+          "openid"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Automation & Business",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.paypal.com/sse"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Akses katalog produk, order, dan pembayaran POS Square via MCP.",
+      "id": "square",
+      "name": "Square",
+      "oauth": {
+        "provider_id": "square",
+        "scopes": [
+          "MERCHANT_PROFILE_READ"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Automation & Business",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.squareup.com/sse"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Cari, baca, dan rangkum dokumen enterprise langsung dari Box.",
+      "id": "box",
+      "name": "Box",
+      "oauth": {
+        "provider_id": "box",
+        "scopes": [
+          "root_readonly"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.box.com"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Kelola board, item sprint, dan alur kerja tim di monday.com.",
+      "id": "monday",
+      "name": "monday.com",
+      "oauth": {
+        "provider_id": "monday",
+        "scopes": [
+          "boards:read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.monday.com/sse"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Baca dan buat diagram whiteboard, sticky notes, dan alur di Miro.",
+      "id": "miro",
+      "name": "Miro",
+      "oauth": {
+        "provider_id": "miro",
+        "scopes": [
+          "boards:read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Design & Productivity",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.miro.com"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Investigasi log, metrik APM, trace, dan monitor insiden Datadog.",
+      "id": "datadog",
+      "name": "Datadog",
+      "oauth": {
+        "provider_id": "datadog",
+        "scopes": [
+          "logs_read_data"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.datadoghq.com/api/unstable/mcp-server/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.",
+      "id": "honeycomb",
+      "name": "Honeycomb",
+      "oauth": {
+        "provider_id": "honeycomb",
+        "scopes": [
+          "queries:read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Developer & Code",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.honeycomb.io/mcp"
+      },
+      "version": "hosted"
+    },
+    {
+      "description": "Baca skema base, cari record, dan perbarui tabel Airtable via MCP.",
+      "id": "airtable",
+      "name": "Airtable",
+      "oauth": {
+        "provider_id": "airtable",
+        "scopes": [
+          "data.records:read"
+        ]
+      },
+      "official": true,
+      "required_env": [],
+      "shelf": "Cloud & Data",
+      "transport": {
+        "kind": "http",
+        "url": "https://mcp.airtable.com/mcp"
+      },
+      "version": "hosted"
+    }
+  ],
+  "web": [
+    {
+      "id": "github-workflow",
+      "name": "GitHub Dev Suite",
+      "kind": "plugin",
+      "category": "Developer",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "GH",
+      "accent": "#8b949e",
+      "summary": "Review PR, cari kode lintas repo, dan kelola issue GitHub langsung dari sesi Dalang.",
+      "description": "Bundel lengkap untuk alur kerja GitHub: menyertakan GitHub Official MCP (HTTP + OAuth 2.0 PKCE) dan skill PR Review untuk audit diff terstruktur.",
+      "transport": "HTTP MCP + Skill",
+      "components": {
+        "mcps": [
+          "github (https://api.githubcopilot.com/mcp/)"
+        ],
+        "skills": [
+          "pr-review"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → GitHub Dev Suite (Ctrl+L login)",
+      "oauth_flow": "OAuth 2.0 + PKCE (S256)",
+      "ref": {
+        "kind": "plugin",
+        "id": "github-workflow"
+      }
+    },
+    {
+      "id": "google-workspace-suite",
+      "name": "Google Workspace Suite",
+      "kind": "plugin",
+      "category": "Productivity",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "GW",
+      "accent": "#4285f4",
+      "summary": "Integrasi Docs, Drive, Calendar, dan Gmail dengan login OAuth 2.0 + PKCE.",
+      "description": "Hubungkan akun Google Workspace secara aman untuk membaca dokumen spesifikasi, mencari file Drive, serta menjalankan skill google-workspace-oauth.",
+      "transport": "HTTP/Stdio MCP + Skill",
+      "components": {
+        "mcps": [
+          "google-workspace"
+        ],
+        "skills": [
+          "google-workspace-oauth"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Google Workspace Suite (Ctrl+L login)",
+      "oauth_flow": "OAuth 2.0 + PKCE (S256)",
+      "ref": {
+        "kind": "plugin",
+        "id": "google-workspace-suite"
+      }
+    },
+    {
+      "id": "nextjs-vercel-suite",
+      "name": "Next.js & Vercel Suite",
+      "kind": "plugin",
+      "category": "Fullstack",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "VC",
+      "accent": "#e2e8f0",
+      "summary": "Deploy, cek runtime logs Vercel, dan panduan Next.js App Router terbaru via Context7.",
+      "description": "Menggabungkan Vercel MCP (OAuth 2.0), Context7 Docs MCP, dan skill Next.js App Router untuk pengembangan fullstack produksi.",
+      "transport": "HTTP MCP + Skill",
+      "components": {
+        "mcps": [
+          "vercel",
+          "context7"
+        ],
+        "skills": [
+          "nextjs-app-router"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Next.js & Vercel Suite",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "plugin",
+        "id": "nextjs-vercel-suite"
+      }
+    },
+    {
+      "id": "supabase-backend",
+      "name": "Supabase Backend Suite",
+      "kind": "plugin",
+      "category": "Cloud & Data",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "SB",
+      "accent": "#3ecf8e",
+      "summary": "Kelola skema Postgres, migrasi, edge functions, dan audit RLS Supabase.",
+      "description": "Menyertakan Supabase MCP (OAuth 2.0), PostgreSQL MCP, serta skill Supabase RLS & Auth Guard agar setiap tabel aman dari kebocoran akses.",
+      "transport": "HTTP + Stdio MCP + Skill",
+      "components": {
+        "mcps": [
+          "supabase",
+          "postgres"
+        ],
+        "skills": [
+          "supabase-rls-guard"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Supabase Backend Suite",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "plugin",
+        "id": "supabase-backend"
+      }
+    },
+    {
+      "id": "frontend-design-studio",
+      "name": "Frontend Design Studio",
+      "kind": "plugin",
+      "category": "Design",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "FG",
+      "accent": "#a259ff",
+      "summary": "Ambil token desain langsung dari Figma Dev Mode dan verifikasi UI via Playwright.",
+      "description": "Alur design-to-code lengkap: tarik konteks desain Figma (OAuth 2.0), uji tampilan live di browser lewat Playwright, dan terapkan standar skill UI Craft & Polish.",
+      "transport": "HTTP + Stdio MCP + Skill",
+      "components": {
+        "mcps": [
+          "figma",
+          "playwright"
+        ],
+        "skills": [
+          "ui-craft"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Frontend Design Studio",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "plugin",
+        "id": "frontend-design-studio"
+      }
+    },
+    {
+      "id": "product-pm-suite",
+      "name": "Product & PM Suite",
+      "kind": "plugin",
+      "category": "Productivity",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": false,
+      "icon": "PM",
+      "accent": "#5e6ad2",
+      "summary": "Sinkronkan issue Linear, dokumen Notion, dan update Slack dalam satu alur kerja.",
+      "description": "Bundel manajemen produk yang menggabungkan Linear MCP (OAuth), Notion MCP (OAuth), Slack MCP, serta skill PRD & Issue Spec.",
+      "transport": "HTTP + Stdio MCP + Skill",
+      "components": {
+        "mcps": [
+          "linear",
+          "notion",
+          "slack"
+        ],
+        "skills": [
+          "spec-writer"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Product & PM Suite",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "plugin",
+        "id": "product-pm-suite"
+      }
+    },
+    {
+      "id": "web-qa-suite",
+      "name": "Web QA & A11y Suite",
+      "kind": "plugin",
+      "category": "Web & Search",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": false,
+      "icon": "QA",
+      "accent": "#2ead33",
+      "summary": "Otomasi pengujian browser Playwright dan audit aksesibilitas WCAG.",
+      "description": "Menjalankan inspeksi DOM, screenshot, pengujian alur end-to-end dengan Playwright Browser MCP, serta checklist aksesibilitas A11y & UX Check.",
+      "transport": "Stdio MCP + Skill",
+      "components": {
+        "mcps": [
+          "playwright"
+        ],
+        "skills": [
+          "a11y-check"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Web QA & A11y Suite",
+      "ref": {
+        "kind": "plugin",
+        "id": "web-qa-suite"
+      }
+    },
+    {
+      "id": "cloudflare-stack",
+      "name": "Cloudflare Workers Suite",
+      "kind": "plugin",
+      "category": "Cloud & Data",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": false,
+      "icon": "CF",
+      "accent": "#f38020",
+      "summary": "Referensi resmi Workers, D1, R2, Durable Objects, dan pola arsitektur edge.",
+      "description": "Paket untuk developer Cloudflare Workers berisi Cloudflare Docs MCP dan skill Workers Best Practices.",
+      "transport": "HTTP MCP + Skill",
+      "components": {
+        "mcps": [
+          "cloudflare"
+        ],
+        "skills": [
+          "workers-best-practices"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Cloudflare Workers Suite",
+      "ref": {
+        "kind": "plugin",
+        "id": "cloudflare-stack"
+      }
+    },
+    {
+      "id": "security-hardening",
+      "name": "AppSec & Hardening Suite",
+      "kind": "plugin",
+      "category": "Security",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "SC",
+      "accent": "#ef6f6c",
+      "summary": "Audit OWASP Top 10, validasi input, dan pencegahan kebocoran secret.",
+      "description": "Paket khusus keamanan aplikasi dengan skill OWASP Guard untuk review autentikasi, injeksi SQL/shell, path traversal, dan manajemen kredensial.",
+      "transport": "Skill Suite",
+      "components": {
+        "mcps": [],
+        "skills": [
+          "owasp-guard"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → AppSec & Hardening Suite",
+      "ref": {
+        "kind": "plugin",
+        "id": "security-hardening"
+      }
+    },
+    {
+      "id": "deep-research-pro",
+      "name": "Deep Web Research Pro",
+      "kind": "plugin",
+      "category": "Research",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": false,
+      "icon": "DR",
+      "accent": "#ecb062",
+      "summary": "Pencarian semantik Exa AI dan scraping bersih Firecrawl untuk riset teknis.",
+      "description": "Cocok untuk riset arsitektur, perbandingan pustaka, dan analisis dokumentasi eksternal dengan sitasi sumber yang akurat.",
+      "transport": "Stdio/HTTP MCP",
+      "components": {
+        "mcps": [
+          "exa",
+          "firecrawl"
+        ],
+        "skills": [
+          "docs-first"
+        ]
+      },
+      "cli_hint": "dalang → F8 /plugins → Deep Web Research Pro",
+      "ref": {
+        "kind": "plugin",
+        "id": "deep-research-pro"
+      }
+    },
+    {
+      "id": "mcp-linear",
+      "name": "Linear MCP",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Linear",
+      "official": true,
+      "popular": true,
+      "icon": "LN",
+      "accent": "#5e6ad2",
+      "summary": "Baca, buat, dan perbarui issue, cycle, serta project Linear via OAuth 2.0.",
+      "description": "Server MCP remote resmi Linear dengan discovery RFC 9728 / RFC 8414 dan Dynamic Client Registration otomatis.",
+      "components": {
+        "mcps": [
+          "linear"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Linear → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "linear"
+      }
+    },
+    {
+      "id": "mcp-atlassian",
+      "name": "Atlassian (Jira & Confluence)",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Atlassian",
+      "official": true,
+      "popular": false,
+      "icon": "AT",
+      "accent": "#0052cc",
+      "summary": "Akses tiket Jira dan halaman wiki Confluence dengan autentikasi OAuth 2.0.",
+      "description": "Hubungkan workspace Atlassian Cloud melalui remote MCP server resmi untuk menelusuri backlog sprint dan spesifikasi Confluence.",
+      "components": {
+        "mcps": [
+          "atlassian"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Atlassian → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "atlassian"
+      }
+    },
+    {
+      "id": "mcp-notion",
+      "name": "Notion MCP",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Notion",
+      "official": true,
+      "popular": true,
+      "icon": "NT",
+      "accent": "#d8dee9",
+      "summary": "Cari, baca, dan perbarui halaman serta database Notion langsung dari Dalang.",
+      "description": "Server MCP remote resmi Notion dengan alur OAuth 2.0 + PKCE sehingga tidak perlu menyalin integration token manual.",
+      "components": {
+        "mcps": [
+          "notion"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Notion → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "notion"
+      }
+    },
+    {
+      "id": "mcp-canva",
+      "name": "Canva MCP",
+      "kind": "mcp",
+      "category": "Design",
+      "author": "Canva",
+      "official": true,
+      "popular": false,
+      "icon": "CV",
+      "accent": "#00c4cc",
+      "summary": "Cari desain, ekspor aset, dan kelola brand kit Canva via OAuth 2.0.",
+      "description": "Integrasi resmi Canva MCP dengan dukungan OAuth PKCE untuk mengakses desain, folder, dan template brand.",
+      "components": {
+        "mcps": [
+          "canva"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Canva → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "canva"
+      }
+    },
+    {
+      "id": "mcp-context7",
+      "name": "Context7 Docs",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "Upstash / Context7",
+      "official": true,
+      "popular": true,
+      "icon": "C7",
+      "accent": "#69d18e",
+      "summary": "Ambil dokumentasi pustaka versi terbaru secara real-time tanpa halusinasi API.",
+      "description": "Zero-config MCP untuk mengambil contoh kode dan referensi API mutakhir untuk Rust, React, Next.js, Tailwind, dan ratusan library lainnya.",
+      "components": {
+        "mcps": [
+          "context7"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Context7 Docs → Enter",
+      "ref": {
+        "kind": "mcp",
+        "id": "context7"
+      }
+    },
+    {
+      "id": "mcp-postgres",
+      "name": "PostgreSQL MCP",
+      "kind": "mcp",
+      "category": "Cloud & Data",
+      "author": "MCP Official",
+      "official": true,
+      "popular": false,
+      "icon": "PG",
+      "accent": "#336791",
+      "summary": "Inspeksi skema tabel dan jalankan query read-only ke database PostgreSQL.",
+      "description": "Terhubung melalui stdio dengan variabel environment `DATABASE_URL` yang terisolasi aman di `~/.dalang/.env`.",
+      "components": {
+        "mcps": [
+          "postgres"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → PostgreSQL → Enter",
+      "ref": {
+        "kind": "mcp",
+        "id": "postgres"
+      }
+    },
+    {
+      "id": "mcp-stripe",
+      "name": "Stripe",
+      "kind": "mcp",
+      "category": "CRM & Business",
+      "author": "Stripe",
+      "official": true,
+      "popular": true,
+      "icon": "ST",
+      "accent": "#635bff",
+      "summary": "Inspeksi produk, harga, pelanggan, invoice, dan webhook billing Stripe.",
+      "description": "Konektor MCP resmi Stripe untuk operasi pembayaran, langganan, dan debugging transaksi dengan persetujuan eksplisit.",
+      "components": {
+        "mcps": [
+          "stripe"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Stripe → Enter",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "stripe"
+      }
+    },
+    {
+      "id": "mcp-github",
+      "name": "GitHub",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "GitHub",
+      "official": true,
+      "popular": true,
+      "icon": "GH",
+      "accent": "#f0f6fc",
+      "summary": "Cari kode, tinjau pull request, kelola issue, dan inspeksi workflow GitHub.",
+      "description": "Server MCP remote resmi GitHub dengan OAuth 2.0 + PKCE langsung dari workspace Dalang.",
+      "components": {
+        "mcps": [
+          "github"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → GitHub Official → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "github"
+      }
+    },
+    {
+      "id": "mcp-gmail",
+      "name": "Gmail",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Google",
+      "official": true,
+      "popular": true,
+      "icon": "GM",
+      "accent": "#ea4335",
+      "summary": "Cari, baca, dan rangkum thread email Gmail langsung dengan OAuth 2.0.",
+      "description": "Konektor MCP Gmail untuk menelusuri kotak masuk, merangkum diskusi penting, dan menyusun draf balasan.",
+      "components": {
+        "mcps": [
+          "gmail"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Gmail → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "gmail"
+      }
+    },
+    {
+      "id": "mcp-google-calendar",
+      "name": "Google Calendar",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Google",
+      "official": true,
+      "popular": true,
+      "icon": "GC",
+      "accent": "#4285f4",
+      "summary": "Cek jadwal rapat, cari slot kosong, dan kelola agenda Google Calendar.",
+      "description": "Konektor MCP Google Calendar dengan OAuth 2.0 untuk membaca jadwal harian dan merencanakan pertemuan.",
+      "components": {
+        "mcps": [
+          "google-calendar"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Google Calendar → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "google-calendar"
+      }
+    },
+    {
+      "id": "mcp-google-drive",
+      "name": "Google Drive",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Google",
+      "official": true,
+      "popular": true,
+      "icon": "GD",
+      "accent": "#0f9d58",
+      "summary": "Cari dan baca Google Docs, Sheets, Slides, serta file PDF di Google Drive.",
+      "description": "Konektor MCP Google Drive untuk menarik spesifikasi proyek dan dokumen tim langsung ke konteks percakapan.",
+      "components": {
+        "mcps": [
+          "google-drive"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Google Drive → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "google-drive"
+      }
+    },
+    {
+      "id": "mcp-slack",
+      "name": "Slack",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Slack",
+      "official": true,
+      "popular": true,
+      "icon": "SL",
+      "accent": "#e01e5a",
+      "summary": "Cari pesan channel, rangkum thread diskusi, dan kirim update tim di Slack.",
+      "description": "Konektor MCP Slack untuk menelusuri riwayat kanal proyek dan sinkronisasi konteks diskusi teknis.",
+      "components": {
+        "mcps": [
+          "slack"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Slack → Enter",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "slack"
+      }
+    },
+    {
+      "id": "mcp-figma",
+      "name": "Figma",
+      "kind": "mcp",
+      "category": "Design",
+      "author": "Figma",
+      "official": true,
+      "popular": true,
+      "icon": "FG",
+      "accent": "#a259ff",
+      "summary": "Ambil design context, variabel token, dan screenshot frame Figma Dev Mode.",
+      "description": "Server MCP resmi Figma dengan OAuth 2.0 untuk konversi desain ke kode yang presisi.",
+      "components": {
+        "mcps": [
+          "figma"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Figma Dev Mode → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE",
+      "ref": {
+        "kind": "mcp",
+        "id": "figma"
+      }
+    },
+    {
+      "id": "mcp-vercel",
+      "name": "Vercel",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "Vercel",
+      "official": true,
+      "popular": true,
+      "icon": "VC",
+      "accent": "#f8fafc",
+      "summary": "Pantau deployment, baca runtime logs, dan kelola proyek Vercel via MCP.",
+      "description": "Konektor MCP remote resmi Vercel dengan Dynamic Client Registration OAuth 2.0.",
+      "components": {
+        "mcps": [
+          "vercel"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Vercel → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "vercel"
+      }
+    },
+    {
+      "id": "mcp-supabase",
+      "name": "Supabase",
+      "kind": "mcp",
+      "category": "Cloud & Data",
+      "author": "Supabase",
+      "official": true,
+      "popular": true,
+      "icon": "SB",
+      "accent": "#3ecf8e",
+      "summary": "Kelola tabel Postgres, migrasi SQL, edge functions, dan advisor keamanan Supabase.",
+      "description": "Server MCP remote resmi Supabase dengan autentikasi OAuth 2.0.",
+      "components": {
+        "mcps": [
+          "supabase"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Supabase → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "supabase"
+      }
+    },
+    {
+      "id": "mcp-cloudflare",
+      "name": "Cloudflare",
+      "kind": "mcp",
+      "category": "Cloud & Data",
+      "author": "Cloudflare",
+      "official": true,
+      "popular": false,
+      "icon": "CF",
+      "accent": "#f38020",
+      "summary": "Kelola Workers, KV, D1, R2, dan cari dokumentasi resmi Cloudflare.",
+      "description": "Konektor MCP Cloudflare untuk pengembangan aplikasi serverless di jaringan edge global.",
+      "components": {
+        "mcps": [
+          "cloudflare"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Cloudflare Docs → Enter",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "cloudflare"
+      }
+    },
+    {
+      "id": "mcp-playwright",
+      "name": "Playwright",
+      "kind": "mcp",
+      "category": "Web & Search",
+      "author": "Microsoft",
+      "official": true,
+      "popular": true,
+      "icon": "PW",
+      "accent": "#2ead33",
+      "summary": "Otomasi browser, inspeksi DOM/aksesibilitas, dan screenshot halaman web live.",
+      "description": "Server MCP Playwright untuk verifikasi UI end-to-end dan pengujian web interaktif.",
+      "components": {
+        "mcps": [
+          "playwright"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Playwright Browser → Enter",
+      "ref": {
+        "kind": "mcp",
+        "id": "playwright"
+      }
+    },
+    {
+      "id": "mcp-sentry",
+      "name": "Sentry",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "Sentry",
+      "official": true,
+      "popular": true,
+      "icon": "SN",
+      "accent": "#7c5cff",
+      "summary": "Investigasi stack trace, error produksi, dan root-cause insiden Sentry.",
+      "description": "Konektor MCP resmi Sentry dengan OAuth 2.0 untuk triase bug dan analisis performa aplikasi.",
+      "components": {
+        "mcps": [
+          "sentry"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Sentry → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "sentry"
+      }
+    },
+    {
+      "id": "mcp-asana",
+      "name": "Asana",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Asana",
+      "official": true,
+      "popular": true,
+      "icon": "AS",
+      "accent": "#f06a6a",
+      "summary": "Kelola tugas, proyek, timeline, dan update status tim Asana via OAuth 2.0.",
+      "description": "Konektor MCP resmi Asana seperti di Claude untuk menyinkronkan rencana kerja dan tugas proyek.",
+      "components": {
+        "mcps": [
+          "asana"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Asana → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "asana"
+      }
+    },
+    {
+      "id": "mcp-zapier",
+      "name": "Zapier",
+      "kind": "mcp",
+      "category": "Automation",
+      "author": "Zapier",
+      "official": true,
+      "popular": true,
+      "icon": "ZP",
+      "accent": "#ff4f00",
+      "summary": "Picu ribuan aksi otomatisasi lintas aplikasi melalui jembatan MCP Zapier.",
+      "description": "Konektor MCP resmi Zapier untuk menghubungkan Dalang ke lebih dari 7.000 aplikasi SaaS.",
+      "components": {
+        "mcps": [
+          "zapier"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Zapier → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "zapier"
+      }
+    },
+    {
+      "id": "mcp-intercom",
+      "name": "Intercom",
+      "kind": "mcp",
+      "category": "CRM & Business",
+      "author": "Intercom",
+      "official": true,
+      "popular": false,
+      "icon": "IC",
+      "accent": "#286efa",
+      "summary": "Telusuri percakapan pelanggan, kontak, dan tiket dukungan di Intercom.",
+      "description": "Konektor MCP resmi Intercom dengan OAuth 2.0 untuk analisis keluhan pelanggan dan riset produk.",
+      "components": {
+        "mcps": [
+          "intercom"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Intercom → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "intercom"
+      }
+    },
+    {
+      "id": "mcp-hubspot",
+      "name": "HubSpot",
+      "kind": "mcp",
+      "category": "CRM & Business",
+      "author": "HubSpot",
+      "official": true,
+      "popular": true,
+      "icon": "HS",
+      "accent": "#ff7a59",
+      "summary": "Analisis kontak, perusahaan, pipeline deal, dan laporan CRM HubSpot.",
+      "description": "Konektor MCP resmi HubSpot dengan OAuth 2.0 untuk operasional sales dan CRM.",
+      "components": {
+        "mcps": [
+          "hubspot"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → HubSpot → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "hubspot"
+      }
+    },
+    {
+      "id": "mcp-paypal",
+      "name": "PayPal",
+      "kind": "mcp",
+      "category": "CRM & Business",
+      "author": "PayPal",
+      "official": true,
+      "popular": false,
+      "icon": "PP",
+      "accent": "#0070ba",
+      "summary": "Kelola invoice, transaksi, dan operasional pembayaran PayPal via MCP.",
+      "description": "Konektor MCP resmi PayPal untuk memeriksa pembayaran, katalog, dan tagihan bisnis.",
+      "components": {
+        "mcps": [
+          "paypal"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → PayPal → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "paypal"
+      }
+    },
+    {
+      "id": "mcp-square",
+      "name": "Square",
+      "kind": "mcp",
+      "category": "CRM & Business",
+      "author": "Square",
+      "official": true,
+      "popular": false,
+      "icon": "SQ",
+      "accent": "#e2e8f0",
+      "summary": "Akses katalog produk, order, dan pembayaran POS Square via MCP.",
+      "description": "Konektor MCP resmi Square untuk manajemen inventaris, penjualan, dan transaksi merchant.",
+      "components": {
+        "mcps": [
+          "square"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Square → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "square"
+      }
+    },
+    {
+      "id": "mcp-box",
+      "name": "Box",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "Box",
+      "official": true,
+      "popular": false,
+      "icon": "BX",
+      "accent": "#0061d5",
+      "summary": "Cari, baca, dan rangkum dokumen enterprise langsung dari Box.",
+      "description": "Konektor MCP resmi Box dengan OAuth 2.0 untuk akses file dan kontrak perusahaan.",
+      "components": {
+        "mcps": [
+          "box"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Box → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "box"
+      }
+    },
+    {
+      "id": "mcp-monday",
+      "name": "monday.com",
+      "kind": "mcp",
+      "category": "Productivity",
+      "author": "monday.com",
+      "official": true,
+      "popular": false,
+      "icon": "MN",
+      "accent": "#ff3d57",
+      "summary": "Kelola board, item sprint, dan alur kerja tim di monday.com via MCP.",
+      "description": "Konektor MCP resmi monday.com untuk memperbarui status proyek dan melacak deliverables.",
+      "components": {
+        "mcps": [
+          "monday"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → monday.com → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "monday"
+      }
+    },
+    {
+      "id": "mcp-miro",
+      "name": "Miro",
+      "kind": "mcp",
+      "category": "Design",
+      "author": "Miro",
+      "official": true,
+      "popular": false,
+      "icon": "MR",
+      "accent": "#ffd02f",
+      "summary": "Baca dan buat diagram whiteboard, sticky notes, dan alur sistem di Miro.",
+      "description": "Konektor MCP resmi Miro untuk kolaborasi arsitektur visual dan brainstorming tim.",
+      "components": {
+        "mcps": [
+          "miro"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Miro → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "miro"
+      }
+    },
+    {
+      "id": "mcp-datadog",
+      "name": "Datadog",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "Datadog",
+      "official": true,
+      "popular": false,
+      "icon": "DD",
+      "accent": "#632ca6",
+      "summary": "Investigasi log, metrik APM, trace, dan monitor insiden Datadog.",
+      "description": "Konektor MCP resmi Datadog untuk pemantauan produksi dan triase insiden real-time.",
+      "components": {
+        "mcps": [
+          "datadog"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Datadog → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "datadog"
+      }
+    },
+    {
+      "id": "mcp-honeycomb",
+      "name": "Honeycomb",
+      "kind": "mcp",
+      "category": "Developer",
+      "author": "Honeycomb",
+      "official": true,
+      "popular": false,
+      "icon": "HC",
+      "accent": "#f5a623",
+      "summary": "Query trace terdistribusi, SLO, dan observabilitas produksi di Honeycomb.",
+      "description": "Konektor MCP resmi Honeycomb untuk analisis latensi dan debugging sistem terdistribusi.",
+      "components": {
+        "mcps": [
+          "honeycomb"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Honeycomb → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "honeycomb"
+      }
+    },
+    {
+      "id": "mcp-airtable",
+      "name": "Airtable",
+      "kind": "mcp",
+      "category": "Cloud & Data",
+      "author": "Airtable",
+      "official": true,
+      "popular": true,
+      "icon": "AB",
+      "accent": "#18bfff",
+      "summary": "Baca skema base, cari record, dan perbarui tabel Airtable via MCP.",
+      "description": "Konektor MCP resmi Airtable dengan OAuth 2.0 untuk pengelolaan data operasional.",
+      "components": {
+        "mcps": [
+          "airtable"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Airtable → Enter / Ctrl+L",
+      "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
+      "ref": {
+        "kind": "mcp",
+        "id": "airtable"
+      }
+    },
+    {
+      "id": "mcp-obsidian",
+      "name": "Obsidian Vault",
+      "kind": "mcp",
+      "category": "Research",
+      "author": "Community",
+      "official": false,
+      "popular": false,
+      "icon": "OB",
+      "accent": "#9b6bff",
+      "summary": "Cari dan baca catatan Second Brain lokal langsung dari vault Obsidian Anda.",
+      "description": "Menghubungkan folder vault Markdown lokal sehingga Dalang dapat mereferensikan catatan arsitektur dan riset pribadi.",
+      "components": {
+        "mcps": [
+          "obsidian"
+        ],
+        "skills": []
+      },
+      "cli_hint": "dalang → F7 /market → Obsidian Vault → Enter",
+      "ref": {
+        "kind": "mcp",
+        "id": "obsidian"
+      }
+    },
+    {
+      "id": "skill-google-workspace-oauth",
+      "name": "Google Workspace OAuth Skill",
+      "kind": "skill",
+      "category": "Productivity",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": false,
+      "icon": "SK",
+      "accent": "#ecb062",
+      "summary": "Template SKILL.md dengan frontmatter OAuth untuk membaca dokumen & Drive.",
+      "description": "Menunjukkan cara mendefinisikan `oauth_provider`, `oauth_authorize_url`, `oauth_token_url`, dan `oauth_scopes` langsung pada frontmatter `SKILL.md`.",
+      "oauth": {
+        "provider_id": "google-workspace",
+        "scopes": [
+          "openid",
+          "email",
+          "drive.readonly"
+        ],
+        "flow": "OAuth 2.0 + PKCE (SKILL.md frontmatter)"
+      },
+      "transport": "SKILL.md (~/.dalang/skills/)",
+      "components": {
+        "mcps": [],
+        "skills": [
+          "google-workspace-oauth"
+        ]
+      },
+      "cli_hint": "dalang → F9 /skills → Template: google-workspace-oauth",
+      "ref": null
+    },
+    {
+      "id": "skill-rust-clean-code",
+      "name": "Rust Idiomatic & Safety",
+      "kind": "skill",
+      "category": "Developer",
+      "author": "Dalang Official",
+      "official": true,
+      "popular": true,
+      "icon": "RS",
+      "accent": "#d27248",
+      "summary": "Pedoman Rust idiomatik: error handling bersih, zero-clippy, dan tes atomik.",
+      "description": "Skill lokal/global untuk menegakkan standar kode Rust bebas `unwrap()` di path produksi, struktur modul rapi, dan verifikasi `cargo clippy -D warnings`.",
+      "oauth": null,
+      "transport": "SKILL.md (~/.dalang/skills/)",
+      "components": {
+        "mcps": [],
+        "skills": [
+          "rust-clean-code"
+        ]
+      },
+      "cli_hint": "dalang → F9 /skills → rust-clean-code",
+      "ref": null
+    }
+  ]
+}

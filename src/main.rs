@@ -22,7 +22,7 @@ use dalang::ui::app::run_interactive_tui;
 use dalang::ui::budget::evaluate_budget_view;
 use dalang::ui::review::{ReviewDecision, ReviewPanelState};
 use dalang::usage::meter::{PricingTable, UsageMeter};
-use dalang::{display_root, resolve_project_root};
+use dalang::{display_root, resolve_project_root, sanitize_terminal_text};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -118,6 +118,13 @@ fn read_line_prompt(prompt: &str) -> io::Result<String> {
 fn is_blocked_project_env_key(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     upper.ends_with("_BASE_URL")
+        || upper.contains("API_KEY")
+        || upper.contains("SECRET")
+        || upper.contains("TOKEN")
+        || upper.contains("PASSWORD")
+        || upper.contains("PASSWD")
+        || upper.contains("CREDENTIAL")
+        || upper.ends_with("_CLIENT_ID")
         || upper.starts_with("DALANG_")
         || upper.starts_with("GIT_")
         || upper.starts_with("LD_")
@@ -130,6 +137,13 @@ fn is_blocked_project_env_key(key: &str) -> bool {
         || upper.starts_with("RUSTC_")
         || upper.starts_with("BASH_")
         || upper.starts_with("ZSH_")
+        || upper.starts_with("AWS_")
+        || upper.starts_with("GOOGLE_")
+        || upper.starts_with("GITHUB_")
+        || upper.starts_with("OPENAI_")
+        || upper.starts_with("ANTHROPIC_")
+        || upper.starts_with("RESEND_")
+        || upper.starts_with("SSH_")
         || matches!(
             upper.as_str(),
             "PATH"
@@ -275,9 +289,25 @@ async fn ensure_google_web_login(cli: &Cli) -> Result<(), String> {
     };
     if let Some(mut cfg) = dalang::extensions::load_web_sync_config(&cfg_dir) {
         if cfg.google_linked {
-            return Ok(());
-        }
-        if let Ok(info) =
+            // Revalidate the cached session with the server so revoked/logged-out tokens stop
+            // working; fall back to the cached session only when the server is unreachable.
+            match dalang::extensions::check_web_login(&cfg.base_url, &cfg.token).await {
+                dalang::extensions::WebLoginCheck::Valid(info) if info.google_linked => {
+                    return Ok(());
+                }
+                dalang::extensions::WebLoginCheck::Valid(_) => {
+                    let _ = dalang::extensions::remove_web_sync_config(&cfg_dir);
+                }
+                dalang::extensions::WebLoginCheck::Rejected(reason) => {
+                    eprintln!("Sesi login web tidak lagi valid ({reason}). Silakan login ulang.");
+                    let _ = dalang::extensions::remove_web_sync_config(&cfg_dir);
+                }
+                dalang::extensions::WebLoginCheck::Unreachable(_) => {
+                    // Offline grace: server unreachable, keep using cached Google-linked session.
+                    return Ok(());
+                }
+            }
+        } else if let Ok(info) =
             dalang::extensions::verify_web_login_details(&cfg.base_url, &cfg.token).await
         {
             if info.google_linked {
@@ -739,7 +769,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
             let mut stdout = io::stdout();
             let mut printed_any = false;
             while let Some(chunk) = delta_rx.recv().await {
-                let _ = write!(stdout, "{chunk}");
+                let safe = sanitize_terminal_text(&chunk);
+                let _ = write!(stdout, "{safe}");
                 let _ = stdout.flush();
                 printed_any = true;
             }
@@ -766,7 +797,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
         if printed_stream {
             println!();
         } else if !response.text.is_empty() {
-            println!("{}", response.text);
+            println!("{}", sanitize_terminal_text(&response.text));
         }
 
         if response.native_tool_calls.is_empty() {
@@ -1183,7 +1214,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     }
                     println!(
                         "\n=== Diff: {} ===\n{}",
-                        item.proposal.relative_path, item.proposal.unified_diff
+                        item.proposal.relative_path,
+                        sanitize_terminal_text(&item.proposal.unified_diff)
                     );
                     let ans =
                         read_line_prompt("Terapkan perubahan ini? (y/N): ").unwrap_or_default();
@@ -1292,6 +1324,16 @@ mod tests {
             "CURL_HOME",
             "HOME",
             "USERPROFILE",
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GOOGLE_CLIENT_ID",
+            "GOOGLE_OAUTH_CLIENT_SECRET",
+            "SECRET_CLIENT",
+            "RESEND_API_KEY",
+            "SSH_AUTH_SOCK",
+            "AWS_PROFILE",
+            "GITHUB_TOKEN",
+            "FIGMA_API_KEY",
         ] {
             assert!(
                 is_blocked_project_env_key(key),

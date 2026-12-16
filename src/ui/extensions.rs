@@ -959,9 +959,16 @@ impl ExtensionsViewState {
                         return ExtensionsAction::None;
                     }
                     let transport = if transport_kind == "http" {
-                        McpTransport::Http {
-                            url: target.trim().to_string(),
+                        let url = target.trim().to_string();
+                        if !crate::extensions::mcp::is_safe_bearer_url(&url) {
+                            self.notice = Some(
+                                "URL MCP HTTP harus https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)."
+                                    .into(),
+                            );
+                            self.modal = Some(modal);
+                            return ExtensionsAction::None;
                         }
+                        McpTransport::Http { url }
                     } else {
                         let mut parts = target.split_whitespace();
                         let cmd = parts.next().unwrap_or("").to_string();

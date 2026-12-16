@@ -109,3 +109,9 @@ cargo test --locked --all-targets
 cargo clippy --all-targets -- -D warnings
 python3 website/backend/test_server.py
 ```
+
+---
+
+## Lisensi
+
+Proyek ini dilisensikan di bawah [MIT License](LICENSE).

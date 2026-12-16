@@ -455,6 +455,25 @@ pub struct ProviderResponse {
     pub thinking_blocks: Vec<serde_json::Value>,
 }
 
+/// Validates provider base URLs: HTTPS is required, except plain HTTP to loopback hosts
+/// (localhost / 127.0.0.1 / ::1) which is allowed for local proxies and mock servers.
+pub fn is_allowed_provider_base_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.host_str().is_none() {
+        return false;
+    }
+    match parsed.scheme() {
+        "https" => true,
+        "http" => matches!(
+            parsed.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+        ),
+        _ => false,
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ProviderError {
     #[error("Kredensial untuk {provider} belum diatur ({env_var}). {guidance}")]
@@ -634,5 +653,17 @@ mod tests {
         let proposals = extract_proposals(text);
         assert_eq!(proposals.len(), 1);
         assert_eq!(proposals[0].relative_path, "src/app.rs");
+    }
+
+    #[test]
+    fn provider_base_url_requires_https_except_loopback() {
+        assert!(is_allowed_provider_base_url("https://api.openai.com/v1"));
+        assert!(is_allowed_provider_base_url("http://127.0.0.1:8080/v1"));
+        assert!(is_allowed_provider_base_url("http://localhost:11434/v1"));
+        assert!(is_allowed_provider_base_url("http://[::1]:8080/v1"));
+        assert!(!is_allowed_provider_base_url("http://api.openai.com/v1"));
+        assert!(!is_allowed_provider_base_url("http://192.168.1.10:8080/v1"));
+        assert!(!is_allowed_provider_base_url("file:///etc/passwd"));
+        assert!(!is_allowed_provider_base_url("not a url"));
     }
 }

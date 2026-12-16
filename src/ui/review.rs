@@ -169,23 +169,24 @@ pub fn render_review_panel(frame: &mut Frame, area: Rect, state: &ReviewPanelSta
     frame.render_stateful_widget(list, panes[0], &mut list_state);
 
     let mut diff_lines: Vec<Line> = match state.items.get(state.cursor) {
-        Some(item) => item
-            .proposal
-            .unified_diff
-            .lines()
-            .map(|line| {
-                let style = if line.starts_with('+') && !line.starts_with("+++") {
-                    Style::default().fg(Color::Green)
-                } else if line.starts_with('-') && !line.starts_with("---") {
-                    Style::default().fg(Color::Red)
-                } else if line.starts_with("@@") {
-                    Style::default().fg(Color::Cyan)
-                } else {
-                    Style::default()
-                };
-                Line::from(Span::styled(line.to_string(), style))
-            })
-            .collect(),
+        Some(item) => {
+            let cleaned_diff = crate::sanitize_terminal_text(&item.proposal.unified_diff);
+            cleaned_diff
+                .lines()
+                .map(|line| {
+                    let style = if line.starts_with('+') && !line.starts_with("+++") {
+                        Style::default().fg(Color::Green)
+                    } else if line.starts_with('-') && !line.starts_with("---") {
+                        Style::default().fg(Color::Red)
+                    } else if line.starts_with("@@") {
+                        Style::default().fg(Color::Cyan)
+                    } else {
+                        Style::default()
+                    };
+                    Line::from(Span::styled(line.to_string(), style))
+                })
+                .collect()
+        }
         None => vec![Line::from("Tidak ada usulan perubahan untuk ditinjau.")],
     };
 

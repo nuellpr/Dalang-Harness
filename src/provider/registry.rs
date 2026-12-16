@@ -565,9 +565,9 @@ pub async fn discover_openai_models(
     api_key: &str,
 ) -> Result<(String, Vec<DiscoveredModel>), ProviderError> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() || (!trimmed.starts_with("http://") && !trimmed.starts_with("https://")) {
+    if trimmed.is_empty() || !crate::provider::is_allowed_provider_base_url(trimmed) {
         return Err(ProviderError::Http(
-            "Base URL harus diawali http:// atau https://".into(),
+            "Base URL wajib https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)".into(),
         ));
     }
     let key = api_key.trim();

@@ -337,7 +337,10 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
     let mut fence_kind = String::new();
     let mut special_buf = String::new();
 
-    let raw_lines: Vec<&str> = text.lines().collect();
+    // Strip terminal control/escape sequences so untrusted model output or file excerpts
+    // can never inject ANSI/OSC sequences into the TUI.
+    let cleaned = crate::sanitize_terminal_text(text);
+    let raw_lines: Vec<&str> = cleaned.lines().collect();
     let mut idx = 0usize;
     while idx < raw_lines.len() {
         let raw_line = raw_lines[idx];

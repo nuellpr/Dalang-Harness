@@ -345,11 +345,12 @@ impl ProviderWizardState {
                     }
                 };
                 let base_url = self.base_url_input.trim().trim_end_matches('/').to_string();
-                if base_url.is_empty()
-                    || (!base_url.starts_with("http://") && !base_url.starts_with("https://"))
+                if base_url.is_empty() || !crate::provider::is_allowed_provider_base_url(&base_url)
                 {
-                    self.error_message =
-                        Some("Base URL wajib diawali http:// atau https://".into());
+                    self.error_message = Some(
+                        "Base URL wajib https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)"
+                            .into(),
+                    );
                     self.field_idx = 1;
                     return ProviderAction::None;
                 }

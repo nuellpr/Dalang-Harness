@@ -3,6 +3,7 @@ name = "dalang"
 version = "0.1.0"
 edition = "2021"
 description = "Satu Dalang, semua model — CLI/TUI multi-provider AI task runner with explicit file context and diff approval."
+license = "MIT"
 
 [dependencies]
 async-trait = "0.1"

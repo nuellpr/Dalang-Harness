@@ -1,0 +1,916 @@
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
+use crossterm::execute;
+use crossterm::terminal::{
+    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
+};
+use ratatui::backend::CrosstermBackend;
+use ratatui::layout::{Constraint, Direction, Layout};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
+use tokio::sync::mpsc;
+
+use crate::change::apply::{apply_reviewed_changes, undo_applied_changes, UndoEntry};
+use crate::change::proposal::validate_batch_with_options;
+use crate::context::policy::ContextPolicy;
+use crate::display_root;
+use crate::extensions::mcp::{
+    call_mcp_tool, probe_mcp_server, search_official_mcp_registry, McpMarketplaceEntry,
+    McpServerConfig, McpToolInfo, OFFICIAL_MCP_REGISTRY_URL,
+};
+use crate::extensions::oauth::{run_oauth_pkce_flow, OAuthTokenRecord};
+use crate::extensions::ExtensionManager;
+use crate::provider::registry::{discover_openai_models, DiscoveredModel, ProviderRegistry};
+use crate::provider::{
+    McpToolCallRequest, ModelRef, ProviderError, ProviderResponse, ReasoningEffort, Role, ToolCall,
+};
+use crate::session::restore::{SessionStore, SessionSummary};
+use crate::session::run::{cancel_pair, CancelHandle, SessionError, SessionRunner};
+use crate::session::switch::{apply_model_switch, prepare_model_switch, SwitchConfirmation};
+use crate::tools::{
+    assess_shell_command, build_agent_system_prompt_with_files, builtin_tool_definitions_for_mode,
+    classify_tool, exec_git_diff, exec_git_status, exec_list_files, exec_read_file,
+    exec_run_command, exec_search_files, prepare_edit_file, prepare_write_file,
+    resolve_at_file_mentions, AgentMode, CommandSafetyVerdict, PendingWriteAction, ToolKind,
+};
+use crate::ui::budget::{evaluate_budget_view, render_budget_panel, BudgetAlertLevel, BudgetView};
+use crate::ui::context::{
+    build_payload_preview, render_context_panel, ContextPickerState, PayloadPreview,
+};
+use crate::ui::extensions::{
+    render_extensions_panel, ExtensionsAction, ExtensionsTab, ExtensionsViewState,
+};
+use crate::ui::logo::{gunungan_logo_lines, FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
+use crate::ui::markdown::render_markdown_lines;
+use crate::ui::provider::{
+    render_provider_panel, ProviderAction, ProviderWizardStage, ProviderWizardState,
+};
+use crate::ui::review::{render_review_panel, ReviewPanelState};
+use crate::ui::SPINNER_FRAMES;
+use crate::usage::meter::{PricingTable, RecordedUsage, UsageMeter};
+
+const MAX_AGENT_STEPS: usize = 12;
+const MAX_YOLO_STEPS: usize = 48;
+
+const SLASH_COMMANDS: [(&str, &str); 25] = [
+    (
+        "/plan",
+        "Beralih ke mode PLAN (read-only: analisis & arsitektur; atau tekan Tab)",
+    ),
+    (
+        "/build",
+        "Kembali ke mode BUILD (akses penuh edit, shell, & MCP; atau tekan Tab)",
+    ),
+    (
+        "/provider",
+        "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)",
+    ),
+    (
+        "/models",
+        "Pilih model & effort sesungguhnya dari provider aktif (F6)",
+    ),
+    (
+        "/effort ",
+        "Atur level reasoning effort: auto|low|medium|high|xhigh|max",
+    ),
+    (
+        "/auto",
+        "Toggle auto-approve edit_file/write_file selama sesi ini",
+    ),
+    (
+        "/yolo",
+        "Toggle mode full-auto: auto-approve edit, shell aman, MCP, & lanjut langkah tanpa tekan y",
+    ),
+    (
+        "/market",
+        "Buka MCP Marketplace (kurasi provider besar + Official MCP Registry) (F7)",
+    ),
+    (
+        "/mcp",
+        "Kelola server MCP terpasang, probe JSON-RPC tools/list, tambah kustom",
+    ),
+    (
+        "/plugins",
+        "Pasang & aktifkan bundle Plugin (MCP + Skills sekaligus) (F8)",
+    ),
+    (
+        "/skills",
+        "Kelola & buat SKILL.md proyek/global untuk konteks sesi (F9)",
+    ),
+    (
+        "/skill ",
+        "Aktifkan cepat satu skill ke sesi, mis. /skill code-review",
+    ),
+    (
+        "/oauth",
+        "Buka Extensions Hub untuk login/kelola koneksi OAuth 2.0 + PKCE",
+    ),
+    (
+        "/sync",
+        "Sinkronkan plugin & MCP aktif dari akun dalangharness.web.id",
+    ),
+    (
+        "/files",
+        "Pilih/cabut file konteks baca & lihat pratinjau payload (F2)",
+    ),
+    (
+        "/review",
+        "Tinjau usulan diff per file (termasuk file baru) & terapkan (F3)",
+    ),
+    (
+        "/undo",
+        "Batalkan batch perubahan diff terakhir secara aman (cek hash)",
+    ),
+    (
+        "/sessions",
+        "Pilih, lanjutkan, atau hapus riwayat sesi proyek (F10)",
+    ),
+    (
+        "/prune ",
+        "Pangkas sesi lama proyek, mis. /prune 10 (sisakan 10 terbaru)",
+    ),
+    ("/model ", "Pindah cepat ke <provider>:<model>"),
+    (
+        "/budget ",
+        "Lihat atau atur anggaran, mis. /budget 1.0 80 (F4)",
+    ),
+    ("/compact", "Padatkan riwayat pesan lama secara eksplisit"),
+    (
+        "/doctor",
+        "Cek kesehatan provider, autentikasi, ekstensi, model, & konteks",
+    ),
+    ("/new", "Mulai sesi baru yang bersih untuk proyek ini"),
+    ("/exit", "Keluar dari Dalang (alias /quit)"),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveView {
+    Chat,
+    Files,
+    Review,
+    Budget,
+    Provider,
+    Extensions,
+    Sessions,
+}
+
+struct InFlightResult {
+    gen_id: u64,
+    result: Result<ProviderResponse, SessionError>,
+}
+
+enum PendingToolApproval {
+    Write(PendingWriteAction),
+    Shell {
+        tool_call_id: String,
+        command: String,
+        timeout_secs: Option<u64>,
+    },
+}
+
+struct ShellCallResult {
+    gen_id: u64,
+    tool_call_id: String,
+    output: String,
+}
+
+struct DiscoveryResult {
+    gen_id: u64,
+    provider_name: String,
+    typed_api_key: Option<String>,
+    result: Result<(String, Vec<DiscoveredModel>), ProviderError>,
+}
+
+struct MarketSearchResult {
+    gen_id: u64,
+    result: Result<Vec<McpMarketplaceEntry>, String>,
+}
+
+struct McpProbeResult {
+    gen_id: u64,
+    server_id: String,
+    server_name: String,
+    result: Result<Vec<McpToolInfo>, String>,
+}
+
+struct McpCallResult {
+    gen_id: u64,
+    server_id: String,
+    tool_name: String,
+    native_tool_call: Option<(String, String)>,
+    result: Result<String, String>,
+}
+
+struct ReadOnlyToolResult {
+    gen_id: u64,
+    items: Vec<(String, String, String)>,
+    granted_paths: Vec<String>,
+    snapshots: Vec<crate::provider::ContextFileSnapshot>,
+}
+
+fn exec_readonly_tool_sync(
+    policy: &mut ContextPolicy,
+    snapshots: &mut Vec<crate::provider::ContextFileSnapshot>,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> String {
+    match tool_name {
+        "list_files" => exec_list_files(policy, args),
+        "read_file" => exec_read_file(policy, snapshots, args),
+        "search_files" => exec_search_files(policy, args),
+        "git_status" => exec_git_status(policy),
+        "git_diff" => exec_git_diff(policy, args),
+        other => format!("Error: tool '{other}' tidak dikenal."),
+    }
+}
+
+struct OAuthLoginResult {
+    gen_id: u64,
+    label: String,
+    install_mcp: Option<McpMarketplaceEntry>,
+    install_plugin_id: Option<String>,
+    result: Result<OAuthTokenRecord, String>,
+}
+
+struct AppState {
+    runner: SessionRunner,
+    store: SessionStore,
+    registry: ProviderRegistry,
+    extensions: ExtensionManager,
+    session_id: Option<i64>,
+    project_id: Option<i64>,
+    view: ActiveView,
+    input: String,
+    input_cursor: usize, // character index in `input`
+    input_history: Vec<String>,
+    history_cursor: Option<usize>,
+    input_draft: Option<String>,
+    queued_prompts: VecDeque<String>,
+    scroll: u16,
+    auto_scroll: bool,
+    show_callout: bool,
+    callout_text: String,
+    status_notice: String,
+    picker: ContextPickerState,
+    review: Option<ReviewPanelState>,
+    undo_stack: Vec<Vec<UndoEntry>>,
+    provider_wizard: ProviderWizardState,
+    ext_view: ExtensionsViewState,
+    sessions_list: Vec<SessionSummary>,
+    sessions_cursor: usize,
+    pending_switch: Option<(SwitchConfirmation, Option<ReasoningEffort>)>,
+    pending_mcp_call: Option<(McpServerConfig, McpToolCallRequest)>,
+    pending_mcp_native_call: Option<(String, String)>,
+    mcp_call_running: bool,
+    auto_approve_edits: bool,
+    auto_approve_all: bool,
+    agent_mode: AgentMode,
+    workspace_file_count: usize,
+    workspace_files: Vec<String>,
+    agent_step_count: usize,
+    pending_tool_queue: VecDeque<ToolCall>,
+    active_tool_calls: Vec<(String, String)>,
+    pending_tool_approval: Option<PendingToolApproval>,
+    approval_armed_at: Option<std::time::Instant>,
+    tool_approval_scroll: u16,
+    pending_continue_steps: bool,
+    readonly_tool_running: Option<String>,
+    shell_call_running: bool,
+    last_usage: Option<RecordedUsage>,
+    budget_view: BudgetView,
+    in_flight: Option<(CancelHandle, Instant)>,
+    in_flight_gen: u64,
+    session_gen: u64,
+    streaming_text: String,
+    discovery_in_flight: Option<CancelHandle>,
+    discovery_gen: u64,
+    oauth_in_flight: Option<CancelHandle>,
+    oauth_gen: u64,
+    market_gen: u64,
+    probe_gen: u64,
+    cached_payload_preview: Option<PayloadPreview>,
+    md_cache: HashMap<u64, (String, Vec<Line<'static>>)>,
+    tick: usize,
+    delta_rx: mpsc::UnboundedReceiver<String>,
+    delta_tx: mpsc::UnboundedSender<String>,
+    result_rx: mpsc::UnboundedReceiver<InFlightResult>,
+    result_tx: mpsc::UnboundedSender<InFlightResult>,
+    discovery_rx: mpsc::UnboundedReceiver<DiscoveryResult>,
+    discovery_tx: mpsc::UnboundedSender<DiscoveryResult>,
+    market_rx: mpsc::UnboundedReceiver<MarketSearchResult>,
+    market_tx: mpsc::UnboundedSender<MarketSearchResult>,
+    probe_rx: mpsc::UnboundedReceiver<McpProbeResult>,
+    probe_tx: mpsc::UnboundedSender<McpProbeResult>,
+    mcp_call_rx: mpsc::UnboundedReceiver<McpCallResult>,
+    mcp_call_tx: mpsc::UnboundedSender<McpCallResult>,
+    shell_call_rx: mpsc::UnboundedReceiver<ShellCallResult>,
+    shell_call_tx: mpsc::UnboundedSender<ShellCallResult>,
+    readonly_tool_rx: mpsc::UnboundedReceiver<ReadOnlyToolResult>,
+    readonly_tool_tx: mpsc::UnboundedSender<ReadOnlyToolResult>,
+    oauth_rx: mpsc::UnboundedReceiver<OAuthLoginResult>,
+    oauth_tx: mpsc::UnboundedSender<OAuthLoginResult>,
+    web_sync_rx: mpsc::UnboundedReceiver<Result<crate::extensions::WebSyncSummary, String>>,
+    web_sync_tx: mpsc::UnboundedSender<Result<crate::extensions::WebSyncSummary, String>>,
+    workspace_files_rx: mpsc::UnboundedReceiver<Vec<String>>,
+    workspace_files_tx: mpsc::UnboundedSender<Vec<String>>,
+    should_quit: bool,
+}
+
+fn format_tool_call_summary(tc: &ToolCall) -> String {
+    let arg_str = match tc.name.as_str() {
+        "list_files" => tc
+            .arguments
+            .get("path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(".")
+            .to_string(),
+        "read_file" | "edit_file" | "write_file" => tc
+            .arguments
+            .get("path")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+            .to_string(),
+        "search_files" => tc
+            .arguments
+            .get("query")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+            .to_string(),
+        "run_command" => {
+            let cmd = tc
+                .arguments
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?");
+            let clipped: String = cmd.chars().take(48).collect();
+            if cmd.chars().count() > 48 {
+                format!("{clipped}...")
+            } else {
+                clipped
+            }
+        }
+        "git_diff" => {
+            let staged = tc
+                .arguments
+                .get("staged")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let path = tc
+                .arguments
+                .get("path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match (staged, path.is_empty()) {
+                (true, true) => "--staged".to_string(),
+                (true, false) => format!("--staged {path}"),
+                (false, true) => String::new(),
+                (false, false) => path.to_string(),
+            }
+        }
+        _ => String::new(),
+    };
+    if arg_str.is_empty() {
+        tc.name.clone()
+    } else {
+        format!("{}({})", tc.name, arg_str)
+    }
+}
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(b, _)| b)
+        .unwrap_or(s.len())
+}
+
+impl AppState {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        mut runner: SessionRunner,
+        store: SessionStore,
+        registry: ProviderRegistry,
+        extensions: ExtensionManager,
+        session_id: Option<i64>,
+        project_id: Option<i64>,
+        auto_approve_edits: bool,
+        auto_approve_all: bool,
+        plan_mode: bool,
+    ) -> Self {
+        if runner.active_effort.is_none() {
+            runner.active_effort = registry.saved_effort(&runner.active_model);
+        }
+        let picker = ContextPickerState::from_policy(&runner.policy);
+        let provider_wizard =
+            ProviderWizardState::open_form(&registry, &runner.active_model.provider);
+        let ext_view = ExtensionsViewState::open(ExtensionsTab::McpMarket);
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+        let (result_tx, result_rx) = mpsc::unbounded_channel();
+        let (discovery_tx, discovery_rx) = mpsc::unbounded_channel();
+        let (market_tx, market_rx) = mpsc::unbounded_channel();
+        let (probe_tx, probe_rx) = mpsc::unbounded_channel();
+        let (mcp_call_tx, mcp_call_rx) = mpsc::unbounded_channel();
+        let (shell_call_tx, shell_call_rx) = mpsc::unbounded_channel();
+        let (readonly_tool_tx, readonly_tool_rx) = mpsc::unbounded_channel();
+        let (oauth_tx, oauth_rx) = mpsc::unbounded_channel();
+        let (web_sync_tx, web_sync_rx) = mpsc::unbounded_channel();
+        let (workspace_files_tx, workspace_files_rx) = mpsc::unbounded_channel();
+        let callout_text = if runner.history.is_empty() {
+            "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /provider · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
+                .to_string()
+        } else {
+            format!(
+                "Melanjutkan sesi terakhir proyek ({} pesan tersimpan). Ketik /sessions (F10) untuk pilih sesi lain, /undo untuk batalkan diff terakhir, atau /new.",
+                runner.history.len()
+            )
+        };
+        let mut state = Self {
+            runner,
+            store,
+            registry,
+            extensions,
+            session_id,
+            project_id,
+            view: ActiveView::Chat,
+            input: String::new(),
+            input_cursor: 0,
+            input_history: Vec::new(),
+            history_cursor: None,
+            input_draft: None,
+            queued_prompts: VecDeque::new(),
+            scroll: 0,
+            auto_scroll: true,
+            show_callout: true,
+            callout_text,
+            status_notice: String::new(),
+            picker,
+            review: None,
+            undo_stack: Vec::new(),
+            provider_wizard,
+            ext_view,
+            sessions_list: Vec::new(),
+            sessions_cursor: 0,
+            pending_switch: None,
+            pending_mcp_call: None,
+            pending_mcp_native_call: None,
+            mcp_call_running: false,
+            auto_approve_edits: auto_approve_edits || auto_approve_all,
+            auto_approve_all,
+            agent_mode: if plan_mode {
+                AgentMode::Plan
+            } else {
+                AgentMode::Build
+            },
+            workspace_file_count: 0,
+            workspace_files: Vec::new(),
+            agent_step_count: 0,
+            pending_tool_queue: VecDeque::new(),
+            active_tool_calls: Vec::new(),
+            pending_tool_approval: None,
+            approval_armed_at: None,
+            tool_approval_scroll: 0,
+            pending_continue_steps: false,
+            readonly_tool_running: None,
+            shell_call_running: false,
+            last_usage: None,
+            budget_view: BudgetView {
+                spent_label: "USD 0.00".into(),
+                budget_label: "Belum diatur".into(),
+                last_request_cost_label: "-".into(),
+                usage_pct: None,
+                alert_level: BudgetAlertLevel::Normal,
+                warning_banner: None,
+                is_incomplete: false,
+            },
+            in_flight: None,
+            in_flight_gen: 0,
+            session_gen: 0,
+            streaming_text: String::new(),
+            discovery_in_flight: None,
+            discovery_gen: 0,
+            oauth_in_flight: None,
+            oauth_gen: 0,
+            market_gen: 0,
+            probe_gen: 0,
+            cached_payload_preview: None,
+            md_cache: HashMap::new(),
+            tick: 0,
+            delta_rx,
+            delta_tx,
+            result_rx,
+            result_tx,
+            discovery_rx,
+            discovery_tx,
+            market_rx,
+            market_tx,
+            probe_rx,
+            probe_tx,
+            mcp_call_rx,
+            mcp_call_tx,
+            shell_call_rx,
+            shell_call_tx,
+            readonly_tool_rx,
+            readonly_tool_tx,
+            oauth_rx,
+            oauth_tx,
+            web_sync_rx,
+            web_sync_tx,
+            workspace_files_rx,
+            workspace_files_tx,
+            should_quit: false,
+        };
+        state.refresh_workspace_files();
+        state.sync_preamble();
+        state.refresh_budget();
+        state
+    }
+
+    fn is_busy(&self) -> bool {
+        self.in_flight.is_some()
+            || self.discovery_in_flight.is_some()
+            || self.oauth_in_flight.is_some()
+            || self.shell_call_running
+            || self.readonly_tool_running.is_some()
+            || self.mcp_call_running
+            || self.ext_view.loading_label.is_some()
+    }
+
+    fn refresh_workspace_files(&self) {
+        let policy = self.runner.policy.clone();
+        let tx = self.workspace_files_tx.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::spawn_blocking(move || {
+                let files = policy.discover_project_files();
+                let _ = tx.send(files);
+            });
+        } else {
+            let _ = tx.send(policy.discover_project_files());
+        }
+    }
+
+    fn sync_preamble(&mut self) {
+        let mut parts = Vec::new();
+        parts.push(build_agent_system_prompt_with_files(
+            &self.runner.policy,
+            self.agent_mode,
+            &self.workspace_files,
+        ));
+        if self.agent_mode == AgentMode::Build {
+            parts.push(SessionRunner::default_proposal_guidance().to_string());
+        }
+        if let Some(ext) = self.extensions.build_system_preamble() {
+            parts.push(ext);
+        }
+        self.runner.system_preamble = Some(parts.join("\n\n"));
+    }
+
+    fn pricing_table(&self) -> PricingTable {
+        let mut table = PricingTable::with_defaults();
+        self.registry.augment_pricing(&mut table);
+        table
+    }
+
+    fn active_effort_label(&self) -> String {
+        if let Some(e) = self.runner.active_effort {
+            return e.as_str().to_string();
+        }
+        if let Some(m) = self.registry.find_model(&self.runner.active_model) {
+            if !m.effort.supports_selectable_effort() {
+                return "fixed".to_string();
+            }
+            if let Some(def) = m.effort.default_level {
+                return format!("auto({def})");
+            }
+        }
+        "auto".to_string()
+    }
+
+    fn matching_slash_commands(&self) -> Vec<(&'static str, &'static str)> {
+        if !self.input.starts_with('/') || self.input.contains('\n') {
+            return Vec::new();
+        }
+        let q = self.input.trim_start();
+        SLASH_COMMANDS
+            .iter()
+            .copied()
+            .filter(|(cmd, _)| cmd.starts_with(q) || q.starts_with(cmd.trim_end()))
+            .collect()
+    }
+
+    fn refresh_budget(&mut self) {
+        let Some(pid) = self.project_id else {
+            return;
+        };
+        let pricing = self.pricing_table();
+        if let Ok(meter) = UsageMeter::new(&self.store, pricing) {
+            if let Ok(summary) = meter.project_summary(pid) {
+                self.budget_view = evaluate_budget_view(&summary, self.last_usage);
+            }
+        }
+    }
+
+    fn open_sessions_view(&mut self) {
+        let root = self.runner.policy.root().to_path_buf();
+        self.sessions_list = self.store.list_sessions(&root).unwrap_or_default();
+        self.sessions_cursor = self
+            .session_id
+            .and_then(|sid| self.sessions_list.iter().position(|s| s.id == sid))
+            .unwrap_or(0);
+        self.view = ActiveView::Sessions;
+    }
+
+    fn start_model_discovery(
+        &mut self,
+        provider_name: String,
+        base_url: String,
+        api_key: String,
+        typed_new_key: bool,
+    ) {
+        if let Some(prev) = self.discovery_in_flight.take() {
+            prev.cancel();
+        }
+        self.discovery_gen = self.discovery_gen.wrapping_add(1);
+        let gen_id = self.discovery_gen;
+        let (handle, mut signal) = cancel_pair();
+        self.discovery_in_flight = Some(handle);
+        self.provider_wizard.stage = ProviderWizardStage::Loading {
+            provider_name: provider_name.clone(),
+            base_url: base_url.clone(),
+        };
+        self.view = ActiveView::Provider;
+
+        let tx = self.discovery_tx.clone();
+        let typed_api_key = if typed_new_key {
+            Some(api_key.clone())
+        } else {
+            None
+        };
+
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                _ = signal.cancelled() => Err(ProviderError::Cancelled),
+                res = discover_openai_models(&base_url, &api_key) => res,
+            };
+            let _ = tx.send(DiscoveryResult {
+                gen_id,
+                provider_name,
+                typed_api_key,
+                result,
+            });
+        });
+    }
+
+    fn open_models_view(&mut self) {
+        let provider = self.runner.active_model.provider.clone();
+        if let Some(entry) = self.registry.get(&provider) {
+            if !entry.models.is_empty() {
+                self.provider_wizard = ProviderWizardState::open_models(
+                    entry.name.clone(),
+                    entry.base_url.clone(),
+                    entry.models.clone(),
+                    Some(&self.runner.active_model.model),
+                    self.runner.active_effort,
+                );
+                self.view = ActiveView::Provider;
+                return;
+            }
+        }
+        if provider != "anthropic" {
+            if let (Some(base_url), Some(api_key)) = (
+                self.registry.provider_base_url(&provider),
+                self.registry.resolve_api_key(&provider),
+            ) {
+                self.provider_wizard = ProviderWizardState::open_form(&self.registry, &provider);
+                self.start_model_discovery(provider, base_url, api_key, false);
+                return;
+            }
+        }
+        self.provider_wizard = ProviderWizardState::open_form(&self.registry, &provider);
+        self.view = ActiveView::Provider;
+    }
+
+    fn apply_selected_model(&mut self, target: ModelRef, effort: Option<ReasoningEffort>) {
+        let adapter = match self.registry.resolve_adapter(&target) {
+            Ok(a) => a,
+            Err(err) => {
+                self.status_notice = format!("Gagal menyiapkan model: {err}");
+                self.view = ActiveView::Chat;
+                return;
+            }
+        };
+
+        if !self.runner.history.is_empty() && target != self.runner.active_model {
+            match prepare_model_switch(&self.runner, target, adapter.as_ref()) {
+                Ok(conf) => {
+                    self.pending_switch = Some((conf, effort));
+                }
+                Err(err) => {
+                    self.status_notice =
+                        format!("Gagal membaca file konteks untuk pindah model: {err}");
+                }
+            }
+            self.view = ActiveView::Chat;
+        } else {
+            self.runner.active_model = target.clone();
+            self.runner.active_effort = effort;
+            self.registry.set_saved_effort(&target, effort);
+            self.registry.set_default_model(&target);
+            let _ = self.store.save_session(&self.runner, self.session_id);
+            self.refresh_budget();
+            let eff_label = self.active_effort_label();
+            self.status_notice = format!("Aktif: {target} (effort: {eff_label})");
+            self.view = ActiveView::Chat;
+        }
+    }
+
+    fn refresh_payload_preview(&mut self) {
+        self.cached_payload_preview =
+            build_payload_preview(&self.runner.policy, &self.runner.active_model).ok();
+    }
+
+    fn push_undo_batch(&mut self, batch: Vec<UndoEntry>) {
+        const MAX_UNDO_STACK: usize = 50;
+        if batch.is_empty() {
+            return;
+        }
+        self.undo_stack.push(batch);
+        if self.undo_stack.len() > MAX_UNDO_STACK {
+            let excess = self.undo_stack.len() - MAX_UNDO_STACK;
+            self.undo_stack.drain(..excess);
+        }
+    }
+
+    fn reset_transient_session_state(&mut self) {
+        if let Some((handle, _)) = self.in_flight.take() {
+            handle.cancel();
+        }
+        self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
+        self.session_gen = self.session_gen.wrapping_add(1);
+        self.readonly_tool_running = None;
+        self.shell_call_running = false;
+        self.mcp_call_running = false;
+        self.active_tool_calls.clear();
+        self.streaming_text.clear();
+        self.pending_tool_queue.clear();
+        self.queued_prompts.clear();
+        self.pending_tool_approval = None;
+        self.pending_mcp_call = None;
+        self.pending_mcp_native_call = None;
+        self.pending_continue_steps = false;
+        self.agent_step_count = 0;
+        self.review = None;
+        self.pending_switch = None;
+        self.undo_stack.clear();
+        self.picker = ContextPickerState::from_policy(&self.runner.policy);
+        self.refresh_payload_preview();
+        self.refresh_budget();
+    }
+
+    fn delete_word_before_cursor(&mut self) {
+        let byte_idx = char_to_byte_idx(&self.input, self.input_cursor);
+        let before = &self.input[..byte_idx];
+        let trimmed_end = before.trim_end();
+        let cut = trimmed_end
+            .rfind(|c: char| c.is_whitespace())
+            .map(|i| i + trimmed_end[i..].chars().next().map_or(0, char::len_utf8))
+            .unwrap_or(0);
+        self.input.replace_range(cut..byte_idx, "");
+        self.input_cursor = self.input[..cut].chars().count();
+    }
+
+    fn start_user_task(&mut self, task: String) {
+        if self.pending_tool_approval.is_some()
+            || self.pending_mcp_call.is_some()
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+        {
+            self.status_notice = "Masih menunggu persetujuan/konfirmasi modal...".into();
+            return;
+        }
+        if self.in_flight.is_some()
+            || self.mcp_call_running
+            || self.shell_call_running
+            || self.readonly_tool_running.is_some()
+        {
+            const MAX_QUEUED_PROMPTS: usize = 8;
+            if self.queued_prompts.len() >= MAX_QUEUED_PROMPTS {
+                self.status_notice = "Antrean prompt penuh (maks 8).".into();
+            } else {
+                self.queued_prompts.push_back(task);
+                self.status_notice = format!(
+                    "Ditambahkan ke antrean ({} prompt menunggu; berjalan otomatis setelah giliran ini).",
+                    self.queued_prompts.len()
+                );
+            }
+            return;
+        }
+        let auto_granted = resolve_at_file_mentions(&task, &mut self.runner.policy);
+        let ctx_paths = self.runner.policy.granted_paths();
+        let saved_task = task.clone();
+        self.runner.history.push_user(task, ctx_paths);
+        self.agent_step_count = 0;
+        self.pending_tool_queue.clear();
+        if !auto_granted.is_empty() {
+            self.status_notice = format!("@file ditambahkan: {}", auto_granted.join(", "));
+        }
+        if !self.dispatch_agent_step() {
+            self.runner.history.messages_mut().pop();
+            if self.input.is_empty() {
+                self.input = saved_task;
+                self.input_cursor = self.input.chars().count();
+            }
+        }
+    }
+
+    fn try_dequeue_next_prompt(&mut self) {
+        if self.in_flight.is_some()
+            || self.pending_tool_approval.is_some()
+            || self.pending_mcp_call.is_some()
+            || self.mcp_call_running
+            || self.shell_call_running
+            || self.readonly_tool_running.is_some()
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+            || self.review.is_some()
+        {
+            return;
+        }
+        if let Some(next_task) = self.queued_prompts.pop_front() {
+            self.start_user_task(next_task);
+        }
+    }
+
+    fn dispatch_agent_step(&mut self) -> bool {
+        if self.in_flight.is_some() {
+            return true;
+        }
+        self.sync_preamble();
+        let adapter = match self.registry.resolve_adapter(&self.runner.active_model) {
+            Ok(a) => a,
+            Err(err) => {
+                self.status_notice = format!("{err}");
+                return false;
+            }
+        };
+        let max_chars = adapter.max_context_chars().max(1);
+        let est_chars = self.runner.history.estimated_chars();
+        if est_chars.saturating_mul(100) >= max_chars.saturating_mul(82)
+            && self.runner.history.len() > 8
+        {
+            let compacted = self.runner.compact_history(6);
+            if compacted > 0 {
+                self.status_notice = format!(
+                    "Auto-compact: {compacted} pesan lama diringkas otomatis agar konteks tetap lega."
+                );
+            }
+        }
+
+        self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
+        let gen_id = self.in_flight_gen;
+        let (handle, mut signal) = cancel_pair();
+        self.in_flight = Some((handle, Instant::now()));
+        self.streaming_text.clear();
+        self.show_callout = false;
+        self.auto_scroll = true;
+
+        let (delta_tx, delta_rx) = mpsc::unbounded_channel();
+        self.delta_tx = delta_tx;
+        self.delta_rx = delta_rx;
+
+        let mut cloned_runner = self.runner.clone();
+        let tx = self.result_tx.clone();
+        let dtx = self.delta_tx.clone();
+        let mut tools = builtin_tool_definitions_for_mode(self.agent_mode);
+        if self.agent_mode == AgentMode::Build {
+            tools.extend(self.extensions.native_mcp_tool_definitions());
+        }
+
+        tokio::spawn(async move {
+            let result = cloned_runner
+                .submit_agent_step_streaming(adapter.as_ref(), tools, &mut signal, dtx)
+                .await;
+            let _ = tx.send(InFlightResult { gen_id, result });
+        });
+        true
+    }
+}
+
+mod keys;
+mod render;
+mod submit;
+mod tools;
+
+pub use keys::run_interactive_tui;
+
+#[cfg(test)]
+mod tests;

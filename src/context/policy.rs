@@ -312,7 +312,7 @@ impl ContextPolicy {
     /// `.gitignore` entries, and escaping symlinks.
     pub fn discover_project_files(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let gitignore = load_root_gitignore(&self.root);
+        let gitignore = load_gitignore_rules(&self.root, "");
         self.walk_dir(&self.root, &gitignore, &mut out);
         out.sort();
         out.dedup();
@@ -364,12 +364,20 @@ impl ContextPolicy {
                 .strip_prefix(&self.root)
                 .map(normalize_rel_path)
                 .unwrap_or_else(|_| name_str.to_string());
-            if is_gitignored(&rel_approx, name_str.as_ref(), is_dir, gitignore) {
+            if is_path_or_ancestor_gitignored(&rel_approx, gitignore) {
                 continue;
             }
             if is_dir {
                 if !is_reparse_point {
-                    self.walk_dir(&path, gitignore, out);
+                    // Nested `.gitignore` files add rules scoped to their own directory.
+                    let child_rules = load_gitignore_rules(&path, &rel_approx);
+                    if child_rules.is_empty() {
+                        self.walk_dir(&path, gitignore, out);
+                    } else {
+                        let mut merged = gitignore.to_vec();
+                        merged.extend(child_rules);
+                        self.walk_dir(&path, &merged, out);
+                    }
                 }
             } else if meta.file_type().is_symlink() || is_reparse_point {
                 if let Ok((_, rel)) = self.validate_candidate(&path) {
@@ -386,15 +394,50 @@ impl ContextPolicy {
     }
 }
 
-fn load_root_gitignore(root: &Path) -> Vec<String> {
-    let Ok(raw) = fs::read_to_string(root.join(".gitignore")) else {
+/// Loads `<dir>/.gitignore` and converts each pattern into a root-relative rule.
+/// `rel_prefix` is the directory's path relative to the project root (empty for root).
+fn load_gitignore_rules(dir: &Path, rel_prefix: &str) -> Vec<String> {
+    let Ok(raw) = fs::read_to_string(dir.join(".gitignore")) else {
         return Vec::new();
     };
-    raw.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(|line| line.replace('\\', "/"))
-        .collect()
+    let mut rules = Vec::new();
+    for line in raw.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (negated, pat) = if let Some(rest) = line.strip_prefix('!') {
+            (true, rest)
+        } else {
+            (false, line)
+        };
+        let pat = pat.replace('\\', "/");
+        if pat.is_empty() {
+            continue;
+        }
+        let scoped = if pat.starts_with('/') {
+            // Anchored to the directory that contains this `.gitignore`.
+            if rel_prefix.is_empty() {
+                pat.clone()
+            } else {
+                format!("{rel_prefix}{pat}")
+            }
+        } else if rel_prefix.is_empty() {
+            pat.clone()
+        } else if pat.contains('/') {
+            // A slash anywhere else also anchors to the `.gitignore`'s directory.
+            format!("{rel_prefix}/{pat}")
+        } else {
+            // Bare names match at any depth below this directory.
+            format!("{rel_prefix}/**/{pat}")
+        };
+        if negated {
+            rules.push(format!("!{scoped}"));
+        } else {
+            rules.push(scoped);
+        }
+    }
+    rules
 }
 
 fn glob_match(pattern: &str, text: &str) -> bool {
@@ -464,6 +507,10 @@ fn is_gitignored(rel_path: &str, name: &str, is_dir: bool, patterns: &[String]) 
                 || pat
                     .strip_suffix("/*")
                     .is_some_and(|dir| rel_path.starts_with(&format!("{dir}/")))
+                || pat.strip_suffix("/**").is_some_and(|base| {
+                    let pfx = format!("{base}/");
+                    rel_path.starts_with(&pfx) || glob_match(&format!("{base}/**/*"), rel_path)
+                })
         } else {
             glob_match(pat, name) || glob_match(pat, rel_path)
         };
@@ -567,6 +614,36 @@ mod tests {
         let files = policy.discover_project_files();
         assert!(files.contains(&"src.rs".to_string()));
         assert!(!files.contains(&"secrets/key.txt".to_string()));
+    }
+
+    #[test]
+    fn nested_gitignore_rules_apply_to_their_subtree() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(".gitignore"), "*.log\n").unwrap();
+        fs::create_dir_all(dir.path().join("packages/web/src")).unwrap();
+        fs::create_dir_all(dir.path().join("packages/web/dist")).unwrap();
+        fs::write(
+            dir.path().join("packages/web/.gitignore"),
+            "dist/\n/generated.txt\n*.snap\n!keep.snap\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("packages/web/src/app.ts"), "export {}").unwrap();
+        fs::write(dir.path().join("packages/web/src/app.log"), "noise").unwrap();
+        fs::write(dir.path().join("packages/web/src/ui.snap"), "noise").unwrap();
+        fs::write(dir.path().join("packages/web/src/keep.snap"), "keep").unwrap();
+        fs::write(dir.path().join("packages/web/generated.txt"), "noise").unwrap();
+        fs::write(dir.path().join("packages/web/dist/bundle.js"), "noise").unwrap();
+        fs::write(dir.path().join("generated.txt"), "root file").unwrap();
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let files = policy.discover_project_files();
+        assert!(files.contains(&"packages/web/src/app.ts".to_string()));
+        assert!(files.contains(&"packages/web/src/keep.snap".to_string()));
+        assert!(files.contains(&"generated.txt".to_string()));
+        assert!(!files.contains(&"packages/web/src/app.log".to_string()));
+        assert!(!files.contains(&"packages/web/src/ui.snap".to_string()));
+        assert!(!files.contains(&"packages/web/generated.txt".to_string()));
+        assert!(!files.contains(&"packages/web/dist/bundle.js".to_string()));
     }
 
     #[test]

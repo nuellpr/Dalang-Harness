@@ -78,6 +78,13 @@ impl SecondaryProvider {
                 guidance: "Atur env ANTHROPIC_API_KEY sebelum mengirim.".to_string(),
             });
         }
+        let base_url = base_url.into();
+        let base_url = base_url.trim().trim_end_matches('/').to_string();
+        if !crate::provider::is_allowed_provider_base_url(&base_url) {
+            return Err(ProviderError::Http(format!(
+                "Base URL penyedia '{base_url}' ditolak: wajib https:// (http:// hanya diizinkan untuk localhost/127.0.0.1)."
+            )));
+        }
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(20))
             .read_timeout(Duration::from_secs(120))
@@ -86,7 +93,7 @@ impl SecondaryProvider {
 
         Ok(Self {
             client,
-            base_url: base_url.into().trim_end_matches('/').to_string(),
+            base_url,
             api_key,
             max_context_chars,
         })

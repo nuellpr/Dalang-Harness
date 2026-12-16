@@ -1001,6 +1001,72 @@ pub async fn verify_web_login_details(base_url: &str, token: &str) -> Result<Web
     })
 }
 
+/// Result of revalidating a cached web session against the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WebLoginCheck {
+    /// Server accepted the token and returned the current user profile.
+    Valid(WebLoginInfo),
+    /// Server explicitly rejected the token (expired/revoked) or the account is not Google-linked.
+    Rejected(String),
+    /// Server could not be reached or returned a transient error (offline grace applies).
+    Unreachable(String),
+}
+
+/// Revalidates a cached CLI token against `GET /api/auth/me` with a short timeout.
+pub async fn check_web_login(base_url: &str, token: &str) -> WebLoginCheck {
+    let base = match validate_web_sync_base_url(base_url) {
+        Ok(base) => base,
+        Err(err) => return WebLoginCheck::Rejected(err),
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+    {
+        Ok(c) => c,
+        Err(err) => return WebLoginCheck::Unreachable(err.to_string()),
+    };
+    let resp = match client
+        .get(format!("{base}/api/auth/me"))
+        .bearer_auth(token.trim())
+        .send()
+        .await
+    {
+        Ok(resp) => resp,
+        Err(err) => return WebLoginCheck::Unreachable(err.to_string()),
+    };
+    let status = resp.status();
+    if matches!(status.as_u16(), 401 | 403) {
+        return WebLoginCheck::Rejected(format!(
+            "Server menolak token sesi (HTTP {}).",
+            status.as_u16()
+        ));
+    }
+    if !status.is_success() {
+        return WebLoginCheck::Unreachable(format!(
+            "Server mengembalikan HTTP {}.",
+            status.as_u16()
+        ));
+    }
+    let body: serde_json::Value = match resp.json().await {
+        Ok(v) => v,
+        Err(err) => return WebLoginCheck::Unreachable(err.to_string()),
+    };
+    let Some(user) = body.get("user").filter(|u| !u.is_null()) else {
+        return WebLoginCheck::Rejected("Token tidak valid atau sesi sudah kedaluwarsa.".into());
+    };
+    let Some(email) = user.get("email").and_then(|e| e.as_str()) else {
+        return WebLoginCheck::Rejected("Token tidak valid atau sesi sudah kedaluwarsa.".into());
+    };
+    let google_linked = user
+        .get("google_linked")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    WebLoginCheck::Valid(WebLoginInfo {
+        email: email.to_string(),
+        google_linked,
+    })
+}
+
 /// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns the account email.
 pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, String> {
     verify_web_login_details(base_url, token)
@@ -1179,8 +1245,6 @@ pub async fn sync_plugins_from_web(
         endpoint: Option<String>,
         #[serde(default)]
         summary: Option<String>,
-        #[serde(default)]
-        oauth_provider: Option<String>,
     }
     #[derive(Deserialize)]
     struct ExportPayload {
@@ -1230,14 +1294,10 @@ pub async fn sync_plugins_from_web(
                     if mgr.is_mcp_installed(&item.id) {
                         summary.skipped.push(item.id);
                     } else {
-                        let oauth_cfg = item.oauth_provider.map(|pid| oauth::OAuthConfig {
-                            provider_id: pid,
-                            authorize_url: None,
-                            token_url: None,
-                            client_id: None,
-                            scopes: Vec::new(),
-                            env_token_var: None,
-                        });
+                        // Security: never inherit `oauth_provider` from the web export payload and
+                        // never auto-enable third-party endpoints. A synced personal MCP stays
+                        // disabled until the user explicitly enables it in /mcp, and it has no
+                        // OAuth binding so stored provider tokens can never be attached to it.
                         mgr.add_custom_mcp(
                             McpServerConfig {
                                 id: item.id.clone(),
@@ -1247,8 +1307,8 @@ pub async fn sync_plugins_from_web(
                                     url: ep.to_string(),
                                 },
                                 required_env: Vec::new(),
-                                oauth: oauth_cfg,
-                                enabled: true,
+                                oauth: None,
+                                enabled: false,
                                 category: "Web Sync".into(),
                                 discovered_tools: Vec::new(),
                             },
@@ -1464,6 +1524,7 @@ mod tests {
                         "kind": "mcp",
                         "personal": true,
                         "endpoint": "https://crm.example.com/mcp",
+                        "oauth_provider": "github",
                         "summary": "CRM internal"
                     }
                 ]
@@ -1491,6 +1552,15 @@ mod tests {
         assert_eq!(summary.installed_mcps, vec!["context7", "custom-crm-a1b2"]);
         assert!(mgr.is_mcp_installed("context7"));
         assert!(mgr.is_mcp_installed("custom-crm-a1b2"));
+        // Synced personal MCP must never inherit oauth_provider from the export payload and
+        // must stay disabled until the user explicitly enables it.
+        let crm = mgr
+            .mcp_servers
+            .iter()
+            .find(|s| s.id == "custom-crm-a1b2")
+            .expect("synced custom MCP should be stored");
+        assert!(crm.oauth.is_none());
+        assert!(!crm.enabled);
     }
 
     #[test]
@@ -1749,5 +1819,62 @@ mod tests {
         );
         mgr.uninstall_plugin("plugin-two").unwrap();
         assert!(!mgr.mcp_servers.iter().any(|s| s.id == "shared-mcp"));
+    }
+
+    #[tokio::test]
+    async fn check_web_login_classifies_valid_rejected_and_unreachable() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/auth/me"))
+            .and(header("authorization", "Bearer tok_ok"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "user": { "id": 1, "name": "Dev", "email": "dev@example.com", "google_linked": true },
+                "installed_count": 0,
+                "google_enabled": true
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/auth/me"))
+            .and(header("authorization", "Bearer tok_revoked"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "error": "Silakan masuk terlebih dahulu."
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/auth/me"))
+            .and(header("authorization", "Bearer tok_unlinked"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "user": { "id": 2, "name": "Dev2", "email": "dev2@example.com", "google_linked": false },
+                "installed_count": 0,
+                "google_enabled": true
+            })))
+            .mount(&server)
+            .await;
+
+        match check_web_login(&server.uri(), "tok_ok").await {
+            WebLoginCheck::Valid(info) => {
+                assert_eq!(info.email, "dev@example.com");
+                assert!(info.google_linked);
+            }
+            other => panic!("expected Valid, got {other:?}"),
+        }
+        match check_web_login(&server.uri(), "tok_revoked").await {
+            WebLoginCheck::Rejected(_) => {}
+            other => panic!("expected Rejected, got {other:?}"),
+        }
+        match check_web_login(&server.uri(), "tok_unlinked").await {
+            WebLoginCheck::Valid(info) => assert!(!info.google_linked),
+            other => panic!("expected Valid(unlinked), got {other:?}"),
+        }
+        // Closed loopback port => Unreachable (offline grace).
+        match check_web_login("http://127.0.0.1:9", "tok_ok").await {
+            WebLoginCheck::Unreachable(_) => {}
+            other => panic!("expected Unreachable, got {other:?}"),
+        }
     }
 }

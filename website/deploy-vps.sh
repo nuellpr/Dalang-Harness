@@ -28,6 +28,13 @@ cp -f "${SCRIPT_DIR}/styles.css" "${WEB_ROOT}/styles.css"
 cp -f "${SCRIPT_DIR}/app.js" "${WEB_ROOT}/app.js"
 cp -f "${SCRIPT_DIR}/auth.js" "${WEB_ROOT}/auth.js"
 cp -f "${SCRIPT_DIR}/plugins.js" "${WEB_ROOT}/plugins.js"
+cp -f "${SCRIPT_DIR}/theme.js" "${WEB_ROOT}/theme.js"
+cp -f "${SCRIPT_DIR}/site.js" "${WEB_ROOT}/site.js"
+cp -f "${SCRIPT_DIR}/docs.html" "${WEB_ROOT}/docs.html"
+cp -f "${SCRIPT_DIR}/robots.txt" "${WEB_ROOT}/robots.txt"
+cp -f "${SCRIPT_DIR}/sitemap.xml" "${WEB_ROOT}/sitemap.xml"
+cp -f "${SCRIPT_DIR}/llms.txt" "${WEB_ROOT}/llms.txt"
+cp -f "${SCRIPT_DIR}/site.webmanifest" "${WEB_ROOT}/site.webmanifest"
 cp -rf "${SCRIPT_DIR}/assets/." "${WEB_ROOT}/assets/"
 chown -R root:www-data "${WEB_ROOT}"
 find "${WEB_ROOT}" -type d -exec chmod 755 {} +
@@ -39,9 +46,10 @@ if ! id -u dalang-api >/dev/null 2>&1; then
 fi
 mkdir -p "${API_DIR}" /var/lib/dalang-web
 cp -f "${SCRIPT_DIR}/backend/server.py" "${API_DIR}/server.py"
+cp -f "${SCRIPT_DIR}/backend/curated_catalog.json" "${API_DIR}/curated_catalog.json"
 chown -R root:www-data "${API_DIR}"
 chmod 755 "${API_DIR}"
-chmod 644 "${API_DIR}/server.py"
+chmod 644 "${API_DIR}/server.py" "${API_DIR}/curated_catalog.json"
 chown -R dalang-api:dalang-api /var/lib/dalang-web
 chmod 750 /var/lib/dalang-web
 cp -f "${SCRIPT_DIR}/backend/dalang-api.service" /etc/systemd/system/dalang-api.service
@@ -62,6 +70,8 @@ CERT_PRIVKEY="/etc/letsencrypt/live/dalangharness.web.id/privkey.pem"
 if [[ -f "${CERT_FULLCHAIN}" && -f "${CERT_PRIVKEY}" ]]; then
   echo "    Sertifikat TLS Let's Encrypt terdeteksi; mempertahankan konfigurasi HTTPS + redirect 301."
   cat > "${NGINX_SITE}" <<EOF
+limit_req_zone \$binary_remote_addr zone=dalang_api:10m rate=30r/m;
+
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
@@ -87,9 +97,10 @@ server {
     add_header X-Content-Type-Options "nosniff" always;
     add_header X-Frame-Options "DENY" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self';" always;
+    add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self';" always;
 
     location /api/ {
+        limit_req zone=dalang_api burst=20 nodelay;
         proxy_pass http://127.0.0.1:8787;
         proxy_http_version 1.1;
         proxy_set_header Host \$host;
@@ -105,7 +116,7 @@ server {
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self';" always;
+        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.github.com; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self';" always;
     }
 
     location = /plugins {

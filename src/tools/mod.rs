@@ -284,25 +284,65 @@ fn is_dangerous_delete_target(raw: &str) -> bool {
         .strip_prefix("-path:")
         .or_else(|| raw.strip_prefix("-literalpath:"))
         .unwrap_or(raw)
-        .trim_matches(['"', '\'']);
-    if matches!(
-        arg,
-        "/" | "/*"
-            | "~"
-            | "~/"
-            | "~/*"
-            | "$home"
-            | "$home/"
-            | "$home/*"
-            | "$env:systemdrive"
-            | "$env:systemdrive\\"
-    ) {
+        .trim_matches(['"', '\''])
+        .trim()
+        .to_ascii_lowercase();
+    if arg.is_empty() {
+        return false;
+    }
+    // Normalize trailing separators and "/." so variants like "//", "/./", "~//" are caught.
+    let mut norm = arg.as_str();
+    loop {
+        let next = norm.trim_end_matches(['/', '\\']);
+        let next = next
+            .strip_suffix("/.")
+            .or_else(|| next.strip_suffix("\\."))
+            .unwrap_or(next);
+        if next == norm {
+            break;
+        }
+        norm = next;
+    }
+    if norm.is_empty() {
+        // Original argument was "/", "///", "\\", etc.
         return true;
     }
-    let bytes = arg.as_bytes();
+    if matches!(norm, "*" | ".*" | "." | "..") {
+        return true;
+    }
+    const HOME_VARS: [&str; 6] = [
+        "~",
+        "$home",
+        "${home}",
+        "$userprofile",
+        "${userprofile}",
+        "%userprofile%",
+    ];
+    const ROOT_VARS: [&str; 6] = [
+        "$env:systemdrive",
+        "${env:systemdrive}",
+        "%systemdrive%",
+        "$home",
+        "${home}",
+        "~",
+    ];
+    if matches!(norm, "/*" | "\\*" | "../*" | "..\\*" | "./*" | ".\\*") {
+        return true;
+    }
+    if HOME_VARS.contains(&norm) || ROOT_VARS.contains(&norm) {
+        return true;
+    }
+    for prefix in HOME_VARS {
+        if let Some(rest) = norm.strip_prefix(prefix) {
+            if matches!(rest, "" | "/" | "\\" | "/*" | "\\*" | "/." | "\\.") {
+                return true;
+            }
+        }
+    }
+    let bytes = norm.as_bytes();
     if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        let rest = &arg[2..];
-        if matches!(rest, "" | "\\" | "\\*" | "/" | "/*") {
+        let rest = &norm[2..];
+        if matches!(rest, "" | "/" | "\\" | "/*" | "\\*" | "/." | "\\.") {
             return true;
         }
     }
@@ -593,6 +633,51 @@ fn assess_shell_command_depth(command: &str, depth: u8) -> CommandSafetyVerdict 
                     }
                 }
             }
+        }
+
+        // Indirect execution: inspect `eval` payloads and `xargs` command tails recursively.
+        if depth < 2 && matches!(cmd, "eval" | "xargs") && !args.is_empty() {
+            let joined = args
+                .iter()
+                .filter(|a| !a.starts_with('-'))
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !joined.trim().is_empty() {
+                match assess_shell_command_depth(&joined, depth + 1) {
+                    CommandSafetyVerdict::Block(r) => return CommandSafetyVerdict::Block(r),
+                    CommandSafetyVerdict::Warn(r) => warn_reason = Some(r),
+                    CommandSafetyVerdict::Allow => {}
+                }
+            }
+        }
+
+        if cmd == "find" && args.iter().any(|a| a == "-delete") {
+            let root_target = args.iter().any(|a| {
+                let t = a.trim_matches(['"', '\'']);
+                matches!(
+                    t,
+                    "/" | "/*"
+                        | "~"
+                        | "~/"
+                        | "~/*"
+                        | "$home"
+                        | "$home/"
+                        | "$home/*"
+                        | "${home}"
+                        | "${home}/"
+                        | "${home}/*"
+                ) || (t.len() >= 3
+                    && t.as_bytes()[0].is_ascii_alphabetic()
+                    && t.as_bytes()[1] == b':'
+                    && matches!(&t[2..], "" | "\\" | "/" | "\\*" | "/*"))
+            });
+            if root_target {
+                return CommandSafetyVerdict::Block(
+                    "penghapusan rekursif pada root/home/drive sistem",
+                );
+            }
+            warn_reason = Some("penghapusan massal file via find -delete");
         }
 
         if cmd == "git" {
@@ -1575,9 +1660,9 @@ pub async fn exec_run_command(root: &Path, args: &Value) -> String {
     for key in SCRUBBED_PROVIDER_ENV_VARS {
         cmd.env_remove(key);
     }
-    for (k, _) in std::env::vars() {
-        let upper = k.to_ascii_uppercase();
-        if is_scrubbed_dynamic_env(&k) || upper.starts_with("GIT_") {
+    for (k, _) in std::env::vars_os() {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if is_scrubbed_dynamic_env(&k.to_string_lossy()) || upper.starts_with("GIT_") {
             cmd.env_remove(&k);
         }
     }
@@ -1731,9 +1816,9 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
     for key in SCRUBBED_PROVIDER_ENV_VARS {
         cmd.env_remove(key);
     }
-    for (k, _) in std::env::vars() {
-        let upper = k.to_ascii_uppercase();
-        if is_scrubbed_dynamic_env(&k) || upper.starts_with("GIT_") {
+    for (k, _) in std::env::vars_os() {
+        let upper = k.to_string_lossy().to_ascii_uppercase();
+        if is_scrubbed_dynamic_env(&k.to_string_lossy()) || upper.starts_with("GIT_") {
             cmd.env_remove(&k);
         }
     }
@@ -2037,6 +2122,30 @@ mod tests {
             assess_shell_command("dd if=/dev/zero of=/dev/sda"),
             CommandSafetyVerdict::Block(_)
         ));
+        assert!(matches!(
+            assess_shell_command("rm -rf ${HOME}"),
+            CommandSafetyVerdict::Block(_)
+        ));
+        assert!(matches!(
+            assess_shell_command("rm -rf ./*"),
+            CommandSafetyVerdict::Block(_)
+        ));
+        assert!(matches!(
+            assess_shell_command("eval \"rm -rf /\""),
+            CommandSafetyVerdict::Block(_)
+        ));
+        assert!(matches!(
+            assess_shell_command("find / -delete"),
+            CommandSafetyVerdict::Block(_)
+        ));
+        assert!(matches!(
+            assess_shell_command("find . -name '*.tmp' -delete"),
+            CommandSafetyVerdict::Warn(_)
+        ));
+        assert_eq!(
+            assess_shell_command("rm -rf ./dist"),
+            CommandSafetyVerdict::Allow
+        );
         assert!(matches!(
             assess_shell_command("git push --force"),
             CommandSafetyVerdict::Warn(_)
