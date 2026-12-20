@@ -425,7 +425,7 @@ GITHUB_TOKEN=<token> python3 scripts/review_metrics.py \
 
 ### C. Kolektor metrik (baseline)
 
-Jalankan kolektor setiap bulan dan tempel/lampirkan outputnya ke catatan review bulanan. Baseline pertama disimpan di `docs/review-metrics-baseline.md` (dibuat 2026-12-20, PR merged sejak 2026-12-01: 17 total — 7 human, 10 Dependabot).
+Jalankan kolektor setiap bulan dan tempel/lampirkan outputnya ke catatan review bulanan. Baseline pertama disimpan di `docs/review-metrics-baseline.md` (diperbarui 2026-12-20, PR merged sejak 2026-12-01: 20 total — 9 human, 11 Dependabot).
 
 Sorotan baseline dan implikasinya:
 
@@ -433,8 +433,8 @@ Sorotan baseline dan implikasinya:
 | :--- | :---: | :--- |
 | Review coverage (PR human) | 0% | Belum ada PR dengan approval non-author sebelum merge → adopsi aturan approval + routing `CODEOWNERS`. |
 | Review depth (komentar / 100 baris) | 0,0 | Nol komentar review human tercatat → checklist dan tag severity dibutuhkan agar review substantif. |
-| Security review compliance | 0% (5 PR sensitif) | Perubahan sensitif keamanan di-merge tanpa sign-off tercatat → tegakkan `security:hold` dan Checklist Security. |
-| PR size (median / porsi > 400 baris) | 771 baris / 66,7% | PR terlalu besar untuk review efektif → pecah pekerjaan; pakai `size:exception` hanya bila terjustifikasi. |
+| Security review compliance | 0% (7 PR sensitif) | Perubahan sensitif keamanan di-merge tanpa sign-off tercatat → tegakkan `security:hold` dan Checklist Security. |
+| PR size (median / porsi > 400 baris) | 1.260 baris / 75,0% | PR terlalu besar untuk review efektif → pecah pekerjaan; pakai `size:exception` hanya bila terjustifikasi. |
 | CI green saat merge | 100% | Baseline otomasi solid; review manusia bisa fokus pada semantik. |
 | Dependabot latency | 0,0 hari | PR dependensi di-merge cepat; pertahankan ≤ 3 hari kerja. |
 
