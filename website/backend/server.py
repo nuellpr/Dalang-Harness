@@ -46,12 +46,39 @@ OAUTH_STATE_TTL_SECS = 60 * 10  # 10 minutes
 CLI_CODE_TTL_SECS = 120
 MAX_BODY_BYTES = 64 * 1024
 
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 OTP_CODE_RE = re.compile(r"^\d{6}$")
 CLI_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 # Server-side pepper for OTP hashes (set DALANG_OTP_PEPPER in production so hashes survive restarts).
 OTP_PEPPER = os.environ.get("DALANG_OTP_PEPPER", "").strip().encode("utf-8") or secrets.token_bytes(32)
+
+
+def is_valid_email(email: str) -> bool:
+    """Linear-time email validation.
+
+    Replaces the former backtracking-prone regex (`^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$`) which was
+    flagged as polynomial ReDoS (CWE-1333) on user-controlled input.
+    """
+    if not email or len(email) > 254 or any(ch.isspace() for ch in email):
+        return False
+    if email.count("@") != 1:
+        return False
+    local, _, domain = email.partition("@")
+    if not local or not domain or len(local) > 64 or len(domain) > 253:
+        return False
+    if local.startswith(".") or local.endswith(".") or ".." in local:
+        return False
+    labels = domain.split(".")
+    if len(labels) < 2:
+        return False
+    for label in labels:
+        if not label or len(label) > 63:
+            return False
+        if label.startswith("-") or label.endswith("-"):
+            return False
+        if not all(ch.isalnum() or ch == "-" for ch in label):
+            return False
+    return len(labels[-1]) >= 2
 
 # Curated catalog mirroring Dalang's Rust extensions (plugins.rs, mcp.rs, skills.rs)
 CATALOG_PATH = Path(__file__).resolve().parent / "curated_catalog.json"
@@ -546,8 +573,13 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_redirect(self, location: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
+        # Defense-in-depth against HTTP response splitting (CWE-113): never emit CR/LF in the
+        # Location header, regardless of how `location` was constructed by the caller.
+        safe_location = location.replace("\r", "").replace("\n", "")
+        if not safe_location:
+            safe_location = "/plugins"
         self.send_response(302)
-        self.send_header("Location", location)
+        self.send_header("Location", safe_location)
         self.send_header("Cache-Control", "no-store")
         if extra_headers:
             for k, v in extra_headers:
@@ -944,7 +976,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 email = str(profile.get("email", "")).strip().lower()
                 email_verified = bool(profile.get("email_verified", False))
                 name = str(profile.get("name") or email.split("@")[0] or "Pengguna Google").strip()[:60]
-                if not sub or not EMAIL_RE.match(email) or not email_verified:
+                if not sub or not is_valid_email(email) or not email_verified:
                     _fail_google_redirect("google_email_unverified")
                     return
 
@@ -1156,7 +1188,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if len(name) < 2 or len(name) > 60:
                     self._send_json(400, {"error": "Nama harus 2–60 karakter."})
                     return
-                if not EMAIL_RE.match(email) or len(email) > 120:
+                if not is_valid_email(email) or len(email) > 120:
                     self._send_json(400, {"error": "Format email tidak valid."})
                     return
                 if len(password) < 8 or len(password) > 128:
@@ -1428,7 +1460,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
                 started_at = time.monotonic()
                 email = str(data.get("email", "")).strip().lower()
-                if not EMAIL_RE.match(email):
+                if not is_valid_email(email):
                     self._send_json(400, {"error": "Format email tidak valid."})
                     return
                 row = conn.execute(
