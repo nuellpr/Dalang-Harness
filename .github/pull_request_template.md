@@ -1,78 +1,78 @@
-## What & Why
+## Apa & Mengapa
 
-<!-- What does this PR change and why? Link the issue or audit finding (e.g. M-1, L-4). -->
+<!-- Apa yang diubah PR ini dan mengapa? Tautkan issue atau temuan audit (mis. M-1, L-4). -->
 
 - 
 - 
 
-## Type
+## Tipe
 
-- [ ] `feat` — new behaviour
-- [ ] `fix` — bug fix
-- [ ] `refactor` — behaviour-preserving
-- [ ] `docs` — documentation only
-- [ ] `build` / `chore` — dependencies, CI, tooling
-- [ ] `hotfix` — production incident (link: )
+- [ ] `feat` — perilaku baru
+- [ ] `fix` — perbaikan bug
+- [ ] `refactor` — behaviour-preserving (tanpa perubahan perilaku)
+- [ ] `docs` — dokumentasi saja
+- [ ] `build` / `chore` — dependensi, CI, tooling
+- [ ] `hotfix` — insiden produksi (tautan: )
 
-## Risk & Security Note
+## Catatan Risiko & Keamanan
 
-<!-- Required for security-sensitive paths (see CODE_REVIEW.md §2.2): trust boundary touched, threat considered, why it is safe. -->
+<!-- Wajib untuk path sensitif keamanan (lihat CODE_REVIEW.md §2.2): trust boundary yang disentuh, ancaman yang dipertimbangkan, mengapa aman. -->
 
-- Trust boundary / sensitive paths touched:
-- Risk level: low / medium / high
-- Rollback plan (if user-visible or data-touching):
+- Trust boundary / path sensitif yang disentuh:
+- Level risiko: rendah / sedang / tinggi
+- Rencana rollback (jika menyentuh data atau terlihat pengguna):
 
-## Test Evidence
+## Bukti Tes
 
-<!-- Commands run and results. Paste key output or describe new tests. -->
+<!-- Perintah yang dijalankan dan hasilnya. Tempel output kunci atau jelaskan tes baru. -->
 
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --locked --all-targets -- -D warnings`
-- [ ] `cargo test --locked --all-targets` — result:
-- [ ] `python3 website/backend/test_server.py` (if Web API touched)
-- [ ] `node --check website/*.js` + `bash -n install.sh website/deploy-vps.sh` (if JS/shell touched)
-- Manual verification:
+- [ ] `cargo test --locked --all-targets` — hasil:
+- [ ] `python3 website/backend/test_server.py` (jika Web API tersentuh)
+- [ ] `node --check website/*.js` + `bash -n install.sh website/deploy-vps.sh` (jika JS/shell tersentuh)
+- Verifikasi manual:
 
-## Author Self-Review (required before requesting review)
+## Self-Review Penulis (wajib sebelum meminta review)
 
-- [ ] Diff read end-to-end; no debug code, no secrets, no unrelated files
-- [ ] Single-purpose and within size guidance (≤ 400 lines, or labelled `size:exception` with reason)
-- [ ] Tests added/updated for every behaviour change; regression test for bug fixes
-- [ ] Docs updated where user-visible behaviour/flags/env/endpoints changed
-- [ ] PR title follows conventional commits
+- [ ] Diff dibaca ujung-ke-ujung; tanpa kode debug, tanpa rahasia, tanpa file tak terkait
+- [ ] Satu tujuan dan sesuai panduan ukuran (≤ 400 baris, atau berlabel `size:exception` dengan alasan)
+- [ ] Tes ditambah/diperbarui untuk setiap perubahan perilaku; tes regresi untuk bug fix
+- [ ] Docs diperbarui bila perilaku/flag/env/endpoint yang terlihat pengguna berubah
+- [ ] Judul PR mengikuti conventional commits
 
-## Review Checklists (reviewer completes; mark N/A with reason)
+## Checklist Review (diisi reviewer; tandai N/A dengan alasan)
 
-### Correctness
-- [ ] Implements the stated intent, nothing extra
-- [ ] Edge cases handled (empty/None/zero/Unicode/long/duplicate/re-entrant)
-- [ ] Errors surfaced, no silent partial failures; state cleaned up on all paths
-- [ ] CLI ⇄ TUI parity for shared rules (approval, budget, plan mode, tool queue)
-- [ ] Tests assert behaviour and would fail without the fix
+### Correctness (Kebenaran)
+- [ ] Mengimplementasikan intent yang dinyatakan, tidak lebih
+- [ ] Edge case tertangani (kosong/None/nol/Unicode/panjang/duplikat/re-entrant)
+- [ ] Error dilaporkan, tanpa kegagalan parsial senyap; state dibersihkan di semua jalur
+- [ ] Paritas CLI ⇄ TUI untuk aturan bersama (approval, budget, plan mode, antrean tool)
+- [ ] Tes menguji perilaku dan akan gagal tanpa perbaikan
 
-### Readability & Maintainability
-- [ ] Names describe intent; functions focused; comments explain why
-- [ ] No duplicated logic where a shared helper exists; code in the right module
-- [ ] Backward compatibility of APIs/persisted formats/migrations
-- [ ] No panics/unwraps on user- or model-controlled data
+### Readability & Maintainability (Keterbacaan & Pemeliharaan)
+- [ ] Nama mendeskripsikan maksud; fungsi terfokus; komentar menjelaskan mengapa
+- [ ] Tidak ada duplikasi logika di mana helper bersama sudah ada; kode di modul yang tepat
+- [ ] Kompatibilitas ke belakang API/format persisten/migrasi
+- [ ] Tanpa panic/unwrap pada data yang dikendalikan user atau model
 
-### Security (required for sensitive paths)
-- [ ] Workspace containment, traversal/symlink/ADS checks, sensitive-file policy intact
-- [ ] Secrets never logged, never in errors/args/URLs; `Debug` redacts tokens
-- [ ] Auth/OTP/session/CSRF/rate-limit/enumeration controls intact (`server.py`)
-- [ ] OAuth/MCP URL, token binding, env scrubbing, size/time caps intact
-- [ ] Shell guard & approval flow intact; terminal output sanitized
-- [ ] Untrusted input validated/escaped; CSP-safe DOM; negative tests added
-- [ ] If a control is weakened: documented in `SECURITY.md` and accepted by maintainer
+### Security (Keamanan — wajib untuk path sensitif)
+- [ ] Containment workspace, cek traversal/symlink/ADS, kebijakan file sensitif tetap utuh
+- [ ] Rahasia tidak pernah di-log, tidak di error/argumen/URL; `Debug` meredaksi token
+- [ ] Kontrol auth/OTP/sesi/CSRF/rate-limit/enumerasi utuh (`server.py`)
+- [ ] URL OAuth/MCP, binding token, scrub env, batas ukuran/waktu tetap utuh
+- [ ] Shell guard & alur approval utuh; output terminal disanitasi
+- [ ] Input tidak tepercaya divalidasi/di-escape; DOM aman CSP; negative test ditambahkan
+- [ ] Jika kontrol melemah: terdokumentasi di `SECURITY.md` dan diterima maintainer
 
-### Performance
-- [ ] No blocking I/O or heavy CPU on async runtime / UI thread
-- [ ] Buffers, caches, channels, histories bounded; timeouts and body caps present
-- [ ] Hot paths avoid needless allocation/clone; DB queries bounded/indexed
+### Performance (Performa)
+- [ ] Tanpa I/O blocking atau CPU berat di async runtime / UI thread
+- [ ] Buffer, cache, channel, riwayat dibatasi; timeout dan batas body ada
+- [ ] Hot path menghindari alokasi/clone yang tidak perlu; query DB terbatas/berindeks
 
-## Reviewer Decision
+## Keputusan Reviewer
 
-- [ ] Approved — all criteria in `CODE_REVIEW.md` §6 met
-- [ ] Changes requested — see comments tagged `[blocker]` / `[major]` / `[minor]` / `[nit]` / `[question]`
+- [ ] Approved — semua kriteria `CODE_REVIEW.md` §7 terpenuhi
+- [ ] Changes requested — lihat komentar bertag `[blocker]` / `[major]` / `[minor]` / `[nit]` / `[question]`
 
-<!-- Severity tags: [blocker] must fix; [major] fix or defer with linked issue + maintainer agreement; [minor] should fix; [nit] optional; [question] needs an answer; [teach] non-blocking growth note (pattern + reference) — required at least once on non-trivial PRs; [praise] call out good work. -->
+<!-- Tag severity: [blocker] wajib diperbaiki; [major] perbaiki atau tunda dengan issue tertaut + persetujuan maintainer; [minor] sebaiknya diperbaiki; [nit] opsional; [question] butuh jawaban; [teach] catatan pertumbuhan non-blocking (pola + referensi) — wajib minimal sekali di PR non-trivial; [praise] apresiasi kerja bagus. -->
