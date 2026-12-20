@@ -331,6 +331,19 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     lines.push(row("Ctrl+P", "Command palette (cari & jalankan perintah)"));
     lines.push(row("Enter", "Kirim · Alt/Shift+Enter baris baru"));
     lines.push(row("↑ / ↓", "Riwayat input"));
+    lines.push(row(
+        "PgUp / PgDn",
+        "Gulir transcript 10 baris (tetap bisa saat agen berjalan)",
+    ));
+    lines.push(row("Shift+↑ / ↓", "Gulir transcript 3 baris"));
+    lines.push(row(
+        "Ctrl+Home / End",
+        "Lompat ke atas / bawah transcript (ikuti output)",
+    ));
+    lines.push(row(
+        "Roda mouse",
+        "Gulir transcript (PgDn/End untuk ikuti lagi)",
+    ));
     lines.push(row("Esc", "Tutup overlay / batalkan permintaan"));
     lines.push(row("Ctrl+C", "Batalkan tool berjalan (kosong = keluar)"));
     lines.push(row("Ctrl+W / Ctrl+U", "Hapus kata / seluruh input"));
@@ -346,6 +359,10 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     lines.push(row("F8 /plugins", "Plugin Suite"));
     lines.push(row("F9 /skills", "Skills & Extensions Hub"));
     lines.push(row("F10 /sessions", "Riwayat sesi proyek"));
+    lines.push(row(
+        "F11 /monitor",
+        "Panel pemantauan agen real-time (main, subagent, worker)",
+    ));
     lines.push(Line::from(""));
 
     lines.push(heading("PERINTAH BAWAAN"));

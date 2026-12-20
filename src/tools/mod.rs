@@ -759,6 +759,8 @@ pub enum ToolKind {
     ReadOnly,
     Write,
     Shell,
+    /// Spawns a bounded read-only subagent (e.g. `delegate_task`).
+    Agent,
     Unknown,
 }
 
@@ -814,6 +816,7 @@ pub fn classify_tool(name: &str) -> ToolKind {
         }
         "edit_file" | "write_file" => ToolKind::Write,
         "run_command" => ToolKind::Shell,
+        "delegate_task" => ToolKind::Agent,
         _ => ToolKind::Unknown,
     }
 }
@@ -916,6 +919,19 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 }
             }),
         },
+        ToolDefinition {
+            name: "delegate_task".into(),
+            description: "Delegate a focused, read-only research task to a subagent with its own bounded tool loop (list_files, read_file, search_files, git_status, git_diff). Returns the subagent's final summary. Use it to explore large areas of the codebase or investigate several questions without bloating the main conversation context. The subagent cannot edit files or run shell commands.".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "task": { "type": "string", "description": "Clear, self-contained research task with the question to answer and what evidence to include." },
+                    "label": { "type": "string", "description": "Optional short label shown in the Agent Monitor (e.g. 'audit-auth', 'cari-parser')." },
+                    "max_steps": { "type": "integer", "description": "Optional maximum model/tool steps for the subagent (1..=12, default 6)." }
+                },
+                "required": ["task"]
+            }),
+        },
     ]
 }
 
@@ -925,8 +941,35 @@ pub fn builtin_tool_definitions_for_mode(mode: AgentMode) -> Vec<ToolDefinition>
         AgentMode::Build => all,
         AgentMode::Plan => all
             .into_iter()
-            .filter(|t| matches!(classify_tool(&t.name), ToolKind::ReadOnly))
+            .filter(|t| matches!(classify_tool(&t.name), ToolKind::ReadOnly | ToolKind::Agent))
             .collect(),
+    }
+}
+
+/// Tool definitions available to read-only research subagents (never includes `delegate_task`,
+/// so subagents cannot recurse, and never includes write/shell tools).
+pub fn readonly_research_tool_definitions() -> Vec<ToolDefinition> {
+    builtin_tool_definitions()
+        .into_iter()
+        .filter(|t| matches!(classify_tool(&t.name), ToolKind::ReadOnly))
+        .collect()
+}
+
+/// Executes one read-only built-in tool synchronously (shared by the TUI worker pool, the CLI
+/// loop and read-only subagents). Returns a human-readable result string, never panics.
+pub fn exec_readonly_tool(
+    policy: &mut ContextPolicy,
+    snapshots: &mut Vec<ContextFileSnapshot>,
+    tool_name: &str,
+    args: &Value,
+) -> String {
+    match tool_name {
+        "list_files" => exec_list_files(policy, args),
+        "read_file" => exec_read_file(policy, snapshots, args),
+        "search_files" => exec_search_files(policy, args),
+        "git_status" => exec_git_status(policy),
+        "git_diff" => exec_git_diff(policy, args),
+        other => format!("Error: tool '{other}' tidak dikenal."),
     }
 }
 
@@ -2244,12 +2287,16 @@ mod tests {
         assert!(names.contains(&"search_files"));
         assert!(names.contains(&"git_status"));
         assert!(names.contains(&"git_diff"));
+        assert!(names.contains(&"delegate_task"));
         assert!(!names.contains(&"edit_file"));
         assert!(!names.contains(&"write_file"));
         assert!(!names.contains(&"run_command"));
 
         let build_tools = builtin_tool_definitions_for_mode(AgentMode::Build);
-        assert_eq!(build_tools.len(), 8);
+        assert_eq!(build_tools.len(), 9);
+        let research = readonly_research_tool_definitions();
+        assert_eq!(research.len(), 5);
+        assert!(research.iter().all(|t| t.name != "delegate_task"));
 
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("AGENTS.md"), "Selalu jalankan cargo test.").unwrap();

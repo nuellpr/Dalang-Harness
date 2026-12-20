@@ -118,6 +118,11 @@ impl ExtensionManager {
             .map(|h| PathBuf::from(h).join(".dalang"))
     }
 
+    /// Directory backing this manager's config files (may be empty in tests/in-memory setups).
+    pub fn config_dir(&self) -> &Path {
+        &self.config_dir
+    }
+
     pub fn load_default(project_root: Option<&Path>) -> Self {
         let config_dir = Self::default_config_dir().unwrap_or_default();
         let mut extra_skill_roots = Vec::new();
@@ -772,11 +777,7 @@ impl ExtensionManager {
     }
 }
 
-pub(crate) fn atomic_write_file(
-    path: &Path,
-    bytes: &[u8],
-    secret_mode: bool,
-) -> std::io::Result<()> {
+pub fn atomic_write_file(path: &Path, bytes: &[u8], secret_mode: bool) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,

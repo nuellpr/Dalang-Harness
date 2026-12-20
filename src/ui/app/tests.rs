@@ -922,3 +922,241 @@ fn chat_history_render_cache_refreshes_when_history_changes() {
         Some(state.runner.history.len())
     );
 }
+
+#[test]
+fn transcript_scrolls_while_agent_runs_and_resumes_follow_at_bottom() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.show_callout = false;
+    for i in 0..40 {
+        state
+            .runner
+            .history
+            .push_user(format!("pesan panjang {i} untuk memenuhi layar"), vec![]);
+    }
+    let backend = ratatui::backend::TestBackend::new(90, 20);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    assert!(state.last_max_scroll > 0);
+    assert!(state.auto_scroll);
+    assert_eq!(state.scroll, state.last_max_scroll);
+
+    // Agent starts streaming while the user scrolls up: the viewport must stay put and keep
+    // showing earlier text even as new output arrives and tool steps complete.
+    let (handle, _sig) = cancel_pair();
+    state.in_flight = Some((handle, Instant::now()));
+    state.streaming_text = "respons streaming yang sangat panjang ".repeat(20);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let bottom_before = state.last_max_scroll;
+    assert!(bottom_before > 0);
+
+    state.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(!state.auto_scroll);
+    let scroll_after_pgup = state.scroll;
+    assert!(scroll_after_pgup < bottom_before);
+
+    // More output arrives (deltas + an appended tool result) — scroll position must not jump.
+    state.streaming_text.push_str(&" token-baru".repeat(40));
+    state
+        .runner
+        .history
+        .push(crate::provider::Message::tool_result(
+            "t1",
+            "read_file",
+            "hasil tool",
+        ));
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    assert!(!state.auto_scroll);
+    assert_eq!(state.scroll, scroll_after_pgup);
+    let text = rendered_text(&terminal);
+    assert!(text.contains("baris baru di bawah"));
+    assert!(text.contains("PgDn/End ikuti"));
+
+    // Mouse wheel up also pauses follow mode; wheel down at the bottom resumes it.
+    state.scroll = state.last_max_scroll;
+    state.auto_scroll = true;
+    let scrolled = apply_terminal_event(
+        &mut state,
+        Event::Mouse(crossterm::event::MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(scrolled);
+    assert!(!state.auto_scroll);
+
+    state.handle_key(KeyCode::End, KeyModifiers::CONTROL);
+    assert!(state.auto_scroll);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    assert_eq!(state.scroll, state.last_max_scroll);
+
+    // PageUp again then PageDown until bottom resumes follow mode.
+    state.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(!state.auto_scroll);
+    for _ in 0..10 {
+        state.handle_key(KeyCode::PageDown, KeyModifiers::NONE);
+    }
+    assert!(state.auto_scroll);
+    state.in_flight = None;
+}
+
+#[test]
+fn esc_cancel_preserves_partial_streamed_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    let (handle, _sig) = cancel_pair();
+    state.in_flight = Some((handle, Instant::now()));
+    state.streaming_text = "jawaban parsial yang sudah terlihat pengguna".into();
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(state.in_flight.is_none());
+    let last = state
+        .runner
+        .history
+        .messages()
+        .last()
+        .expect("partial message");
+    assert_eq!(last.role, crate::provider::Role::Assistant);
+    assert!(last
+        .text
+        .contains("jawaban parsial yang sudah terlihat pengguna"));
+    assert!(last.text.contains("dibatalkan — sebagian"));
+    assert_eq!(state.monitor.main_card().state, AgentState::Cancelled);
+    assert!(state
+        .monitor
+        .events
+        .iter()
+        .any(|e| e.text.contains("parsial disimpan")));
+}
+
+#[tokio::test]
+async fn monitor_view_renders_agents_timeline_and_workers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.handle_key(KeyCode::F(11), KeyModifiers::NONE);
+    assert_eq!(state.view, ActiveView::Monitor);
+    state
+        .monitor
+        .set_main(AgentState::Streaming, "Menulis respons (120 karakter)");
+    let agent_id =
+        state
+            .monitor
+            .begin_subagent("audit-auth", "periksa alur login", "openai:gpt-4o-mini", 6);
+    state.monitor.update_subagent(
+        &agent_id,
+        AgentState::Tool,
+        "Menjalankan read_file(src/main.rs)",
+        2,
+        6,
+        340,
+        1,
+    );
+    state.readonly_tool_running = Some("read_file".into());
+    state.queued_prompts.push_back("lanjut".into());
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let text = rendered_text(&terminal);
+    assert!(text.contains("Pemantauan Agen"));
+    assert!(text.contains("Main agent"));
+    assert!(text.contains("Subagent · read-only"));
+    assert!(text.contains("audit-auth"));
+    assert!(text.contains("Menjalankan read_file(src/main.rs)"));
+    assert!(text.contains("langkah 2/6"));
+    assert!(text.contains("Worker · tool"));
+    assert!(text.contains("Linimasa Aktivitas"));
+    assert!(text.contains("Subagent 'audit-auth' dimulai"));
+
+    // Esc/Enter returns to the chat view.
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(state.view, ActiveView::Chat);
+}
+
+#[tokio::test]
+async fn delegate_task_tool_reports_invalid_args_without_spawning() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.pending_tool_queue.push_back(ToolCall {
+        id: "call_bad".into(),
+        name: "delegate_task".into(),
+        arguments: serde_json::json!({"task": "   "}),
+    });
+    // Drain just this tool; the queue then tries to dispatch the next model step which fails
+    // fast on the unreachable test provider, so we only assert the tool_result was recorded.
+    state.process_next_queued_tool();
+    let tool_msg = state
+        .runner
+        .history
+        .messages()
+        .iter()
+        .find(|m| m.role == crate::provider::Role::Tool)
+        .expect("tool result for invalid delegate args");
+    assert_eq!(tool_msg.tool_call_id.as_deref(), Some("call_bad"));
+    assert!(tool_msg.text.contains("'task' wajib diisi"));
+    assert!(state.subagent_running.is_none());
+}
+
+#[tokio::test]
+async fn delegate_task_spawns_monitored_subagent_and_reports_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state
+        .registry
+        .upsert_provider("sub_prov", "http://127.0.0.1:9", Some("dummy-key"), vec![])
+        .unwrap();
+    state.runner.active_model = ModelRef::new("sub_prov", "m1");
+    state.pending_tool_queue.push_back(ToolCall {
+        id: "call_sub".into(),
+        name: "delegate_task".into(),
+        arguments: serde_json::json!({"task": "riset modul auth", "label": "riset-auth", "max_steps": 2}),
+    });
+    state.process_next_queued_tool();
+    assert!(state.subagent_running.is_some());
+    assert!(state
+        .monitor
+        .agents
+        .iter()
+        .any(|a| a.name == "riset-auth" && a.role.contains("Subagent")));
+
+    // Wait for the spawned task (connection refused on 127.0.0.1:9) to report back.
+    let mut finished = false;
+    for _ in 0..200 {
+        state.poll_async();
+        if state.subagent_running.is_none() {
+            finished = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        finished,
+        "subagent should finish quickly on connection refused"
+    );
+    let tool_msg = state
+        .runner
+        .history
+        .messages()
+        .iter()
+        .find(|m| {
+            m.role == crate::provider::Role::Tool && m.tool_call_id.as_deref() == Some("call_sub")
+        })
+        .expect("subagent tool_result");
+    assert!(
+        tool_msg.text.starts_with("Error subagent:"),
+        "got: {}",
+        tool_msg.text
+    );
+    let card = state
+        .monitor
+        .agents
+        .iter()
+        .find(|a| a.name == "riset-auth")
+        .unwrap();
+    assert_eq!(card.state, AgentState::Failed);
+    // The main loop may have started the next request against the unreachable provider; cancel it
+    // so the test ends cleanly.
+    if let Some((h, _)) = state.in_flight.take() {
+        h.cancel();
+    }
+}

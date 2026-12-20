@@ -4,6 +4,7 @@ pub mod context;
 pub mod extensions;
 pub mod logo;
 pub mod markdown;
+pub mod monitor;
 pub mod provider;
 pub mod review;
 

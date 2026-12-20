@@ -1,6 +1,6 @@
 [package]
 name = "dalang"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Satu Dalang, semua model — CLI/TUI multi-provider AI task runner with explicit file context and diff approval."
 license = "MIT"

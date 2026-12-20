@@ -2,6 +2,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use clap::Parser;
+use dalang::activity::{ProgressEmitter, Timings};
 use dalang::change::apply::apply_reviewed_changes;
 use dalang::change::proposal::validate_batch_with_options;
 use dalang::context::policy::ContextPolicy;
@@ -11,6 +12,9 @@ use dalang::provider::registry::ProviderRegistry;
 use dalang::provider::{Message, ModelRef, ReasoningEffort};
 use dalang::session::restore::SessionStore;
 use dalang::session::run::{cancel_pair, SessionRunner};
+use dalang::session::subagent::{
+    parse_delegate_task_args, run_readonly_subagent, SubagentProgress, SubagentProgressFn,
+};
 use dalang::session::switch::{apply_model_switch, prepare_model_switch};
 use dalang::tools::{
     assess_shell_command, build_agent_system_prompt_for_mode, builtin_tool_definitions_for_mode,
@@ -107,6 +111,45 @@ pub struct Cli {
     /// Hapus sesi login website Dalang lokal (~/.dalang/web_sync.json)
     #[arg(long = "logout-web")]
     pub logout_web: bool,
+
+    /// Jalankan pemeriksaan kesiapan (doctor) lalu keluar; pakai --output-format json untuk JSON
+    #[arg(long = "doctor")]
+    pub doctor: bool,
+
+    /// Tampilkan katalog tool bawaan + MCP native lalu keluar
+    #[arg(long = "list-tools")]
+    pub list_tools: bool,
+
+    /// Ekspor sesi tersimpan (terbaru, atau --session-id) ke bundel JSON lalu keluar
+    #[arg(long = "export-session", value_name = "FILE")]
+    pub export_session: Option<PathBuf>,
+
+    /// Impor bundel sesi JSON sebagai sesi baru lalu keluar (lanjutkan dengan `dalang -c`)
+    #[arg(long = "import-session", value_name = "FILE")]
+    pub import_session: Option<PathBuf>,
+
+    /// ID sesi untuk --export-session (default: sesi terbaru proyek)
+    #[arg(long = "session-id")]
+    pub session_id: Option<i64>,
+
+    /// Format output untuk mode cetak/doctor/list-tools: text, json, atau ndjson (event per baris)
+    #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text)]
+    pub output_format: OutputFormat,
+
+    /// Tulis event progres JSON Lines ke stderr ({"dalang_progress":{...}})
+    #[arg(long = "progress")]
+    pub progress: bool,
+
+    /// Tulis ringkasan timing JSON ke stderr di akhir eksekusi ({"dalang_timings":{...}})
+    #[arg(long = "timings")]
+    pub timings: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum OutputFormat {
+    Text,
+    Json,
+    Ndjson,
 }
 
 fn read_line_prompt(prompt: &str) -> io::Result<String> {
@@ -366,6 +409,64 @@ async fn async_main(cli: Cli, root: PathBuf) {
     let registry = ProviderRegistry::load_default();
     let mut extensions = ExtensionManager::load_default(Some(&root));
 
+    // REA-style readiness diagnostics and tool catalog: local-only, no login required.
+    if cli.doctor {
+        let model = cli
+            .model
+            .as_deref()
+            .and_then(|raw| ModelRef::parse(raw).ok())
+            .unwrap_or_else(|| registry.default_model());
+        let report = dalang::doctor::run_doctor(&root, &registry, &extensions, &model, None);
+        match cli.output_format {
+            OutputFormat::Json => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report.to_json()).unwrap_or_default()
+                );
+            }
+            _ => println!("{}", report.to_text(&root)),
+        }
+        if !report.healthy {
+            std::process::exit(1);
+        }
+        return;
+    }
+    if cli.list_tools {
+        let builtin = dalang::tools::builtin_tool_definitions();
+        let mcp = extensions.native_mcp_tool_definitions();
+        match cli.output_format {
+            OutputFormat::Json => {
+                let payload = serde_json::json!({
+                    "version": 1,
+                    "builtin": builtin.iter().map(|t| serde_json::json!({
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    })).collect::<Vec<_>>(),
+                    "mcp": mcp.iter().map(|t| serde_json::json!({
+                        "name": t.name,
+                        "description": t.description,
+                    })).collect::<Vec<_>>(),
+                });
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            }
+            _ => {
+                println!("Tools bawaan ({}):", builtin.len());
+                for tool in &builtin {
+                    println!("  - {:<14} {}", tool.name, tool.description);
+                }
+                println!("MCP native ({}):", mcp.len());
+                for tool in &mcp {
+                    println!("  - {:<28} {}", tool.name, tool.description);
+                }
+            }
+        }
+        return;
+    }
+
     if cli.logout_web {
         let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
             eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
@@ -486,13 +587,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
         }
     }
 
-    if let Err(err) = ensure_google_web_login(&cli).await {
-        eprintln!("{err}");
-        std::process::exit(1);
-    }
-
     let db_path = cli
         .db
+        .clone()
         .unwrap_or_else(|| root.join(".dalang").join("state.db"));
     let mut store = match SessionStore::open(&db_path) {
         Ok(s) => s,
@@ -501,6 +598,92 @@ async fn async_main(cli: Cli, root: PathBuf) {
             std::process::exit(1);
         }
     };
+
+    // Session bundle export/import are local-only operations and bypass the web login gate.
+    if let Some(export_path) = &cli.export_session {
+        match store.export_session_bundle(&root, cli.session_id) {
+            Ok(bundle) => {
+                let message_count = bundle.messages.len();
+                match serde_json::to_string_pretty(&bundle) {
+                    Ok(json) => {
+                        let target = if export_path.is_absolute() {
+                            export_path.clone()
+                        } else {
+                            root.join(export_path)
+                        };
+                        if let Err(err) =
+                            dalang::extensions::atomic_write_file(&target, json.as_bytes(), false)
+                        {
+                            eprintln!("Gagal menulis bundel sesi: {err}");
+                            std::process::exit(1);
+                        }
+                        println!(
+                            "Sesi diekspor ke {} ({} pesan, model {}).",
+                            display_root(&target),
+                            message_count,
+                            bundle.model_ref
+                        );
+                    }
+                    Err(err) => {
+                        eprintln!("Gagal serialisasi bundel sesi: {err}");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            Err(err) => {
+                eprintln!("Gagal mengekspor sesi: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if let Some(import_path) = &cli.import_session {
+        let source = if import_path.is_absolute() {
+            import_path.clone()
+        } else {
+            root.join(import_path)
+        };
+        let raw = match std::fs::read_to_string(&source) {
+            Ok(text) => text,
+            Err(err) => {
+                eprintln!(
+                    "Gagal membaca bundel sesi '{}': {err}",
+                    display_root(&source)
+                );
+                std::process::exit(1);
+            }
+        };
+        if raw.len() > 64 * 1024 * 1024 {
+            eprintln!("Bundel sesi melebihi batas 64 MB.");
+            std::process::exit(1);
+        }
+        let bundle: dalang::session::restore::SessionBundle = match serde_json::from_str(&raw) {
+            Ok(bundle) => bundle,
+            Err(err) => {
+                eprintln!("Bundel sesi tidak valid: {err}");
+                std::process::exit(1);
+            }
+        };
+        match store.import_session_bundle(&root, &bundle) {
+            Ok(meta) => {
+                println!(
+                    "Sesi diimpor sebagai #{} ({} pesan). Lanjutkan dengan `dalang -c` atau buka TUI `dalang`.",
+                    meta.session_id,
+                    bundle.messages.len()
+                );
+            }
+            Err(err) => {
+                eprintln!("Gagal mengimpor sesi: {err}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
+    if let Err(err) = ensure_google_web_login(&cli).await {
+        eprintln!("{err}");
+        std::process::exit(1);
+    }
 
     let (mut runner, mut existing_session_id, mut project_id) =
         if cli.continue_session && !cli.new_session {
@@ -722,9 +905,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
         runner.active_effort = registry.saved_effort(&runner.active_model);
     }
 
+    let quiet_info = cli.print_mode || cli.output_format != OutputFormat::Text;
     macro_rules! info_println {
         ($($arg:tt)*) => {
-            if cli.print_mode {
+            if quiet_info {
                 eprintln!($($arg)*);
             } else {
                 println!($($arg)*);
@@ -781,17 +965,46 @@ async fn async_main(cli: Cli, root: PathBuf) {
     }
     let mut final_response = None;
     let max_cli_steps: usize = if cli.yolo { 48 } else { 12 };
+    let progress = std::sync::Arc::new(ProgressEmitter::new(cli.progress));
+    let mut timings = Timings::default();
+    let run_started = std::time::Instant::now();
+    let output_format = cli.output_format;
 
     info_println!("\n--- Jawaban ({}) ---", runner.active_model);
     for step in 0..max_cli_steps {
+        progress.emit(
+            "request",
+            "main",
+            format!(
+                "Mengirim ke {} (langkah {}/{})",
+                runner.active_model,
+                step + 1,
+                max_cli_steps
+            ),
+            Some((step + 1, max_cli_steps)),
+        );
+        let request_started = std::time::Instant::now();
         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
         let printer = tokio::spawn(async move {
             let mut stdout = io::stdout();
             let mut printed_any = false;
             while let Some(chunk) = delta_rx.recv().await {
-                let safe = sanitize_terminal_text(&chunk);
-                let _ = write!(stdout, "{safe}");
-                let _ = stdout.flush();
+                match output_format {
+                    OutputFormat::Text => {
+                        let safe = sanitize_terminal_text(&chunk);
+                        let _ = write!(stdout, "{safe}");
+                        let _ = stdout.flush();
+                    }
+                    OutputFormat::Ndjson => {
+                        if let Ok(line) = serde_json::to_string(
+                            &serde_json::json!({ "type": "delta", "text": chunk }),
+                        ) {
+                            let _ = writeln!(stdout, "{line}");
+                            let _ = stdout.flush();
+                        }
+                    }
+                    OutputFormat::Json => {}
+                }
                 printed_any = true;
             }
             printed_any
@@ -808,16 +1021,40 @@ async fn async_main(cli: Cli, root: PathBuf) {
         {
             Ok(r) => r,
             Err(err) => {
+                Timings::add_ms(&mut timings.request_ms, request_started.elapsed());
+                progress.emit(
+                    "error",
+                    "main",
+                    format!("Permintaan dihentikan: {err}"),
+                    None,
+                );
                 eprintln!("\nPermintaan dihentikan: {err}");
+                if cli.timings {
+                    timings.total_ms = run_started.elapsed().as_millis() as u64;
+                    timings.write_stderr();
+                }
                 std::process::exit(1);
             }
         };
+        Timings::add_ms(&mut timings.request_ms, request_started.elapsed());
+        timings.steps += 1;
+        progress.emit(
+            "response",
+            "main",
+            format!(
+                "Respons diterima ({} karakter)",
+                response.text.chars().count()
+            ),
+            Some((step + 1, max_cli_steps)),
+        );
 
         let printed_stream = printer.await.unwrap_or(false);
-        if printed_stream {
-            println!();
-        } else if !response.text.is_empty() {
-            println!("{}", sanitize_terminal_text(&response.text));
+        if output_format == OutputFormat::Text {
+            if printed_stream {
+                println!();
+            } else if !response.text.is_empty() {
+                println!("{}", sanitize_terminal_text(&response.text));
+            }
         }
 
         if response.native_tool_calls.is_empty() {
@@ -948,7 +1185,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
         for tc in response.native_tool_calls.clone() {
             if active_mode == AgentMode::Plan
                 && (extensions.resolve_native_mcp_tool(&tc.name).is_some()
-                    || !matches!(classify_tool(&tc.name), ToolKind::ReadOnly))
+                    || !matches!(
+                        classify_tool(&tc.name),
+                        ToolKind::ReadOnly | ToolKind::Agent
+                    ))
             {
                 runner.history.push(Message::tool_result(
                     tc.id,
@@ -1014,6 +1254,14 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     .push(Message::tool_result(tc.id, tc.name, output));
                 continue;
             }
+            timings.tool_calls += 1;
+            let tool_started = std::time::Instant::now();
+            progress.emit(
+                "tool_start",
+                "main",
+                format!("Menjalankan {}", sanitize_terminal_text(&tc.name)),
+                Some((step + 1, max_cli_steps)),
+            );
             let output = match classify_tool(&tc.name) {
                 ToolKind::ReadOnly => {
                     eprintln!(
@@ -1212,10 +1460,101 @@ async fn async_main(cli: Cli, root: PathBuf) {
                         }
                     }
                 }
+                ToolKind::Agent => {
+                    if tc.name != "delegate_task" {
+                        format!("Error: tool agen '{}' tidak dikenal.", tc.name)
+                    } else {
+                        match parse_delegate_task_args(&tc.arguments) {
+                            Err(err) => err,
+                            Ok(args) => match registry.resolve_adapter(&runner.active_model) {
+                                Err(err) => {
+                                    format!("Error: gagal menyiapkan model untuk subagent: {err}")
+                                }
+                                Ok(sub_adapter) => {
+                                    let sub_started = std::time::Instant::now();
+                                    timings.subagent_calls += 1;
+                                    progress.emit(
+                                        "subagent_start",
+                                        "main",
+                                        format!(
+                                            "Subagent '{}' dimulai (maks {} langkah)",
+                                            args.label, args.max_steps
+                                        ),
+                                        Some((1, args.max_steps)),
+                                    );
+                                    eprintln!(
+                                        "▸ Subagent '{}' berjalan (maks {} langkah)...",
+                                        sanitize_terminal_text(&args.label),
+                                        args.max_steps
+                                    );
+                                    let prog = progress.clone();
+                                    let label = args.label.clone();
+                                    let progress_fn: SubagentProgressFn =
+                                        std::sync::Arc::new(move |p: SubagentProgress| {
+                                            prog.emit(
+                                                "subagent_update",
+                                                &label,
+                                                format!(
+                                                    "{} (langkah {}/{})",
+                                                    p.detail, p.step, p.max_steps
+                                                ),
+                                                Some((p.step, p.max_steps)),
+                                            );
+                                        });
+                                    let result = run_readonly_subagent(
+                                        sub_adapter.as_ref(),
+                                        runner.active_model.clone(),
+                                        runner.policy.clone(),
+                                        &args.task,
+                                        args.max_steps,
+                                        &mut cancel_signal,
+                                        progress_fn,
+                                    )
+                                    .await;
+                                    Timings::add_ms(
+                                        &mut timings.subagent_ms,
+                                        sub_started.elapsed(),
+                                    );
+                                    match result {
+                                        Ok(text) => {
+                                            progress.emit(
+                                                "subagent_end",
+                                                "main",
+                                                format!("Subagent '{}' selesai", args.label),
+                                                None,
+                                            );
+                                            eprintln!(
+                                                "▸ Subagent '{}' selesai",
+                                                sanitize_terminal_text(&args.label)
+                                            );
+                                            text.chars().take(8000).collect()
+                                        }
+                                        Err(err) => {
+                                            progress.emit(
+                                                "subagent_end",
+                                                "main",
+                                                format!("Subagent '{}' gagal: {err}", args.label),
+                                                None,
+                                            );
+                                            format!("Error subagent: {err}")
+                                        }
+                                    }
+                                }
+                            },
+                        }
+                    }
+                }
                 ToolKind::Unknown => {
                     format!("Error: tool '{}' tidak dikenal.", tc.name)
                 }
             };
+            Timings::add_ms(&mut timings.tool_ms, tool_started.elapsed());
+            progress.emit(
+                "tool_end",
+                "main",
+                format!("{} selesai", sanitize_terminal_text(&tc.name)),
+                None,
+            );
             runner
                 .history
                 .push(Message::tool_result(tc.id, tc.name, output));
@@ -1247,7 +1586,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
         }
     }
 
-    if let Some(response) = final_response {
+    if let Some(response) = final_response.as_ref() {
         if !response.proposals.is_empty() {
             if active_mode == AgentMode::Plan {
                 info_println!("Mode PLAN (read-only): usulan diff diabaikan.");
@@ -1307,6 +1646,87 @@ async fn async_main(cli: Cli, root: PathBuf) {
             }
         }
         let _ = project_id;
+    }
+
+    // Final structured output (REA-style machine-readable result) + timings/progress records.
+    timings.total_ms = run_started.elapsed().as_millis() as u64;
+    let final_text = final_response
+        .as_ref()
+        .map(|r| r.text.clone())
+        .unwrap_or_default();
+    let final_model = final_response
+        .as_ref()
+        .map(|r| r.model_ref.clone())
+        .unwrap_or_else(|| runner.active_model.as_id());
+    let usage = final_response.as_ref().map(|r| r.usage).unwrap_or_default();
+    let proposals: Vec<serde_json::Value> = final_response
+        .as_ref()
+        .map(|r| {
+            r.proposals
+                .iter()
+                .map(|p| {
+                    serde_json::json!({
+                        "relative_path": p.relative_path,
+                        "proposed_content": p.proposed_content,
+                        "rationale": p.rationale,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let timings_json = serde_json::json!({
+        "total_ms": timings.total_ms,
+        "request_ms": timings.request_ms,
+        "tool_ms": timings.tool_ms,
+        "subagent_ms": timings.subagent_ms,
+        "steps": timings.steps,
+        "tool_calls": timings.tool_calls,
+        "subagent_calls": timings.subagent_calls,
+    });
+    match cli.output_format {
+        OutputFormat::Json => {
+            let payload = serde_json::json!({
+                "version": 1,
+                "model": final_model,
+                "text": final_text,
+                "proposals": proposals,
+                "usage": {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                },
+                "session_id": existing_session_id,
+                "timings": timings_json,
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&payload).unwrap_or_default()
+            );
+        }
+        OutputFormat::Ndjson => {
+            let payload = serde_json::json!({
+                "type": "final",
+                "model": final_model,
+                "text": final_text,
+                "proposals": proposals,
+                "usage": {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                },
+                "session_id": existing_session_id,
+                "timings": timings_json,
+            });
+            println!("{}", serde_json::to_string(&payload).unwrap_or_default());
+        }
+        OutputFormat::Text => {}
+    }
+    progress.emit(
+        "done",
+        "main",
+        format!("Selesai dalam {} ms", timings.total_ms),
+        None,
+    );
+    if cli.timings {
+        timings.write_stderr();
     }
 }
 

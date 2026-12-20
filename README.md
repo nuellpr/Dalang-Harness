@@ -13,7 +13,7 @@
   <a href="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml"><img src="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/lisensi-MIT-3da639?style=flat-square" alt="Lisensi: MIT" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-edition%202021-DEA584?logo=rust&logoColor=black&style=flat-square" alt="Rust edition 2021" /></a>
-  <img src="https://img.shields.io/badge/versi-0.1.0-F0A35E?style=flat-square" alt="Versi 0.1.0" />
+  <img src="https://img.shields.io/badge/versi-0.1.1-F0A35E?style=flat-square" alt="Versi 0.1.1" />
 </p>
 
 <p align="center">
@@ -63,6 +63,11 @@
 - **Auto-load instruksi proyek** — `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, dan `.dalang/AGENTS.md` dari root proyek otomatis masuk system prompt.
 - **Persetujuan diff atomik & `/undo`** — setiap `edit_file`/`write_file` terikat hash SHA-256 snapshot awal, ditulis atomik via `NamedTempFile`, dan bisa dibatalkan dengan `/undo`.
 - **Native workspace & Git tools** — `list_files`, `read_file`, `search_files`, `git_status`, `git_diff` berjalan otomatis; aksi tulis dan `run_command` selalu meminta izin.
+- **Subagent read-only (`delegate_task`)** — agen utama dapat mendelegasikan riset terbatas (maks. 12 langkah, hanya tool baca, tanpa rekursi) ke subagent terpisah yang progresnya terlihat real-time di panel pemantauan.
+- **Transkrip yang dapat di-scroll saat agen berjalan** — gulir ke atas dengan `PgUp`/`PgDn`/`Shift+↑↓`/roda mouse/`Ctrl+Home`/`Ctrl+End`; mode ikuti-otomatis berhenti saat Anda menggulir dan kembali aktif ketika mencapai dasar transkrip (indikator "N baris baru di bawah").
+- **Panel Pemantauan Agen real-time (`F11` / `/monitor`)** — menampilkan status setiap agen (idle, berpikir, streaming, memanggil tool, menunggu persetujuan, selesai/gagal/dibatalkan), langkah, jumlah karakter, tool, waktu berjalan, worker aktif (tool, shell, MCP, sinkronisasi web), serta linimasa aktivitas.
+- **Ekspor/impor bundel sesi** — `--export-session <file>` / `/export <path>` dan `--import-session <file>` / `/import <path>` memindahkan percakapan antar mesin sebagai JSON portabel dengan validasi ulang izin file.
+- **Pemulihan hasil parsial** — `Esc` atau `Ctrl+C` saat streaming menyimpan teks yang sudah diterima sebagai pesan parsial, bukan membuangnya.
 
 ### Keamanan
 - **Mode PLAN read-only** — hanya tool baca yang tersedia; tidak ada edit maupun shell.
@@ -75,13 +80,19 @@
 - **OAuth 2.0 + PKCE** — alur browser `S256`, discovery RFC 9728 / RFC 8414, Dynamic Client Registration RFC 7591, auto-refresh token, dan token hanya dikirim ke endpoint katalog tepercaya.
 - **Sinkronisasi CLI ↔ Website** — kelola plugin di [dalangharness.web.id/plugins](https://dalangharness.web.id/plugins), lalu tarik ke CLI lewat `--login-web` dan `--sync-plugins`.
 
+### Otomasi & Diagnostik
+- **Doctor siap-pakai** — `dalang --doctor` (atau `--doctor --output-format json`) memeriksa workspace, konfigurasi, database state, URL & auth provider, model, login web, ekstensi, kebijakan konteks, dan Git — lengkap dengan langkah perbaikan; exit code `1` bila ada yang gagal.
+- **Katalog tool** — `dalang --list-tools` (teks/JSON) menampilkan seluruh tool bawaan dan tool MCP native yang tersedia.
+- **Output terstruktur** — `--output-format text|json|ndjson` untuk pipeline; `--progress` menulis rekaman `{"dalang_progress":…}` JSON Lines ke stderr; `--timings` menulis `{"dalang_timings":…}` berisi total, request, tool, subagent, jumlah langkah, dan tool call.
+- **Pilih sesi eksplisit** — `--session-id <ID>` untuk mengekspor sesi tertentu atau melanjutkannya.
+
 ---
 
 ## Mode PLAN vs BUILD
 
 | | **PLAN** (read-only) | **BUILD** |
 | :--- | :--- | :--- |
-| Tool | `list_files`, `read_file`, `search_files`, `git_status`, `git_diff` | Semua tool + edit/write + `run_command` + MCP |
+| Tool | `list_files`, `read_file`, `search_files`, `git_status`, `git_diff`, `delegate_task` (subagent read-only) | Semua tool + edit/write + `run_command` + MCP |
 | Edit file | Ditolak | Diff per file + persetujuan |
 | Shell | Tidak tersedia | Two-stage shell guard |
 | Cocok untuk | Audit, arsitektur, eksplorasi codebase | Implementasi perubahan |
@@ -134,6 +145,14 @@ dalang -p -m openai:gpt-4o-mini "ringkas README"
 # Mode full-auto: edit, shell aman, & MCP otomatis
 dalang --yolo --new-session
 
+# Diagnostik & otomasi
+dalang --doctor
+dalang --doctor --output-format json
+dalang --list-tools
+dalang --output-format ndjson --progress --timings -p "ringkas README"
+dalang --export-session sesi.json --session-id 3
+dalang --import-session sesi.json
+
 # Sinkronisasi plugin dari akun https://dalangharness.web.id/plugins
 # (token lewat env agar tidak muncul di daftar proses/riwayat shell)
 DALANG_WEB_TOKEN=<TOKEN_CLI> dalang --login-web
@@ -159,12 +178,16 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `F6` · `/models` | Pilih model & level reasoning effort |
 | `F7`–`F9` · `/market` `/plugins` `/skills` `/oauth` | Kelola ekstensi & login OAuth (`Ctrl+L` login, `Ctrl+X` putus) |
 | `F10` · `/sessions` | Lanjutkan, pilih, atau hapus riwayat sesi |
-| `Ctrl+C` | Batalkan tool/permintaan berjalan tanpa keluar |
+| `F11` · `/monitor` | Panel Pemantauan Agen real-time: status tiap agen, worker aktif, linimasa aktivitas |
+| `PgUp` · `PgDn` · `Shift+↑`/`Shift+↓` | Gulir transkrip 10 baris / 3 baris — tetap bekerja saat agen sedang berjalan |
+| `Ctrl+Home` · `Ctrl+End` | Lompat ke awal transkrip atau kembali ke bawah (ikuti-otomatis) |
+| Roda mouse | Gulir transkrip 3 baris per notch di tampilan chat |
+| `Ctrl+C` · `Esc` | Batalkan tool/permintaan berjalan tanpa keluar; teks yang sudah ter-stream disimpan sebagai pesan parsial |
 | `Ctrl+W` | Hapus satu kata sebelum kursor di input chat |
 | `Esc` | Tutup panel/overlay yang terbuka |
 
 **Slash commands lengkap:**
-`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/init` · `/copy` · `/help` · `/new` · `/exit`
+`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/monitor` · `/tools` · `/export <path>` · `/import <path>` · `/init` · `/copy` · `/help` · `/new` · `/exit`
 
 **Perintah kustom:** buat file Markdown di `.dalang/commands/<nama>.md` (proyek) atau `~/.dalang/commands/<nama>.md` (global) dengan frontmatter `description:` opsional, lalu gunakan `$ARGUMENTS` di isi prompt. Panggil dengan `/<nama> <argumen>` — otomatis muncul di autocomplete dan command palette (`Ctrl+P`).
 
@@ -188,6 +211,13 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `-y, --yes` | Auto-approve `edit_file`/`write_file` |
 | `--yolo` | Full-auto: edit, shell aman, MCP, lanjut langkah |
 | `--db <PATH>` | Lokasi SQLite (default `.dalang/state.db`) |
+| `--doctor` | Jalankan pemeriksaan kesiapan (workspace, config, DB, provider, auth, model, ekstensi, policy, git) lalu keluar; `--output-format json` untuk keluaran mesin |
+| `--list-tools` | Tampilkan katalog tool bawaan + MCP native (teks/JSON) lalu keluar |
+| `--export-session <FILE>` · `--import-session <FILE>` | Ekspor/impor bundel sesi JSON portabel (lokal saja, tanpa login web) |
+| `--session-id <ID>` | Pilih sesi tertentu untuk diekspor atau dilanjutkan |
+| `--output-format <text\|json\|ndjson>` | Format keluaran CLI: teks, satu objek JSON final, atau JSON Lines per delta + `final` |
+| `--progress` | Tulis event progres `{"dalang_progress":…}` JSON Lines ke stderr |
+| `--timings` | Tulis ringkasan waktu `{"dalang_timings":…}` ke stderr di akhir tugas |
 | `--budget-usd <USD>` · `--warn-pct <PCT>` | Anggaran kumulatif proyek & ambang peringatan |
 | `--login-web` · `--web-token <TOKEN>` (atau env `DALANG_WEB_TOKEN`) · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website |
 

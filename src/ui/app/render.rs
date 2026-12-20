@@ -530,14 +530,50 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     let content_rows =
                         u16::try_from(chat.line_count(root_layout[1].width)).unwrap_or(u16::MAX);
                     let max_scroll = content_rows.saturating_sub(root_layout[1].height);
+                    state.last_content_rows = content_rows;
+                    state.last_max_scroll = max_scroll;
                     if state.auto_scroll {
                         state.scroll = max_scroll;
-                    } else if state.scroll >= max_scroll {
-                        state.scroll = max_scroll;
-                        state.auto_scroll = true;
+                    } else {
+                        // Never yank the viewport while the user reads earlier output: clamp to the
+                        // new bottom and resume follow mode only when they scroll back to it.
+                        state.scroll = state.scroll.min(max_scroll);
+                        if state.scroll >= max_scroll {
+                            state.auto_scroll = true;
+                        }
                     }
 
                     frame.render_widget(chat.scroll((state.scroll, 0)), root_layout[1]);
+                    if !state.auto_scroll {
+                        let unseen = max_scroll.saturating_sub(state.scroll);
+                        let visible_end = state
+                            .scroll
+                            .saturating_add(root_layout[1].height)
+                            .min(content_rows)
+                            .max(state.scroll.saturating_add(1));
+                        let badge = format!(
+                            " ▲ baris {}-{}/{} · {} baris baru di bawah · PgDn/End ikuti ",
+                            state.scroll.saturating_add(1),
+                            visible_end,
+                            content_rows,
+                            unseen
+                        );
+                        let badge_area = Rect {
+                            x: root_layout[1].x,
+                            y: root_layout[1].y + root_layout[1].height.saturating_sub(1),
+                            width: root_layout[1].width,
+                            height: 1,
+                        };
+                        let badge_widget = Paragraph::new(Line::from(Span::styled(
+                            badge,
+                            Style::default()
+                                .fg(Color::Black)
+                                .bg(FLAME_GOLD)
+                                .add_modifier(Modifier::BOLD),
+                        )))
+                        .alignment(ratatui::layout::Alignment::Right);
+                        frame.render_widget(badge_widget, badge_area);
+                    }
                 }
             }
             ActiveView::Files => {
@@ -573,6 +609,18 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
             }
             ActiveView::Budget => {
                 render_budget_panel(frame, root_layout[1], &state.budget_view);
+            }
+            ActiveView::Monitor => {
+                let workers = collect_worker_statuses(state);
+                let summary = build_monitor_summary(state, &workers);
+                render_monitor_panel(
+                    frame,
+                    root_layout[1],
+                    &state.monitor,
+                    &workers,
+                    &summary,
+                    state.tick,
+                );
             }
             ActiveView::Provider => {
                 render_provider_panel(
@@ -855,6 +903,70 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
             .alignment(ratatui::layout::Alignment::Right),
         footer_cols[1],
     );
+}
+
+fn collect_worker_statuses(state: &AppState) -> Vec<WorkerStatus> {
+    let mut workers = Vec::new();
+    if let Some(tool) = &state.readonly_tool_running {
+        workers.push(WorkerStatus {
+            name: "Worker · tool".into(),
+            detail: format!("read-only: {tool}"),
+        });
+    }
+    if state.shell_call_running {
+        workers.push(WorkerStatus {
+            name: "Worker · shell".into(),
+            detail: "run_command berjalan di root proyek".into(),
+        });
+    }
+    if state.mcp_call_running {
+        workers.push(WorkerStatus {
+            name: "Worker · MCP".into(),
+            detail: "tools/call JSON-RPC".into(),
+        });
+    }
+    if state.web_sync_running {
+        workers.push(WorkerStatus {
+            name: "Worker · web sync".into(),
+            detail: "sinkronisasi plugin & MCP dari akun web".into(),
+        });
+    }
+    if state.discovery_in_flight.is_some() {
+        workers.push(WorkerStatus {
+            name: "Worker · provider".into(),
+            detail: "memuat daftar model dari /models".into(),
+        });
+    }
+    if state.oauth_in_flight.is_some() {
+        workers.push(WorkerStatus {
+            name: "Worker · OAuth".into(),
+            detail: "menunggu callback login di browser (127.0.0.1)".into(),
+        });
+    }
+    if let Some(label) = &state.ext_view.loading_label {
+        workers.push(WorkerStatus {
+            name: "Worker · ekstensi".into(),
+            detail: label.clone(),
+        });
+    }
+    workers
+}
+
+fn build_monitor_summary(state: &AppState, workers: &[WorkerStatus]) -> MonitorSummary {
+    MonitorSummary {
+        active_agents: state.monitor.active_agents(),
+        active_workers: workers.len(),
+        queued_prompts: state.queued_prompts.len(),
+        session_label: state
+            .session_id
+            .map(|id| format!("#{id}"))
+            .unwrap_or_else(|| "belum tersimpan".into()),
+        mode_label: match state.agent_mode {
+            AgentMode::Plan => "PLAN · read-only".into(),
+            AgentMode::Build if state.auto_approve_all => "BUILD · YOLO".into(),
+            AgentMode::Build => "BUILD".into(),
+        },
+    }
 }
 
 fn render_welcome(

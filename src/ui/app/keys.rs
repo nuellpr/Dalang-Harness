@@ -108,12 +108,43 @@ impl AppState {
         if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
             if let Some((handle, _)) = self.in_flight.take() {
                 handle.cancel();
+                if let Some(run) = self.subagent_running.take() {
+                    run.handle.cancel();
+                }
                 self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
+                self.session_gen = self.session_gen.wrapping_add(1);
+                let partial = std::mem::take(&mut self.streaming_text);
+                let kept_chars = partial.trim().chars().count();
+                if kept_chars > 0 {
+                    let model = self.runner.active_model.as_id();
+                    self.runner
+                        .history
+                        .push(partial_assistant_message(&partial, &model));
+                }
                 self.streaming_text.clear();
+                self.streaming_md_cache = None;
                 self.pending_tool_queue.clear();
                 self.active_tool_calls.clear();
                 self.queued_prompts.clear();
                 self.pending_tool_approval = None;
+                self.monitor.mark_all_inactive();
+                self.monitor.set_main(
+                    AgentState::Cancelled,
+                    if kept_chars > 0 {
+                        format!("Dibatalkan — {kept_chars} karakter parsial disimpan")
+                    } else {
+                        "Permintaan dibatalkan".to_string()
+                    },
+                );
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    if kept_chars > 0 {
+                        format!("Permintaan dibatalkan; {kept_chars} karakter parsial disimpan")
+                    } else {
+                        "Permintaan dibatalkan".to_string()
+                    },
+                );
                 self.status_notice = "Permintaan dibatalkan".into();
             } else if self.discovery_in_flight.is_some() {
                 self.cancel_discovery_in_flight();
@@ -147,6 +178,13 @@ impl AppState {
                 }
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Persetujuan tool dibatalkan.".into();
+                self.monitor
+                    .set_main(AgentState::Cancelled, "Persetujuan tool dibatalkan");
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    "Persetujuan tool dibatalkan oleh pengguna",
+                );
             } else if let Some((_, req)) = self.pending_mcp_call.take() {
                 if let Some((tc_id, tc_name)) = self.pending_mcp_native_call.take() {
                     self.runner
@@ -170,11 +208,21 @@ impl AppState {
             } else if self.shell_call_running
                 || self.readonly_tool_running.is_some()
                 || self.mcp_call_running
+                || self.subagent_running.is_some()
             {
                 self.shell_call_running = false;
                 self.readonly_tool_running = None;
                 self.mcp_call_running = false;
+                if let Some(run) = self.subagent_running.take() {
+                    run.handle.cancel();
+                    self.monitor.finish_subagent(
+                        &run.agent_id,
+                        AgentState::Cancelled,
+                        "Dibatalkan oleh pengguna",
+                    );
+                }
                 self.session_gen = self.session_gen.wrapping_add(1);
+                self.subagent_gen = self.subagent_gen.wrapping_add(1);
                 for (tc_id, tc_name) in std::mem::take(&mut self.active_tool_calls) {
                     self.runner
                         .history
@@ -186,6 +234,13 @@ impl AppState {
                 }
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Eksekusi tool dibatalkan.".into();
+                self.monitor
+                    .set_main(AgentState::Cancelled, "Eksekusi tool dibatalkan");
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    "Eksekusi tool dibatalkan oleh pengguna",
+                );
             } else {
                 self.should_quit = true;
             }
@@ -525,6 +580,12 @@ impl AppState {
                 self.open_sessions_view();
                 return;
             }
+            KeyCode::F(11) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
+                self.view = ActiveView::Monitor;
+                return;
+            }
             _ => {}
         }
 
@@ -659,8 +720,23 @@ impl AppState {
         if code == KeyCode::Esc {
             if let Some((handle, _)) = self.in_flight.take() {
                 handle.cancel();
+                if let Some(run) = self.subagent_running.take() {
+                    run.handle.cancel();
+                }
                 self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
+                self.session_gen = self.session_gen.wrapping_add(1);
+                // Partial-result recovery: keep whatever text was already streamed instead of
+                // discarding it, so the user can scroll back and copy/continue from it.
+                let partial = std::mem::take(&mut self.streaming_text);
+                let kept_chars = partial.trim().chars().count();
+                if kept_chars > 0 {
+                    let model = self.runner.active_model.as_id();
+                    self.runner
+                        .history
+                        .push(partial_assistant_message(&partial, &model));
+                }
                 self.streaming_text.clear();
+                self.streaming_md_cache = None;
                 for (tc_id, tc_name) in std::mem::take(&mut self.active_tool_calls) {
                     self.runner
                         .history
@@ -671,6 +747,24 @@ impl AppState {
                         ));
                 }
                 self.drain_pending_tool_queue_cancelled();
+                self.monitor.mark_all_inactive();
+                self.monitor.set_main(
+                    AgentState::Cancelled,
+                    if kept_chars > 0 {
+                        format!("Dibatalkan — {kept_chars} karakter parsial disimpan")
+                    } else {
+                        "Permintaan dibatalkan oleh pengguna".to_string()
+                    },
+                );
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    if kept_chars > 0 {
+                        format!("Permintaan dibatalkan; {kept_chars} karakter parsial disimpan")
+                    } else {
+                        "Permintaan dibatalkan oleh pengguna".to_string()
+                    },
+                );
                 self.status_notice = "Permintaan dibatalkan oleh pengguna".into();
             } else if self.view != ActiveView::Chat {
                 let left_review = self.view == ActiveView::Review;
@@ -706,6 +800,14 @@ impl AppState {
                         }
                         KeyCode::Char('p') => {
                             self.open_palette();
+                            return;
+                        }
+                        KeyCode::Home => {
+                            self.scroll_chat_to_top();
+                            return;
+                        }
+                        KeyCode::End => {
+                            self.scroll_chat_to_bottom();
                             return;
                         }
                         _ => {}
@@ -766,12 +868,19 @@ impl AppState {
                             self.input.replace_range(start..end, "");
                         }
                     }
+                    // Transcript scrolling works even while the agent is streaming or running
+                    // tools: scrolling up pauses follow mode, PgDn / Ctrl+End / End resumes it.
                     KeyCode::PageUp => {
-                        self.auto_scroll = false;
-                        self.scroll = self.scroll.saturating_sub(5);
+                        self.scroll_chat_by(-10);
                     }
                     KeyCode::PageDown => {
-                        self.scroll = self.scroll.saturating_add(5);
+                        self.scroll_chat_by(10);
+                    }
+                    KeyCode::Up if modifiers.contains(KeyModifiers::SHIFT) => {
+                        self.scroll_chat_by(-3);
+                    }
+                    KeyCode::Down if modifiers.contains(KeyModifiers::SHIFT) => {
+                        self.scroll_chat_by(3);
                     }
                     KeyCode::Up => {
                         if !self.input_history.is_empty() {
@@ -974,7 +1083,37 @@ impl AppState {
                     _ => {}
                 }
             }
+            ActiveView::Monitor => {
+                if code == KeyCode::Enter || code == KeyCode::Esc {
+                    self.view = ActiveView::Chat;
+                }
+            }
             ActiveView::Provider | ActiveView::Extensions => {}
+        }
+    }
+
+    /// Handles mouse-wheel scrolling over the chat transcript (enabled via mouse capture).
+    pub(super) fn handle_mouse(&mut self, kind: MouseEventKind) -> bool {
+        if self.overlay.is_some() || self.view != ActiveView::Chat {
+            return false;
+        }
+        if self.pending_tool_approval.is_some()
+            || self.pending_continue_steps
+            || self.pending_switch.is_some()
+            || self.pending_mcp_call.is_some()
+        {
+            return false;
+        }
+        match kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll_chat_by(-3);
+                true
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll_chat_by(3);
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -987,6 +1126,7 @@ impl Drop for TerminalGuard {
         let mut stdout = io::stdout();
         let _ = execute!(
             stdout,
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -1004,6 +1144,7 @@ pub(super) fn apply_terminal_event(state: &mut AppState, ev: Event) -> bool {
             state.handle_paste(&text);
             true
         }
+        Event::Mouse(mouse) => state.handle_mouse(mouse.kind),
         Event::Resize(_, _) => true,
         _ => false,
     }
@@ -1028,6 +1169,7 @@ pub async fn run_interactive_tui(
         let mut stdout = io::stdout();
         let _ = execute!(
             stdout,
+            DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
             crossterm::cursor::Show
@@ -1038,7 +1180,12 @@ pub async fn run_interactive_tui(
     enable_raw_mode()?;
     let _guard = TerminalGuard;
     let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        stdout,
+        EnterAlternateScreen,
+        EnableBracketedPaste,
+        EnableMouseCapture
+    )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
 
