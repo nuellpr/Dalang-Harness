@@ -3,9 +3,9 @@
 | Field | Value |
 | :--- | :--- |
 | Owner | Maintainer (`@nuellpr`) |
-| Version | 1.0 (2026-12-20) |
+| Version | 1.1 (2026-12-20) |
 | Applies to | `nuellpr/Dalang-Harness` — Rust CLI/TUI (`src/`), Web API (`website/backend/`), static site (`website/`), installers, CI/CD, docs |
-| Related documents | `SECURITY.md`, `SECURITY_AUDIT.md`, `AUDIT_2026-12-20.md`, `.github/pull_request_template.md`, `.github/CODEOWNERS`, `scripts/review_metrics.py` |
+| Related documents | `SECURITY.md`, `SECURITY_AUDIT.md`, `AUDIT_2026-12-20.md`, `docs/CAPABILITY_PLAN.md` (mentorship & skill growth), `.github/pull_request_template.md`, `.github/CODEOWNERS`, `scripts/review_metrics.py`, `scripts/quality_gate.sh` |
 
 ---
 
@@ -223,6 +223,7 @@ Prefix every review comment with one of these tags:
 | `[nit]` | Style/preference; non-blocking | Optional; author may resolve without change |
 | `[question]` | Reviewer needs clarification to finish the review | Answer required |
 | `[praise]` | Call out something done well | No |
+| `[teach]` | Non-blocking growth note: the *why*, the general pattern, and a reference (doc/test/sibling code). Required at least once on non-trivial PRs (see `docs/CAPABILITY_PLAN.md` §3.1) | No — never blocks merge |
 
 Examples:
 - `[blocker] src/ui/app/submit.rs:170 — /undo deletes the new file but leaves the read grant; next request fails in read_all_granted(). Revoke the grant for was_new_file entries.`
@@ -237,6 +238,8 @@ Examples:
 - Distinguish blocking from non-blocking clearly; do not block on personal style.
 - Do not expand scope: unrelated improvements become `[nit]` or a follow-up issue, not a `[blocker]`.
 - Re-review only the delta plus any unresolved threads; do not re-litigate resolved decisions.
+- On non-trivial PRs add one `[teach]` comment and an end-of-review summary: **1 strength · 1 growth area · 1 systemic action** (test, lint, checklist item, or automation). Growth feedback not tied to a code line goes to the 1:1, not the public PR thread.
+- Match the guidance mode to the author's level in the area (directive → guided → collaborative → delegated); see `docs/CAPABILITY_PLAN.md` §3.1. Security/data-loss `[blocker]` comments are always directive.
 
 ### 6.3 Author etiquette
 
@@ -440,3 +443,4 @@ Re-run monthly with `--escaped-bugs <count>` once post-merge defect labels are i
 | Version | Date | Change |
 | :--- | :--- | :--- |
 | 1.0 | 2026-12-20 | Initial standard, PR template, CODEOWNERS, metrics collector. |
+| 1.1 | 2026-12-20 | Added `[teach]` severity tag, mentoring review summary, progressive guidance modes; linked `docs/CAPABILITY_PLAN.md` and `scripts/quality_gate.sh`. |

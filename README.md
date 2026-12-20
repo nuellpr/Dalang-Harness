@@ -258,6 +258,9 @@ Panduan detail ada di **[dalangharness.web.id/docs](https://dalangharness.web.id
 ## Pengembangan & Pengujian
 
 ```bash
+# Gerbang kualitas lokal (mirror CI: fmt, clippy, tes Rust, test_server, node --check, bash -n)
+bash scripts/quality_gate.sh
+
 # Format, lint, dan tes Rust
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
@@ -279,6 +282,8 @@ cargo build --locked --release
 CI di GitHub Actions menjalankan seluruh pemeriksaan di atas pada Linux, Windows, dan macOS, ditambah CodeQL. Branch `main` dilindungi ruleset: wajib PR, check hijau, riwayat linear, tanpa force-push.
 
 **Standar & proses code review:** lihat **[CODE_REVIEW.md](CODE_REVIEW.md)** — cakupan & pemicu review, peran & tanggung jawab, checklist (correctness, readability, maintainability, security, performance), kriteria persetujuan, alur feedback & eskalasi, serta metrik efektivitas review (`scripts/review_metrics.py`, baseline di `docs/review-metrics-baseline.md`). Setiap PR otomatis memakai template `.github/pull_request_template.md` dan rute reviewer `.github/CODEOWNERS`.
+
+**Rencana kapabilitas & mentoring tim:** lihat **[docs/CAPABILITY_PLAN.md](docs/CAPABILITY_PLAN.md)** — peta kesenjangan skill, struktur review senior & mentoring (Code Clinic mingguan, 1:1, shadow review, pairing), standar & workflow kualitas, roadmap 30/60/90 hari, serta target terukur (`docs/capability-scorecard.csv`).
 
 ---
 
