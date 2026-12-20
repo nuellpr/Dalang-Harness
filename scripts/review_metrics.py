@@ -34,20 +34,20 @@ from typing import Any
 API = "https://api.github.com"
 
 TARGETS: dict[str, str] = {
-    "review_coverage_pct": "100% (human-authored PRs; solo-mode documented)",
-    "first_response_hours_median": "<= 8 working hours",
-    "dwell_hours_median": "<= 24 h",
-    "dwell_hours_p90": "<= 48 h",
+    "review_coverage_pct": "100% (PR human; solo-mode terdokumentasi)",
+    "first_response_hours_median": "<= 8 jam kerja",
+    "dwell_hours_median": "<= 24 jam",
+    "dwell_hours_p90": "<= 48 jam",
     "size_lines_median": "<= 250",
     "size_over_400_pct": "<= 15%",
-    "comments_per_100_lines_median": ">= 1.0 (monitor)",
+    "comments_per_100_lines_median": ">= 1,0 (pantau)",
     "rubber_stamp_pct": "<= 20%",
-    "rework_pct": "monitor (falling trend)",
+    "rework_pct": "pantau (tren menurun)",
     "ci_green_pct": ">= 85%",
     "security_review_compliance_pct": "100%",
     "hotfix_pct": "<= 5%",
-    "dependabot_merge_days_median": "<= 3 business days",
-    "defect_escape_pct": "falling trend; 0 critical/security escapes",
+    "dependabot_merge_days_median": "<= 3 hari kerja",
+    "defect_escape_pct": "tren menurun; 0 escaped critical/security",
 }
 
 # Paths that require a security reviewer (CODE_REVIEW.md §2.2).
@@ -318,31 +318,31 @@ def summarize(data: dict[str, Any], escaped_bugs: int | None) -> dict[str, Any]:
 
 def render_markdown(data: dict[str, Any], summary: dict[str, Any]) -> str:
     lines = [
-        f"# Review Effectiveness Metrics — {data['repo']}",
+        f"# Metrik Efektivitas Review — {data['repo']}",
         "",
-        f"Merged PRs since **{data['since']}**: {summary['merged_prs']} "
+        f"PR yang di-merge sejak **{data['since']}**: {summary['merged_prs']} "
         f"({summary['human_prs']} human, {summary['dependabot_prs']} Dependabot)."
-        + (f" Generated {data['generated_at']}." if data.get("generated_at") else ""),
+        + (f" Dibuat {data['generated_at']}." if data.get("generated_at") else ""),
         "",
-        "| Metric | Value | Target / note |",
+        "| Metrik | Nilai | Target / catatan |",
         "| :--- | :---: | :--- |",
     ]
     labels = {
         "review_coverage_pct": ("Review coverage (%)", "%"),
-        "solo_mode_prs": ("PRs using solo-mode fallback", "count"),
-        "first_response_hours_median": ("First response, median (h)", ""),
-        "dwell_hours_median": ("Review dwell, median (h)", ""),
-        "dwell_hours_p90": ("Review dwell, p90 (h)", ""),
-        "size_lines_median": ("PR size, median changed lines", ""),
-        "size_over_400_pct": ("PRs > 400 lines (%)", ""),
-        "comments_per_100_lines_median": ("Review depth (human comments / 100 lines)", ""),
+        "solo_mode_prs": ("PR memakai fallback solo-mode", "jumlah"),
+        "first_response_hours_median": ("First response, median (jam)", ""),
+        "dwell_hours_median": ("Review dwell, median (jam)", ""),
+        "dwell_hours_p90": ("Review dwell, p90 (jam)", ""),
+        "size_lines_median": ("Ukuran PR, median baris berubah", ""),
+        "size_over_400_pct": ("PR > 400 baris (%)", ""),
+        "comments_per_100_lines_median": ("Review depth (komentar human / 100 baris)", ""),
         "rubber_stamp_pct": ("Rubber-stamp rate (%)", ""),
-        "rework_pct": ("Rework rate (% PRs with changes requested)", ""),
-        "ci_green_pct": ("CI green at merge (%)", ""),
-        "security_sensitive_prs": ("Security-sensitive PRs", "count"),
+        "rework_pct": ("Rework rate (% PR dengan changes requested)", ""),
+        "ci_green_pct": ("CI green saat merge (%)", ""),
+        "security_sensitive_prs": ("PR sensitif keamanan", "jumlah"),
         "security_review_compliance_pct": ("Security review compliance (%)", ""),
         "hotfix_pct": ("Hotfix rate (%)", ""),
-        "dependabot_merge_days_median": ("Dependabot merge latency, median (days)", ""),
+        "dependabot_merge_days_median": ("Latency merge Dependabot, median (hari)", ""),
         "defect_escape_pct": ("Defect escape rate (%)", ""),
     }
     for key, (label, _unit) in labels.items():
@@ -353,9 +353,9 @@ def render_markdown(data: dict[str, Any], summary: dict[str, Any]) -> str:
         lines.append(f"| {label} | {shown} | {TARGETS.get(key, '')} |")
     lines += [
         "",
-        "## PR detail",
+        "## Detail PR",
         "",
-        "| PR | Author | Lines | Files | Comments | First response (h) | Dwell (h) | Approved | Labels |",
+        "| PR | Penulis | Baris | File | Komentar | First response (jam) | Dwell (jam) | Approved | Label |",
         "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :---: | :--- |",
     ]
     for p in sorted(data["prs"], key=lambda x: x["number"]):
@@ -363,23 +363,23 @@ def render_markdown(data: dict[str, Any], summary: dict[str, Any]) -> str:
         lines.append(
             f"| #{p['number']} | {p['author']} | {p['lines']} | {p['changed_files']} | "
             f"{p['human_comments']} | {fr} | {p['dwell_hours']:.1f} | "
-            f"{'yes' if p['approved_by_human'] else 'no'} | {', '.join(p['labels']) or '-'} |"
+            f"{'ya' if p['approved_by_human'] else 'tidak'} | {', '.join(p['labels']) or '-'} |"
         )
     return "\n".join(lines) + "\n"
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Collect code review effectiveness metrics from GitHub.")
-    parser.add_argument("--repo", required=True, help="owner/name, e.g. nuellpr/Dalang-Harness")
-    parser.add_argument("--since", required=True, help="ISO date (YYYY-MM-DD) of the earliest merged PR to include")
+    parser = argparse.ArgumentParser(description="Kumpulkan metrik efektivitas code review dari GitHub.")
+    parser.add_argument("--repo", required=True, help="owner/name, mis. nuellpr/Dalang-Harness")
+    parser.add_argument("--since", required=True, help="Tanggal ISO (YYYY-MM-DD) PR merged paling awal yang disertakan")
     parser.add_argument("--format", choices=["md", "json"], default="md")
-    parser.add_argument("--output", help="write the report to this file instead of stdout")
-    parser.add_argument("--no-ci", action="store_true", help="skip check-run lookups (saves one API call per PR)")
+    parser.add_argument("--output", help="tulis laporan ke file ini alih-alih stdout")
+    parser.add_argument("--no-ci", action="store_true", help="lewati lookup check-run (hemat satu panggilan API per PR)")
     parser.add_argument(
         "--escaped-bugs",
         type=int,
         default=None,
-        help="number of post-merge bug/security issues attributable to PRs in this window (manual count)",
+        help="jumlah issue bug/keamanan post-merge yang terkait PR di jendela ini (hitung manual)",
     )
     args = parser.parse_args()
 
@@ -396,7 +396,7 @@ def main() -> int:
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(report)
-        print(f"Wrote {args.output}", file=sys.stderr)
+        print(f"Laporan ditulis ke {args.output}", file=sys.stderr)
     else:
         print(report, end="")
     return 0

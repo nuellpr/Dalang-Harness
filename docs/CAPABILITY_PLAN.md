@@ -1,431 +1,431 @@
-# Engineering Capability & Mentorship Plan — Dalang Harness
+# Rencana Kapabilitas & Mentoring Engineering — Dalang Harness
 
-| Field | Value |
+| Field | Nilai |
 | :--- | :--- |
-| Owner | Maintainer / Tech Lead (`@nuellpr`) |
-| Version | 1.0 (2026-12-20) |
-| Horizon | 90-day rollout, then quarterly review |
-| Applies to | Everyone who writes or reviews code in `nuellpr/Dalang-Harness` (Rust CLI/TUI, Python Web API, static website, CI/CD) |
-| Related documents | `CODE_REVIEW.md` (review standard), `SECURITY.md`, `AUDIT_2026-12-20.md`, `docs/review-metrics-baseline.md`, `docs/capability-scorecard.csv`, `scripts/review_metrics.py`, `scripts/quality_gate.sh` |
+| Pemilik | Maintainer / Tech Lead (`@nuellpr`) |
+| Versi | 1.1 (2026-12-20) — terjemahan Bahasa Indonesia |
+| Horizon | Rollout 90 hari, lalu ditinjau tiap kuartal |
+| Berlaku untuk | Semua yang menulis atau meninjau kode di `nuellpr/Dalang-Harness` (Rust CLI/TUI, Python Web API, website statis, CI/CD) |
+| Dokumen terkait | `CODE_REVIEW.md` (standar review), `SECURITY.md`, `AUDIT_2026-12-20.md`, `docs/review-metrics-baseline.md`, `docs/capability-scorecard.csv`, `scripts/review_metrics.py`, `scripts/quality_gate.sh` |
 
 ---
 
-## 0. How to use this plan
+## 0. Cara memakai rencana ini
 
-This plan connects three things that usually run in isolation: **skills**, **senior review**, and **quality gates**. It is intentionally small and low-ceremony: every ritual produces an artifact (a review comment, a clinic note, a metric, a test, an automation) and every month has one focus theme.
+Rencana ini menghubungkan tiga hal yang biasanya berjalan terpisah: **skill**, **review senior**, dan **quality gate**. Sengaja dibuat kecil dan rendah seremoni: setiap ritual menghasilkan artefak (komentar review, catatan clinic, metrik, tes, otomasi) dan setiap bulan punya satu tema fokus.
 
-**Assumptions to validate in Week 1 calibration** (adjust numbers, not the structure):
+**Asumsi yang divalidasi di kalibrasi Minggu 1** (sesuaikan angkanya, bukan strukturnya):
 
-- Team size 2–5 engineers; today one maintainer is effectively the only senior reviewer (bus factor = 1).
-- Mixed profiles: Rust core/TUI, Python Web API, frontend/JS, CI/ops — people may cover more than one.
-- Time budget for mentorship: ~4–5 hours/week of senior time and ~1–2 hours/week per engineer, taken from normal PR work rather than added on top.
-- The baseline data below comes from the 16–20 Dec 2026 audits and the first run of `scripts/review_metrics.py`; skill levels are **initial hypotheses** to be confirmed in the Week 1 calibration session.
+- Ukuran tim 2–5 engineer; saat ini satu maintainer praktis menjadi satu-satunya reviewer senior (bus factor = 1).
+- Profil campuran: Rust core/TUI, Python Web API, frontend/JS, CI/ops — orang bisa merangkap beberapa area.
+- Anggaran waktu mentoring: ~4–5 jam/minggu waktu senior dan ~1–2 jam/minggu per engineer, diambil dari pekerjaan PR normal, bukan ditambahkan di atasnya.
+- Data baseline di bawah berasal dari audit 16–20 Des 2026 dan run pertama `scripts/review_metrics.py`; level skill adalah **hipotesis awal** yang dikonfirmasi di sesi kalibrasi Minggu 1.
 
 ---
 
-## 1. Where we are today (baseline)
+## 1. Posisi kita saat ini (baseline)
 
-| Signal | Current baseline (2026-12-20) | What it tells us |
+| Sinyal | Baseline (20 Des 2026) | Artinya |
 | :--- | :--- | :--- |
-| Security/quality audit #1 (16 Dec) | 1 High, 5 Medium, many Low | Security boundaries were implemented well in places but not systematically verified |
-| Audit #2 (20 Dec) | 5 Medium, 15 Low, 2 perf notes — all fixed with regression tests | Recurring bug classes: state cleanup, CLI⇄TUI parity, partial sanitization, denylist gaps, silent partial failures |
-| CodeQL alerts | 4 found → 0 open (all `fixed`) | SAST is useful here; JS/Python covered, Rust only via clippy/tests/audit |
-| Review coverage (human PRs) | **0%** | No PR had a non-author approval before merge |
-| Review depth | **0.0** comments per 100 changed lines | Reviews were effectively absent — quality depended on the author alone |
-| PR size | median **1,509** lines; **66.7%** of PRs > 400 lines | PRs too large to review well; encourages rubber-stamping |
-| Security review compliance | **0%** (2 sensitive PRs) | Sensitive paths merged without recorded security sign-off |
-| CI green at merge | **100%** | Automation baseline is solid — keep it that way |
-| Tests | 164 Rust lib + 16 integration (1 ignored live) + Python self-check suite | Good breadth, but coverage is not measured and security negative tests were added late |
-| Ruleset / CI | PR required, linear history, 5 required checks, Dependabot, `cargo audit` | Strong mechanical gate; the human/learning layer is what is missing |
+| Audit keamanan/kualitas #1 (16 Des) | 1 High, 5 Medium, banyak Low | Batas keamanan sudah diterapkan di beberapa tempat, tetapi belum diverifikasi sistematis |
+| Audit #2 (20 Des) | 5 Medium, 15 Low, 2 catatan performa — semua diperbaiki dengan tes regresi | Pola bug berulang: cleanup state, paritas CLI⇄TUI, sanitasi sebagian, denylist bolong, kegagalan parsial yang senyap |
+| Alert CodeQL | 4 ditemukan → 0 terbuka (semua `fixed`) | SAST berguna di sini; JS/Python tercakup, Rust hanya lewat clippy/tes/audit |
+| Review coverage (PR human) | **0%** | Belum ada PR dengan approval non-author sebelum merge |
+| Review depth | **0,0** komentar per 100 baris berubah | Review praktis belum ada — kualitas bergantung pada penulis saja |
+| Ukuran PR | median **771** baris; **66,7%** PR > 400 baris | PR terlalu besar untuk direview dengan baik; mendorong rubber-stamping |
+| Security review compliance | **0%** (5 PR sensitif) | Path sensitif di-merge tanpa sign-off keamanan tercatat |
+| CI green saat merge | **100%** | Baseline otomasi sudah kuat — pertahankan |
+| Tes | 164 Rust lib + 16 integration (1 ignored live) + suite self-check Python | Cakupan bagus, tetapi coverage belum diukur dan negative test keamanan ditambahkan belakangan |
+| Ruleset / CI | PR wajib, linear history, 5 check wajib, Dependabot, `cargo audit` | Gerbang mekanis kuat; yang kurang adalah lapisan manusia/pembelajaran |
 
-**Conclusion:** the tooling layer is ahead of the people layer. The fastest lever is not more tools — it is **structured senior review that teaches**, **small PRs**, **regression-first testing**, and **two or three automations** that remove the most repeated mistakes.
+**Kesimpulan:** lapisan tooling lebih maju daripada lapisan manusia. Tuas tercepat bukan menambah tool — melainkan **review senior terstruktur yang mengajarkan**, **PR kecil**, **testing regression-first**, dan **dua–tiga otomasi** yang menghilangkan kesalahan paling sering berulang.
 
 ---
 
-## 2. Key skill gaps (prioritized)
+## 2. Kesenjangan skill utama (berurutan prioritas)
 
-Levels: **1 Aware · 2 Guided · 3 Independent · 4 Proficient (reviews others) · 5 Expert (coaches)**. Full rubric in Appendix A.
+Level: **1 Aware · 2 Guided · 3 Independent · 4 Proficient (mereview orang lain) · 5 Expert (melatih)**. Rubrik lengkap di Lampiran A.
 
-| ID | Gap | Evidence in this repository | Target behaviour | Priority |
+| ID | Gap | Bukti di repositori ini | Perilaku target | Prioritas |
 | :--- | :--- | :--- | :--- | :---: |
-| **G1** | **State-lifecycle & error-path discipline** | `/undo` left a read grant behind → session bricked; review panel kept `review = Some` blocking the queue; overlay vs F-key desync; `/api/auth/profile` rolled back a name update silently; legacy MCP error stalled the turn; parallel tool batch could drop a `tool_result` | Every state transition has an explicit cleanup path and a test; no silent `let _ =` on user-visible failure paths; partial failures are surfaced | **P0** |
-| **G2** | **Security mindset & threat modelling** | Sensitive-file denylist missed keys/credential stores; OAuth discovery could be pointed at loopback; sanitization applied to one output path but not siblings; timing/enumeration in auth; ReDoS + header splitting flagged by CodeQL | Each PR states the trust boundary and threat considered; negative tests for abuse cases; Security checklist used fluently, not mechanically | **P0** |
-| **G3** | **Test design (regression-first, negative, deterministic)** | Many early fixes shipped without a failing-then-passing regression test; tests concentrated on happy paths; coverage never measured | Bug fix PRs start with a reproducing test; every security boundary has negative tests; no sleeps/live network in CI tests; diff coverage measured | **P1** |
-| **G4** | **Review craft (giving and receiving)** | 0% coverage, 0 comments/100 lines, median PR 1,509 lines, 66.7% > 400 lines | Reviewers give specific, severity-tagged, teaching feedback; authors split PRs and provide test evidence; review depth ≥ 1.0/100 lines | **P0** |
-| **G5** | **Async / performance reasoning & measurement** | Blocking scans on the async runtime, per-frame TUI rebuilds, unbounded buffers, per-line allocations; optimizations were found by reading, not by profiling | "Measure → bound → optimize → re-measure"; benchmarks/profiling notes in perf PRs; every buffer/cache has a cap | **P1** |
-| **G6** | **Web/API robustness (Python stdlib)** | Backtracking email regex (ReDoS), header value not stripped at the sink, unhandled `IntegrityError`, per-email lock race, `print()`-only logging | Linear-time validators, validate-before-mutate, explicit transaction boundaries, structured logs, abuse tests in `test_server.py` | **P1** |
-| **G7** | **Modular design & refactoring discipline** | `server.py` ~2k lines in one handler class; TUI state machine historically in one 4.5k-line file (split done); refactors mixed with behaviour changes | New logic lands in the right module; refactor PRs are behaviour-preserving with tests unchanged; design note for large/new modules | **P2** |
-| **G8** | **CI/CD, supply chain & operability** | Dependabot PRs sometimes stale (#14/#17); no coverage or review-metrics automation; release binaries unsigned (checksum TOFU); no structured logging/health detail | Monthly metrics automation, coverage visible in CI, zero stale dependency PRs, release signing/SBOM evaluated, runbook for deploy/rollback | **P2** |
+| **G1** | **Disiplin state-lifecycle & error path** | `/undo` meninggalkan read grant → sesi macet; panel review menyisakan `review = Some` yang memblokir antrean; desync overlay vs F-key; `/api/auth/profile` me-rollback update nama secara diam-diam; error MCP legacy membuat turn menggantung; batch tool paralel bisa menghilangkan `tool_result` | Setiap transisi state punya jalur cleanup eksplisit dan tes; tidak ada `let _ =` senyap pada kegagalan yang terlihat pengguna; kegagalan parsial dilaporkan | **P0** |
+| **G2** | **Security mindset & threat modelling** | Denylist file sensitif melewatkan private key/credential store; discovery OAuth bisa diarahkan ke loopback; sanitasi diterapkan di satu jalur output tapi tidak di saudaranya; timing/enumeration di auth; ReDoS + header splitting ditemukan CodeQL | Setiap PR menyatakan trust boundary dan ancaman yang dipertimbangkan; negative test untuk kasus penyalahgunaan; checklist Security dipakai dengan paham, bukan formalitas | **P0** |
+| **G3** | **Desain tes (regression-first, negatif, deterministik)** | Banyak perbaikan awal dikirim tanpa tes regresi yang gagal-dulu-lalu-lulus; tes terpusat di happy path; coverage belum pernah diukur | PR bug fix dimulai dengan tes reproduksi; setiap batas keamanan punya negative test; tidak ada sleep/live network di tes CI; diff coverage diukur | **P1** |
+| **G4** | **Review craft (memberi dan menerima)** | Coverage 0%, 0 komentar/100 baris, median PR 1.509 baris, 66,7% > 400 baris | Reviewer memberi feedback spesifik, bertag severity, dan mengajarkan; penulis memecah PR dan menyertakan bukti tes; review depth ≥ 1,0/100 baris | **P0** |
+| **G5** | **Penalaran async/performa & pengukuran** | Scan blocking di async runtime, rebuild TUI per frame, buffer tak terbatas, alokasi per baris; optimasi ditemukan dengan membaca kode, bukan profiling | "Ukur → batasi → optimasi → ukur ulang"; catatan benchmark/profiling di PR perf; setiap buffer/cache punya batas | **P1** |
+| **G6** | **Ketangguhan Web/API (Python stdlib)** | Regex email backtracking (ReDoS), nilai header belum di-strip di sink, `IntegrityError` tak tertangani, race lock per-email, logging hanya `print()` | Validator linear-time, validasi-sebelum-mutasi, batas transaksi eksplisit, log terstruktur, abuse test di `test_server.py` | **P1** |
+| **G7** | **Desain modular & disiplin refactor** | `server.py` ~2k baris dalam satu kelas handler; state machine TUI dulu satu file 4,5k baris (sudah dipecah); refactor tercampur perubahan perilaku | Logika baru masuk ke modul yang tepat; PR refactor behaviour-preserving dengan tes tidak berubah; design note untuk perubahan besar/modul baru | **P2** |
+| **G8** | **CI/CD, supply chain & operabilitas** | PR Dependabot kadang usang (#14/#17); belum ada otomasi coverage atau metrik review; binary rilis belum ditandatangani (checksum TOFU); belum ada structured logging/health detail | Otomasi metrik bulanan, coverage terlihat di CI, 0 PR dependensi usang, evaluasi signing/SBOM rilis, runbook deploy/rollback | **P2** |
 
-### 2.1 Skills matrix (hypothesis — confirm in Week 1)
+### 2.1 Skills matrix (hipotesis — konfirmasi di Minggu 1)
 
-Ratings are the **team minimum for the role**, not an individual performance score. `Cur → 90d target`.
+Rating adalah **minimum tim untuk peran tersebut**, bukan skor performa individu. `Skr → target 90 hari`.
 
 | Skill | Core Rust engineer | Web/API engineer | Frontend / generalist | Maintainer / reviewer |
 | :--- | :---: | :---: | :---: | :---: |
-| Rust ownership, errors, async discipline (G1, G5) | 2 → 3 | 1 → 2 | 1 → 2 | 4 → 4 |
+| Rust ownership, error, disiplin async (G1, G5) | 2 → 3 | 1 → 2 | 1 → 2 | 4 → 4 |
 | Security & threat modelling (G2, G6) | 2 → 3 | 2 → 3 | 2 → 3 | 4 → 4 |
-| Test design (G3) | 2 → 3 | 2 → 3 | 2 → 3 | 4 → 4 |
+| Desain tes (G3) | 2 → 3 | 2 → 3 | 2 → 3 | 4 → 4 |
 | Review craft (G4) | 2 → 3 | 2 → 3 | 2 → 3 | 4 → 4 |
-| Performance reasoning (G5) | 2 → 3 | 2 → 2 | 2 → 2 | 4 → 4 |
-| Modular design (G7) | 2 → 3 | 2 → 2 | 2 → 2 | 4 → 4 |
+| Penalaran performa (G5) | 2 → 3 | 2 → 2 | 2 → 2 | 4 → 4 |
+| Desain modular (G7) | 2 → 3 | 2 → 2 | 2 → 2 | 4 → 4 |
 | Web backend / Python (G6) | 1 → 2 | 3 → 4 | 2 → 2 | 4 → 4 |
 | CI/CD & supply chain (G8) | 2 → 2 | 2 → 2 | 2 → 2 | 3 → 4 |
 
-**Rule of two:** every security-sensitive module in `.github/CODEOWNERS` must have **at least two people at level ≥ 3** by the end of Q1 — this removes the bus-factor of 1.
+**Rule of two:** setiap modul sensitif keamanan di `.github/CODEOWNERS` harus punya **minimal dua orang di level ≥ 3** pada akhir Q1 — ini menghilangkan bus factor 1.
 
 ---
 
-## 3. Senior developer review & mentorship structure
+## 3. Struktur review senior & mentoring
 
-Three channels, each with a fixed slot and an artifact. If a session produces no artifact (comment, note, test, automation, decision), it is cancelled.
+Tiga kanal, masing-masing punya slot tetap dan artefak. Jika sebuah sesi tidak menghasilkan artefak (komentar, catatan, tes, otomasi, keputusan), sesi dibatalkan.
 
-### 3.1 Channel 1 — PR review as daily mentorship (every PR)
+### 3.1 Kanal 1 — Review PR sebagai mentoring harian (setiap PR)
 
-Use the 3-pass review from `CODE_REVIEW.md` §5, plus a **teaching layer**:
+Pakai review 3-pass dari `CODE_REVIEW.md` §5, ditambah **lapisan mengajar**:
 
-1. **Pass 1 — intent & scope (≤ 5 min):** does the PR do what it says, nothing more, and is it small enough?
-2. **Pass 2 — risk (correctness, security, edge cases):** run the Section 5 checklists; tag every comment with `[blocker]` / `[major]` / `[minor]` / `[nit]` / `[question]` / `[praise]`.
-3. **Pass 3 — craft (readability, maintainability, performance, tests):** add **one `[teach]` comment** on non-trivial PRs: the *why* behind a comment, the general pattern, and a pointer (doc, RFC, snippet) — e.g. "state flags must be cleared in `reset_transient_session_state`; here is the sibling case in `keys.rs`". `[teach]` is always non-blocking.
-4. **End-of-review summary** (required on non-trivial PRs): *1 strength · 1 growth area · 1 systemic action* (add a test, lint, checklist item, or automation). Systemic actions become issues labelled `quality` and are reviewed at the monthly metrics meeting.
+1. **Pass 1 — intent & scope (≤ 5 menit):** apakah PR melakukan apa yang diklaim, tidak lebih, dan cukup kecil?
+2. **Pass 2 — risiko (correctness, security, edge case):** jalankan checklist §5; beri tag tiap komentar `[blocker]` / `[major]` / `[minor]` / `[nit]` / `[question]` / `[praise]`.
+3. **Pass 3 — craft (readability, maintainability, performance, tes):** tambahkan **satu komentar `[teach]`** di PR non-trivial: *mengapa* di balik komentar, pola umumnya, dan rujukan (doc, RFC, potongan kode) — mis. "flag state harus dibersihkan di `reset_transient_session_state`; ini kasus saudaranya di `keys.rs`". `[teach]` selalu non-blocking.
+4. **Ringkasan akhir review** (wajib di PR non-trivial): *1 kekuatan · 1 area tumbuh · 1 aksi sistemik* (tambah tes, lint, item checklist, atau otomasi). Aksi sistemik menjadi issue berlabel `quality` dan ditinjau di pertemuan metrik bulanan.
 
-**Comment template**
+**Template komentar**
 
 ```
-[severity] file:line — <observation>
-Why: <risk or principle>
-Suggestion: <concrete direction or question>
-[teach] Pattern: <general rule> · Reference: <doc/test/sibling code>
+[severity] file:line — <observasi>
+Why: <risiko atau prinsip>
+Suggestion: <arahan konkret atau pertanyaan>
+[teach] Pattern: <aturan umum> · Reference: <doc/tes/kode saudara>
 ```
 
-**Progressive guidance (match the mode to the author's level in that area):**
+**Bimbingan progresif (mode menyesuaikan level penulis di area tersebut):**
 
-| Author level | Mode | What the senior does | What the senior does **not** do |
+| Level penulis | Mode | Yang dilakukan senior | Yang **tidak** dilakukan senior |
 | :---: | :--- | :--- | :--- |
-| 1–2 | **Directive** | Pairs or provides the fix direction, walks through the code together, links the exact pattern | Leave the author to guess a security fix alone |
-| 2–3 | **Guided** | Asks "what happens if the file is deleted here?", points to the checklist item | Hand over the patch before the author has tried |
-| 3–4 | **Collaborative** | Discusses trade-offs, challenges assumptions, reviews the author's proposed fix | Rewrite the design |
-| 4–5 | **Delegated** | Reviews outcome and risk only; asks the author to mentor someone else on the same pattern | Nitpick style |
+| 1–2 | **Directive** | Pairing atau memberi arah perbaikan, menelusuri kode bersama, menautkan pola persisnya | Membiarkan penulis menebak perbaikan keamanan sendirian |
+| 2–3 | **Guided** | Bertanya "apa yang terjadi kalau file dihapus di sini?", menunjuk item checklist | Memberikan patch sebelum penulis mencoba |
+| 3–4 | **Collaborative** | Mendiskusikan trade-off, menantang asumsi, mereview perbaikan usulan penulis | Menulis ulang desain |
+| 4–5 | **Delegated** | Hanya mereview hasil dan risiko; meminta penulis me-mentor orang lain pada pola yang sama | Nitpick gaya |
 
-**Hard rules:** security/data-loss `[blocker]` comments are always directive; growth feedback that is not tied to a code line goes to the 1:1, not the public PR thread.
+**Aturan keras:** komentar `[blocker]` keamanan/data-loss selalu directive; feedback pertumbuhan yang tidak terkait baris kode masuk ke 1:1, bukan thread PR publik.
 
-### 3.2 Channel 2 — Weekly Code Clinic (45 min, standing slot)
+### 3.2 Kanal 2 — Code Clinic mingguan (45 menit, slot tetap)
 
-| Segment | Time | Content |
+| Segmen | Waktu | Isi |
 | :--- | :---: | :--- |
-| PR walkthrough | 15 min | One real PR (rotating author) — author explains decisions, senior asks 3 questions ("what breaks if…?"), group identifies one missing test |
-| Pattern mini-lesson | 15 min | One theme from Section 2 (see workshop catalog, Appendix D), using code from this repository |
-| Open floor | 15 min | Blockers, design questions, "should I refactor this?" — decisions recorded in the notes |
+| Walkthrough PR | 15 menit | Satu PR nyata (penulis bergiliran) — penulis menjelaskan keputusan, senior bertanya 3 pertanyaan ("apa yang rusak jika…?"), kelompok menemukan satu tes yang hilang |
+| Mini-lesson pola | 15 menit | Satu tema dari §2 (lihat katalog workshop, Lampiran D), memakai kode dari repositori ini |
+| Open floor | 15 menit | Blocker, pertanyaan desain, "perlukah saya refactor ini?" — keputusan dicatat di notulen |
 
-Artifact: 5-line note in the clinic log (decisions + one action item with owner). No slides required.
+Artefak: catatan 5 baris di log clinic (keputusan + satu action item dengan pemilik). Tidak perlu slide.
 
-### 3.3 Channel 3 — Bi-weekly 1:1 & growth check-in (30 min)
+### 3.3 Kanal 3 — 1:1 & growth check-in dua-mingguan (30 menit)
 
-Template in Appendix B. Standing agenda: wins since last time → blockers → one skill focus (from the matrix) → feedback both directions → one action item. The senior also asks for feedback on their own reviews ("was my comment clear? did I give away the answer too early?").
+Template di Lampiran B. Agenda tetap: kemenangan sejak terakhir → blocker → satu fokus skill (dari matrix) → feedback dua arah → satu action item. Senior juga meminta feedback atas review-nya sendiri ("apakah komentar saya jelas? apakah saya terlalu cepat memberi jawaban?").
 
-### 3.4 Monthly workshop & quarterly architecture review
+### 3.4 Workshop bulanan & architecture review kuartalan
 
-- **Monthly workshop (60–90 min):** hands-on, one theme, real repository code; output is a merged improvement (test, refactor, doc, or automation), not just notes.
-- **Quarterly architecture review (90 min):** walk one module end-to-end (e.g. OAuth/MCP flow, session store, TUI state machine), update the risk list, re-score the skills matrix, and refresh this plan.
+- **Workshop bulanan (60–90 menit):** praktik langsung, satu tema, kode repositori nyata; output berupa perbaikan yang di-merge (tes, refactor, doc, atau otomasi), bukan sekadar catatan.
+- **Architecture review kuartalan (90 menit):** telusuri satu modul ujung-ke-ujung (mis. alur OAuth/MCP, session store, state machine TUI), perbarui daftar risiko, skor ulang skills matrix, dan segarkan rencana ini.
 
-### 3.5 Shadow-review & pairing program (how reviewers are made)
+### 3.5 Program shadow review & pairing (cara mencetak reviewer)
 
-1. **Shadow review:** the mentee writes their review first (comments in a scratch doc), the senior reviews independently, then a 20-minute compare-and-debrief: what did each catch, what was missed, why. The mentee posts the merged review under their name.
-2. After **3 successful shadow reviews** in an area, the mentee becomes a **backup reviewer** for that area and is added to `.github/CODEOWNERS` for it.
-3. **Pairing rotation:** each engineer pairs with the senior on one security-sensitive or complex PR per month (driver/navigator swap halfway). The junior drives; the senior asks questions rather than taking the keyboard.
+1. **Shadow review:** mentee menulis review lebih dulu (komentar di dokumen coretan), senior mereview independen, lalu compare-and-debrief 20 menit: apa yang masing-masing tangkap, apa yang terlewat, mengapa. Mentee memposting review gabungan atas namanya sendiri.
+2. Setelah **3 shadow review** sukses di suatu area, mentee menjadi **backup reviewer** area tersebut dan ditambahkan ke `.github/CODEOWNERS`.
+3. **Rotasi pairing:** setiap engineer berpasangan dengan senior pada satu PR sensitif/kompleks per bulan (tukar driver/navigator di tengah). Junior yang memegang keyboard; senior bertanya, bukan mengambil alih.
 
-### 3.6 Roles, time budget & avoiding the mentor bottleneck
+### 3.6 Peran, anggaran waktu & menghindari bottleneck mentor
 
-| Role | Responsibility | Time / week |
+| Peran | Tanggung jawab | Waktu / minggu |
 | :--- | :--- | :--- |
-| Tech Lead / Maintainer | Owns this plan, runs clinic & 1:1s, final escalation, monthly metrics review | ~4–5 h |
-| Reviewer of the week (rotates) | First responder on new PRs (≤ 4 working hours), applies Section 5 checklists, tags `[teach]` | ~2–3 h |
-| Senior reviewer bench | Second reviewer on security-sensitive PRs; shadow-review debriefs | ~1–2 h |
-| Author / mentee | Small PRs, self-review, regression tests, replies to every comment, brings one question to clinic | ~1–2 h |
+| Tech Lead / Maintainer | Pemilik rencana ini, menjalankan clinic & 1:1, eskalasi akhir, review metrik bulanan | ~4–5 jam |
+| Reviewer of the week (bergiliran) | Responden pertama PR baru (≤ 4 jam kerja), menerapkan checklist §5, memberi tag `[teach]` | ~2–3 jam |
+| Senior reviewer bench | Reviewer kedua untuk PR sensitif keamanan; debrief shadow review | ~1–2 jam |
+| Penulis / mentee | PR kecil, self-review, tes regresi, membalas semua komentar, membawa satu pertanyaan ke clinic | ~1–2 jam |
 
-Guardrails: max 2 reviews/day per senior (deep review beats volume); if the senior is unavailable > 1 business day, `CODE_REVIEW.md` §8.3 applies; once two people reach level ≥ 3 in an area, rotate the primary reviewer so knowledge spreads.
+Guardrail: maksimal 2 review/hari per senior (deep review lebih baik daripada volume); jika senior tidak tersedia > 1 hari kerja, `CODE_REVIEW.md` §8.3 berlaku; begitu dua orang mencapai level ≥ 3 di suatu area, rotasi reviewer utama agar pengetahuan menyebar.
 
 ---
 
-## 4. Code quality standards & workflows to adopt
+## 4. Standar kualitas kode & workflow yang diadopsi
 
-`CODE_REVIEW.md` remains the **source of truth** for review scope, roles, checklists, severity, approval criteria, and escalation. This section adds the minimum coding standards and the day-to-day workflows that make those standards teachable.
+`CODE_REVIEW.md` tetap menjadi **sumber kebenaran** untuk cakupan review, peran, checklist, severity, kriteria persetujuan, dan eskalasi. Bagian ini menambahkan standar coding minimum dan workflow harian yang membuat standar tersebut bisa diajarkan.
 
-### 4.1 Standards stack
+### 4.1 Lapisan standar
 
-| Layer | Artifact | Enforced by |
+| Lapisan | Artefak | Ditegakkan oleh |
 | :--- | :--- | :--- |
-| Review process | `CODE_REVIEW.md`, `.github/pull_request_template.md`, `.github/CODEOWNERS` | Ruleset + human review |
-| Security model | `SECURITY.md`, audit reports | Security checklist + `security:hold` |
-| Rust | `cargo fmt`, `clippy -D warnings`, tests, `cargo audit` | CI (3 OS) |
+| Proses review | `CODE_REVIEW.md`, `.github/pull_request_template.md`, `.github/CODEOWNERS` | Ruleset + review manusia |
+| Model keamanan | `SECURITY.md`, laporan audit | Checklist Security + `security:hold` |
+| Rust | `cargo fmt`, `clippy -D warnings`, tes, `cargo audit` | CI (3 OS) |
 | Python Web API | `website/backend/test_server.py`, CodeQL | CI |
-| Frontend | `node --check`, CSP, escaping rules | CI + review |
-| Local gate | `scripts/quality_gate.sh` | Author runs before requesting review |
-| Metrics | `scripts/review_metrics.py`, `docs/review-metrics-baseline.md` | Monthly review |
+| Frontend | `node --check`, CSP, aturan escaping | CI + review |
+| Gerbang lokal | `scripts/quality_gate.sh` | Penulis jalankan sebelum minta review |
+| Metrik | `scripts/review_metrics.py`, `docs/review-metrics-baseline.md` | Review bulanan |
 
-### 4.2 Non-negotiable coding rules (the "always" list)
+### 4.2 Aturan coding non-negosiasi (daftar "selalu")
 
 **Rust (`src/`)**
-1. `cargo fmt --check`, `clippy --locked --all-targets -- -D warnings`, and all tests pass locally (`scripts/quality_gate.sh`).
-2. Structured errors (`thiserror`); no `unwrap`/`expect`/panics on user-, model-, or file-controlled data.
-3. No silent failure on state-changing operations (`let _ =` requires a comment explaining why ignoring is safe).
-4. Every new state flag/queue/modal/approval is cleared in the reset path (`reset_transient_session_state` or its sibling) and covered by a test.
-5. Shared rules (approval, budget, plan mode, tool queue) are implemented once or tested for CLI ⇄ TUI parity.
-6. Blocking I/O or heavy CPU runs in `spawn_blocking` / a blocking thread, never on the async runtime or UI thread.
-7. Every buffer, channel, cache, and history has an explicit bound; every network call has a timeout and a body cap.
-8. Model- or file-derived text is sanitized (`sanitize_terminal_text`) before reaching the terminal.
-9. Paths are validated through `ContextPolicy` (`validate_candidate`, `validate_new_file_target`, `is_sensitive_rel_path`) — never joined manually.
-10. A bug fix ships with a regression test that fails before the fix.
+1. `cargo fmt --check`, `clippy --locked --all-targets -- -D warnings`, dan semua tes lulus lokal (`scripts/quality_gate.sh`).
+2. Error terstruktur (`thiserror`); tidak ada `unwrap`/`expect`/panic pada data yang dikendalikan user, model, atau file.
+3. Tidak ada kegagalan senyap pada operasi yang mengubah state (`let _ =` wajib komentar mengapa aman diabaikan).
+4. Setiap flag/queue/modal/approval state baru dibersihkan di jalur reset (`reset_transient_session_state` atau saudaranya) dan ditutup tes.
+5. Aturan bersama (approval, budget, plan mode, antrean tool) diimplementasikan sekali atau diuji paritas CLI ⇄ TUI-nya.
+6. I/O blocking atau CPU berat berjalan di `spawn_blocking`/thread blocking, tidak pernah di async runtime atau UI thread.
+7. Setiap buffer, channel, cache, dan riwayat punya batas eksplisit; setiap panggilan jaringan punya timeout dan batas body.
+8. Teks dari model/file disanitasi (`sanitize_terminal_text`) sebelum mencapai terminal.
+9. Path divalidasi lewat `ContextPolicy` (`validate_candidate`, `validate_new_file_target`, `is_sensitive_rel_path`) — jangan pernah di-join manual.
+10. Bug fix disertai tes regresi yang gagal sebelum perbaikan.
 
 **Python Web API (`website/backend/`)**
-1. Parameterized SQL only; validate all fields **before** any `UPDATE`/`INSERT`; commit or roll back explicitly.
-2. Input validation is linear-time — no backtracking regex on request data (`is_valid_email` is the pattern to copy).
-3. Any value placed into an HTTP header is stripped of CR/LF at the sink (`_send_redirect`), even if the caller already sanitized it.
-4. Authentication responses are uniform in body and timing; secrets never appear in logs, errors, or redirects.
-5. Every new endpoint/branch has a test in `test_server.py` using the fake OTP sender / Google exchanger (no live network).
-6. Prefer stdlib; no new runtime dependency without a maintainer decision recorded in the PR.
+1. SQL hanya berparameter; validasi semua field **sebelum** `UPDATE`/`INSERT` apa pun; commit atau rollback eksplisit.
+2. Validasi input linear-time — tidak ada regex backtracking pada data request (`is_valid_email` adalah pola yang dicontoh).
+3. Nilai apa pun yang masuk ke header HTTP di-strip CR/LF di sink (`_send_redirect`), meskipun pemanggil sudah menyanitasi.
+4. Respons autentikasi seragam dalam body dan timing; rahasia tidak pernah muncul di log, error, atau redirect.
+5. Setiap endpoint/cabang baru punya tes di `test_server.py` memakai fake OTP sender / Google exchanger (tanpa jaringan live).
+6. Utamakan stdlib; tidak ada dependensi runtime baru tanpa keputusan maintainer yang dicatat di PR.
 
 **JavaScript / HTML (`website/`)**
-1. All dynamic DOM content goes through `escapeHtml` / `textContent`; no inline event handlers (CSP `script-src 'self'`).
-2. External links get `rel="noopener noreferrer"`; user input is never concatenated into `innerHTML`.
-3. `node --check` passes for every modified file (CI checks all five bundles).
+1. Semua konten DOM dinamis lewat `escapeHtml` / `textContent`; tidak ada inline event handler (CSP `script-src 'self'`).
+2. Tautan eksternal mendapat `rel="noopener noreferrer"`; input pengguna tidak pernah dikonkatenasi ke `innerHTML`.
+3. `node --check` lulus untuk setiap file yang diubah (CI memeriksa kelima bundle).
 
-**Tests & docs**
-1. Deterministic tests only: temp dirs, in-memory SQLite, wiremock/fake servers; live-network tests are `#[ignore]`d.
-2. Test names describe behaviour; a security boundary gets at least one negative test.
-3. User-visible behaviour, flags, env vars, endpoints, or security posture → update README / `website/docs.html` / `SECURITY.md` in the same PR.
+**Tes & docs**
+1. Tes deterministik saja: temp dir, SQLite in-memory, wiremock/fake server; tes jaringan live di-`#[ignore]`.
+2. Nama tes mendeskripsikan perilaku; batas keamanan mendapat minimal satu negative test.
+3. Perubahan perilaku, flag, env var, endpoint, atau postur keamanan yang terlihat pengguna → perbarui README / `website/docs.html` / `SECURITY.md` di PR yang sama.
 
-### 4.3 Quality gates (end-to-end)
+### 4.3 Quality gate (ujung-ke-ujung)
 
 ```
-Local:   scripts/quality_gate.sh  (fmt · clippy · tests · test_server · node --check · py_compile · bash -n)
+Lokal:   scripts/quality_gate.sh  (fmt · clippy · tes · test_server · node --check · py_compile · bash -n)
    │
-PR:      template filled · self-review · CI green (ubuntu/windows/macos) · CodeQL · 1 non-author approval
-         · security sign-off for sensitive paths · no open [blocker]/[major]
+PR:      template terisi · self-review · CI hijau (ubuntu/windows/macos) · CodeQL · 1 approval non-author
+         · sign-off keamanan untuk path sensitif · tidak ada [blocker]/[major] terbuka
    │
-Merge:   squash/rebase only · linear history · branch deleted
+Merge:   hanya squash/rebase · linear history · branch dihapus
    │
-Post:    CodeQL on main · cargo audit (CI) · monthly review_metrics.py · quarterly capability review
+Post:    CodeQL di main · cargo audit (CI) · review_metrics.py bulanan · review kapabilitas kuartalan
    │
-Release: tag v* → 4-target build + SHA256SUMS → release checklist (smoke test, notes, rollback plan)
+Rilis:   tag v* → build 4 target + SHA256SUMS → release checklist (smoke test, catatan rilis, rencana rollback)
 ```
 
-### 4.4 Workflows
+### 4.4 Workflow
 
-| Workflow | Trigger | Steps | Evidence of done |
+| Workflow | Pemicu | Langkah | Bukti selesai |
 | :--- | :--- | :--- | :--- |
-| **Bug fix** | Defect or audit finding | Reproduce → write failing regression test → fix root cause → `quality_gate.sh` → PR referencing the finding → review → squash | Test fails before / passes after; PR links finding ID |
-| **Security-sensitive change** | Sensitive path per `CODE_REVIEW.md` §2.2 | Write threat note (boundary, threat, why safe) → implement with negative tests → security reviewer sign-off → `security:hold` if any doubt | Threat note in PR + abuse tests + sign-off |
-| **Refactor** | Code smell or design debt | Add/confirm tests first → behaviour-preserving commits → no unrelated fixes → PR states "no behaviour change" | Tests unchanged and green; diff is mechanical or well-scoped |
-| **Design-first** | > 400 lines, new module/endpoint, schema change, new dependency | 1-page design note (Appendix E) in an issue → 15-min design review at clinic → implement in small PRs | Issue with decision + linked PRs |
-| **Dependency bump** | Dependabot PR | CI green + read changelog for minor/major → merge within 3 business days; close obsolete PRs | No Dependabot PR older than 3 business days |
-| **Incident / hotfix** | Production issue | Minimal fix PR labelled `hotfix` → maintainer review ≤ 2 h → merge/deploy → post-merge review within 2 business days → follow-up issue if a gap escaped | Post-merge review comment + follow-up issue |
+| **Bug fix** | Defect atau temuan audit | Reproduksi → tulis tes regresi yang gagal → perbaiki akar masalah → `quality_gate.sh` → PR merujuk ID temuan → review → squash | Tes gagal sebelum / lulus sesudah; PR menautkan ID temuan |
+| **Perubahan sensitif keamanan** | Path sensitif per `CODE_REVIEW.md` §2.2 | Tulis threat note (batas, ancaman, mengapa aman) → implementasi + negative test → sign-off security reviewer → `security:hold` jika ragu | Threat note di PR + abuse test + sign-off |
+| **Refactor** | Code smell atau utang desain | Tambah/konfirmasi tes dulu → commit behaviour-preserving → tanpa perbaikan tak terkait → PR menyatakan "tanpa perubahan perilaku" | Tes tidak berubah dan hijau; diff mekanis atau terfokus |
+| **Design-first** | > 400 baris, modul/endpoint baru, perubahan skema, dependensi baru | Design note 1 halaman (Lampiran E) di issue → design review 15 menit di clinic → implementasi dalam PR kecil | Issue berisi keputusan + PR tertaut |
+| **Dependency bump** | PR Dependabot | CI hijau + baca changelog untuk minor/major → merge ≤ 3 hari kerja; tutup PR usang | Tidak ada PR Dependabot > 3 hari kerja |
+| **Insiden / hotfix** | Masalah produksi | PR fix minimal berlabel `hotfix` → review maintainer ≤ 2 jam → merge/deploy → post-merge review ≤ 2 hari kerja → issue lanjutan jika ada gap yang lolos | Komentar post-merge review + issue lanjutan |
 
 ---
 
-## 5. Concrete next steps — 30 / 60 / 90 days
+## 5. Langkah konkret — 30 / 60 / 90 hari
 
-### Week 1 — Calibration (days 1–7)
+### Minggu 1 — Kalibrasi (hari 1–7)
 
-| # | Action | Owner | Output |
+| # | Aksi | Pemilik | Output |
 | :---: | :--- | :--- | :--- |
-| 1 | Run `scripts/quality_gate.sh` on `main`; fix any local drift so every engineer has a green baseline | Maintainer | Green local gate |
-| 2 | Measure test coverage baseline (`cargo llvm-cov --workspace --summary-only` or `cargo tarpaulin`), record in scorecard | Maintainer | Coverage baseline number |
-| 3 | Self-assessment + 20-min calibration conversation per engineer against Appendix A; agree 2 focus skills each | Maintainer + each engineer | Filled skills matrix + individual focus |
-| 4 | Announce the two team themes for the quarter: **G1 state/error discipline** and **G2 security mindset** (G4 review craft runs continuously) | Maintainer | This plan updated with confirmed ratings |
-| 5 | Book recurring slots: weekly clinic (45 min), bi-weekly 1:1s (30 min), monthly workshop (90 min); pick reviewer-of-the-week rotation | Maintainer | Calendar invites |
-| 6 | Apply labels `quality`, `teach`, `design-note`, `mentor` in GitHub; enable private vulnerability reporting if not already on | Maintainer | Labels exist |
+| 1 | Jalankan `scripts/quality_gate.sh` di `main`; perbaiki drift lokal agar semua engineer punya baseline hijau | Maintainer | Gerbang lokal hijau |
+| 2 | Ukur baseline coverage tes (`cargo llvm-cov --workspace --summary-only` atau `cargo tarpaulin`), catat di scorecard | Maintainer | Angka baseline coverage |
+| 3 | Self-assessment + percakapan kalibrasi 20 menit per engineer memakai Lampiran A; sepakati 2 skill fokus masing-masing | Maintainer + tiap engineer | Skills matrix terisi + fokus individu |
+| 4 | Umumkan dua tema tim untuk kuartal: **G1 disiplin state/error** dan **G2 security mindset** (G4 review craft berjalan kontinu) | Maintainer | Rencana ini diperbarui dengan rating terkonfirmasi |
+| 5 | Jadwalkan slot berulang: clinic mingguan (45 menit), 1:1 dua-mingguan (30 menit), workshop bulanan (90 menit); pilih rotasi reviewer-of-the-week | Maintainer | Undangan kalender |
+| 6 | Buat label `quality`, `teach`, `design-note`, `mentor` di GitHub; aktifkan private vulnerability reporting bila belum | Maintainer | Label tersedia |
 
-### Days 8–30 — Foundations
+### Hari 8–30 — Fondasi
 
-- Run the weekly clinic twice; each session produces one action item and one merged improvement.
-- Every human PR gets a **3-pass review with at least one `[teach]` comment** and an end-of-review summary.
-- Start **shadow reviews**: each engineer shadows one PR per two weeks.
-- First **pairing session** on a security-sensitive PR (OAuth/MCP or Web API auth).
-- Add two automations from repeated review comments (candidates: diff coverage check in CI; `quality_gate.sh` mention in PR template; a lint or test for a repeated pattern).
-- **Milestone check (day 30):** review coverage ≥ 50%, median PR ≤ 600 lines, security review compliance 100%, first monthly metrics report published.
+- Jalankan clinic mingguan dua kali; setiap sesi menghasilkan satu action item dan satu perbaikan yang di-merge.
+- Setiap PR human mendapat **review 3-pass dengan minimal satu komentar `[teach]`** dan ringkasan akhir review.
+- Mulai **shadow review**: setiap engineer membayangi satu PR per dua minggu.
+- **Sesi pairing** pertama pada PR sensitif keamanan (OAuth/MCP atau auth Web API).
+- Tambahkan dua otomasi dari komentar review yang berulang (kandidat: cek diff coverage di CI; penyebutan `quality_gate.sh` di template PR; lint atau tes untuk pola berulang).
+- **Milestone check (hari 30):** review coverage ≥ 50%, median PR ≤ 600 baris, security review compliance 100%, laporan metrik bulanan pertama terbit.
 
-### Days 31–60 — Practice & reinforcement
+### Hari 31–60 — Praktik & penguatan
 
-- Monthly workshop #1: *State machines & cleanup paths* (Appendix D).
-- Each engineer posts **at least one independent review** (after shadow debrief) and completes one shadow review.
-- Second pairing rotation; clinic theme: *Threat modelling an endpoint / a tool boundary*.
-- Add coverage reporting to CI (informational, non-blocking) and a diff-coverage target for changed lines.
-- Clean up Dependabot backlog; keep latency ≤ 3 business days.
-- **Milestone check (day 60):** review coverage ≥ 80%, median PR ≤ 400 lines, > 400-line share ≤ 20%, review depth ≥ 0.8/100 lines, rubber-stamp ≤ 20%, one engineer becomes backup reviewer in a second area.
+- Workshop bulanan #1: *State machine & jalur cleanup* (Lampiran D).
+- Setiap engineer memposting **minimal satu review independen** (setelah debrief shadow) dan menyelesaikan satu shadow review.
+- Rotasi pairing kedua; tema clinic: *Threat modelling sebuah endpoint / batas tool*.
+- Tambahkan laporan coverage ke CI (informatif, non-blocking) dan target diff-coverage untuk baris berubah.
+- Bereskan backlog Dependabot; jaga latency ≤ 3 hari kerja.
+- **Milestone check (hari 60):** review coverage ≥ 80%, median PR ≤ 400 baris, porsi > 400 baris ≤ 20%, review depth ≥ 0,8/100 baris, rubber-stamp ≤ 20%, satu engineer menjadi backup reviewer di area kedua.
 
-### Days 61–90 — Independence & consolidation
+### Hari 61–90 — Kemandirian & konsolidasi
 
-- Monthly workshop #2: *Testing security boundaries & regression-first bug fixing* (Appendix D).
-- Each engineer **independently reviews two PRs** with senior spot-check only; update `.github/CODEOWNERS` for areas that now have two qualified reviewers.
-- Run the **quarterly architecture review**: re-score the skills matrix, review the scorecard, confirm next quarter's two themes.
-- Publish Q1 goals: keep P0 targets, pick two new themes from remaining gaps (G3/G5/G6).
-- **Milestone check (day 90):** review coverage 100% (excluding documented solo-mode PRs), median PR ≤ 250 lines, review depth ≥ 1.0, security review compliance 100%, zero open High/Medium audit findings older than 30 days, every sensitive module has ≥ 2 people at level ≥ 3.
+- Workshop bulanan #2: *Menguji batas keamanan & bug fixing regression-first* (Lampiran D).
+- Setiap engineer **mereview dua PR secara independen** dengan senior hanya spot-check; perbarui `.github/CODEOWNERS` untuk area yang kini punya dua reviewer mumpuni.
+- Jalankan **architecture review kuartalan**: skor ulang skills matrix, tinjau scorecard, tetapkan dua tema kuartal berikutnya.
+- Terbitkan goal Q1: pertahankan target P0, pilih dua tema baru dari gap tersisa (G3/G5/G6).
+- **Milestone check (hari 90):** review coverage 100% (di luar PR solo-mode terdokumentasi), median PR ≤ 250 baris, review depth ≥ 1,0, security review compliance 100%, nol temuan audit High/Medium terbuka > 30 hari, setiap modul sensitif punya ≥ 2 orang di level ≥ 3.
 
-### Ongoing cadence
+### Kadensi berkelanjutan
 
-| Cadence | Ritual | Duration | Artifact |
+| Kadensi | Ritual | Durasi | Artefak |
 | :--- | :--- | :---: | :--- |
-| Per PR | 3-pass review + `[teach]` + summary | 30–45 min | PR review |
-| Weekly | Code Clinic + PR triage | 45 + 15 min | Clinic note + action item |
-| Bi-weekly | 1:1 growth check-in | 30 min | Action item in 1:1 notes |
-| Monthly | Metrics review + workshop | 30 + 60–90 min | Metrics report + merged improvement |
-| Quarterly | Architecture review + retro + plan update | 90 min | Updated plan, skills matrix, scorecard |
+| Per PR | Review 3-pass + `[teach]` + ringkasan | 30–45 menit | Review PR |
+| Mingguan | Code Clinic + triage PR | 45 + 15 menit | Catatan clinic + action item |
+| Dua-mingguan | 1:1 growth check-in | 30 menit | Action item di catatan 1:1 |
+| Bulanan | Review metrik + workshop | 30 + 60–90 menit | Laporan metrik + perbaikan yang di-merge |
+| Kuartalan | Architecture review + retro + update rencana | 90 menit | Rencana, skills matrix, scorecard terbaru |
 
 ---
 
-## 6. Measurable goals & tracking
+## 6. Target terukur & pelacakan
 
-All metrics are team-level process indicators, never individual performance ratings. Collect monthly with the same method; record values in `docs/capability-scorecard.csv` and the monthly review note.
+Semua metrik adalah indikator proses tingkat tim, bukan penilaian performa individu. Kumpulkan bulanan dengan metode yang sama; catat nilainya di `docs/capability-scorecard.csv` dan catatan review bulanan.
 
-### 6.1 Code quality & review metrics (source: `scripts/review_metrics.py`)
+### 6.1 Metrik kualitas kode & review (sumber: `scripts/review_metrics.py`)
 
-| Metric | Baseline (20 Dec) | Day 30 | Day 60 | Day 90 | Day 180 |
+| Metrik | Baseline (20 Des) | Hari 30 | Hari 60 | Hari 90 | Hari 180 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Review coverage (human PRs with non-author approval) | 0% | ≥ 50% | ≥ 80% | 100%* | 100%* |
-| PR size — median changed lines | 1,509 | ≤ 600 | ≤ 400 | ≤ 250 | ≤ 250 |
-| PRs > 400 lines | 66.7% | ≤ 40% | ≤ 20% | ≤ 15% | ≤ 10% |
-| Review depth (human comments / 100 lines) | 0.0 | ≥ 0.5 | ≥ 0.8 | ≥ 1.0 | ≥ 1.0 |
+| Review coverage (PR human dengan approval non-author) | 0% | ≥ 50% | ≥ 80% | 100%* | 100%* |
+| Ukuran PR — median baris berubah | 771 | ≤ 600 | ≤ 400 | ≤ 250 | ≤ 250 |
+| PR > 400 baris | 66,7% | ≤ 40% | ≤ 20% | ≤ 15% | ≤ 10% |
+| Review depth (komentar human / 100 baris) | 0,0 | ≥ 0,5 | ≥ 0,8 | ≥ 1,0 | ≥ 1,0 |
 | Security review compliance | 0% | 100% | 100% | 100% | 100% |
-| Rubber-stamp rate | n/a | measured | ≤ 20% | ≤ 20% | ≤ 10% |
-| First response (median) | n/a | ≤ 8 working h | ≤ 8 working h | ≤ 4 working h | ≤ 4 working h |
-| Review dwell (median / p90) | 0.2 h / 0.3 h | ≤ 24 h / ≤ 48 h | ≤ 24 h / ≤ 48 h | ≤ 24 h / ≤ 48 h | ≤ 16 h / ≤ 32 h |
-| CI green at merge | 100% | 100% | ≥ 85% | ≥ 85% | ≥ 90% |
-| Dependabot merge latency (median) | 0.0 days | ≤ 3 days | ≤ 3 days | ≤ 3 days | ≤ 3 days |
-| Checklist compliance (quarterly sample) | not measured | baseline | ≥ 90% | ≥ 95% | ≥ 95% |
+| Rubber-stamp rate | n/a | diukur | ≤ 20% | ≤ 20% | ≤ 10% |
+| First response (median) | n/a | ≤ 8 jam kerja | ≤ 8 jam kerja | ≤ 4 jam kerja | ≤ 4 jam kerja |
+| Review dwell (median / p90) | 0,2 j / 0,3 j | ≤ 24 j / ≤ 48 j | ≤ 24 j / ≤ 48 j | ≤ 24 j / ≤ 48 j | ≤ 16 j / ≤ 32 j |
+| CI green saat merge | 100% | 100% | ≥ 85% | ≥ 85% | ≥ 90% |
+| Latency merge Dependabot (median) | 0,0 hari | ≤ 3 hari | ≤ 3 hari | ≤ 3 hari | ≤ 3 hari |
+| Checklist compliance (sampling kuartalan) | belum diukur | baseline | ≥ 90% | ≥ 95% | ≥ 95% |
 
-\* PRs using the documented solo-maintainer fallback (`review:solo`) are reported separately and capped at 20% of human PRs from day 90.
+\* PR yang memakai fallback solo-maintainer terdokumentasi (`review:solo`) dilaporkan terpisah dan dibatasi maksimal 20% dari PR human mulai hari 90.
 
-### 6.2 Defect & security metrics
+### 6.2 Metrik defect & keamanan
 
-| Metric | Baseline | Day 30 | Day 60 | Day 90 | Source |
+| Metrik | Baseline | Hari 30 | Hari 60 | Hari 90 | Sumber |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| Open CodeQL alerts (High/Medium) | 0 | 0 | 0 | 0 | GitHub code scanning |
-| `cargo audit` advisories | 0 | 0 | 0 | 0 | CI |
-| Escaped defects (post-merge bugs per 10 human PRs) | establish baseline | baseline set | −25% vs baseline | −50% vs baseline | Issues labelled `bug` + `escaped` |
-| Critical/security escapes | 0 | 0 | 0 | 0 | Issues / audits |
-| Audit findings Medium+ open > 30 days | 0 | 0 | 0 | 0 | `AUDIT_*.md` / issues |
-| Bug-fix PRs with a regression test | not measured | ≥ 80% | 100% | 100% | PR sample |
-| Line coverage (workspace) | measured week 1 | +5 pts | +10 pts | +15 pts or ≥ 70% | `cargo llvm-cov` |
-| Diff coverage on changed lines (Rust + Python) | not measured | informational | ≥ 60% | ≥ 70% | CI report |
-| Stale Dependabot PRs (> 3 business days) | 2 | 0 | 0 | 0 | GitHub PR list |
+| Alert CodeQL terbuka (High/Medium) | 0 | 0 | 0 | 0 | GitHub code scanning |
+| Advisory `cargo audit` | 0 | 0 | 0 | 0 | CI |
+| Escaped defect (bug post-merge per 10 PR human) | tetapkan baseline | baseline ditetapkan | −25% vs baseline | −50% vs baseline | Issue berlabel `bug` + `escaped` |
+| Escaped critical/security | 0 | 0 | 0 | 0 | Issue / audit |
+| Temuan audit Medium+ terbuka > 30 hari | 0 | 0 | 0 | 0 | `AUDIT_*.md` / issue |
+| PR bug fix dengan tes regresi | belum diukur | ≥ 80% | 100% | 100% | Sampel PR |
+| Line coverage (workspace) | diukur Minggu 1 | +5 poin | +10 poin | +15 poin atau ≥ 70% | `cargo llvm-cov` |
+| Diff coverage baris berubah (Rust + Python) | belum diukur | informatif | ≥ 60% | ≥ 70% | Laporan CI |
+| PR Dependabot usang (> 3 hari kerja) | 2 | 0 | 0 | 0 | Daftar PR GitHub |
 
-### 6.3 Capability & mentorship metrics
+### 6.3 Metrik kapabilitas & mentoring
 
-| Metric | Baseline | Day 30 | Day 60 | Day 90 |
+| Metrik | Baseline | Hari 30 | Hari 60 | Hari 90 |
 | :--- | :--- | :--- | :--- | :--- |
-| Clinic attendance | n/a | ≥ 80% | ≥ 80% | ≥ 80% |
-| 1:1 completion (bi-weekly) | n/a | 100% | ≥ 90% | ≥ 90% |
-| Non-trivial PRs with ≥ 1 `[teach]` comment | 0% | ≥ 50% | ≥ 80% | ≥ 80% |
-| Shadow reviews completed | 0 | 1 per engineer | 2 per engineer | 2 + 2 independent reviews each |
-| Pairing sessions | 0 | 1 | 2 | 3 |
-| Qualified backup reviewers per sensitive area | 0–1 | 1 | 1–2 | ≥ 2 |
-| Skills matrix: focus skills at target level | 0 of 2 | — | 1 of 2 | 2 of 2 per engineer |
-| Design notes for large changes (> 400 lines / new module) | 0% | ≥ 50% | 100% | 100% |
-| Monthly metrics report published | 0 | 1 | 2 | 3 |
+| Kehadiran clinic | n/a | ≥ 80% | ≥ 80% | ≥ 80% |
+| Penyelesaian 1:1 (dua-mingguan) | n/a | 100% | ≥ 90% | ≥ 90% |
+| PR non-trivial dengan ≥ 1 komentar `[teach]` | 0% | ≥ 50% | ≥ 80% | ≥ 80% |
+| Shadow review selesai | 0 | 1 per engineer | 2 per engineer | 2 + 2 review independen masing-masing |
+| Sesi pairing | 0 | 1 | 2 | 3 |
+| Backup reviewer mumpuni per area sensitif | 0–1 | 1 | 1–2 | ≥ 2 |
+| Skills matrix: skill fokus mencapai target | 0 dari 2 | — | 1 dari 2 | 2 dari 2 per engineer |
+| Design note untuk perubahan besar (> 400 baris / modul baru) | 0% | ≥ 50% | 100% | 100% |
+| Laporan metrik bulanan terbit | 0 | 1 | 2 | 3 |
 
-### 6.4 How to measure (repeatable procedure)
+### 6.4 Cara mengukur (prosedur berulang)
 
-1. **Monthly (30 min, last Friday):** run
+1. **Bulanan (30 menit, Jumat terakhir):** jalankan
    ```bash
    GITHUB_TOKEN=<token> python3 scripts/review_metrics.py \
-     --repo nuellpr/Dalang-Harness --since <first day of month> \
-     --escaped-bugs <count of bug/security issues attributable to PRs merged this month> \
+     --repo nuellpr/Dalang-Harness --since <hari pertama bulan ini> \
+     --escaped-bugs <jumlah issue bug/keamanan yang terkait PR merge bulan ini> \
      --output docs/review-metrics-<YYYY-MM>.md
    ```
-   Copy the values into `docs/capability-scorecard.csv`; compare with targets; write one action per missed target.
-2. **Quarterly (sample):** score 10 merged PRs (or all if fewer) against `CODE_REVIEW.md` §5 checklists; compute checklist compliance; record examples of good reviews.
-3. **Quarterly (skills):** re-score the skills matrix in the architecture review using evidence (PRs reviewed, shadow reviews completed, defects escaped) — not self-report alone.
-4. **Guardrails:** never trade security sign-off for speed; if review depth rises but escaped defects do not fall, investigate review *quality* (are comments catching risk or style?); if dwell time rises while coverage stays flat, reduce WIP or split PRs; metrics are reviewed by the team, never used to rank individuals.
+   Salin nilainya ke `docs/capability-scorecard.csv`; bandingkan dengan target; tulis satu aksi untuk setiap target yang meleset.
+2. **Kuartalan (sampling):** skor 10 PR yang sudah di-merge (atau semua jika kurang) terhadap checklist `CODE_REVIEW.md` §5; hitung checklist compliance; catat contoh review yang baik.
+3. **Kuartalan (skills):** skor ulang skills matrix di architecture review memakai bukti (PR yang direview, shadow review selesai, defect yang lolos) — bukan self-report semata.
+4. **Guardrail:** jangan pernah menukar sign-off keamanan dengan kecepatan; jika review depth naik tetapi escaped defect tidak turun, selidiki *kualitas* review (apakah komentarnya menangkap risiko atau sekadar gaya?); jika dwell time naik sementara coverage stagnan, kurangi WIP atau pecah PR; metrik ditinjau tim, tidak pernah dipakai untuk meranking individu.
 
 ---
 
-## 7. Risks & mitigations
+## 7. Risiko & mitigasi
 
-| Risk | Early warning | Mitigation |
+| Risiko | Tanda awal | Mitigasi |
 | :--- | :--- | :--- |
-| **Mentor bottleneck** (single senior) | First-response time > 8 h; clinic skipped | Reviewer-of-the-week rotation, shadow-review ladder, cap 2 deep reviews/day, solo-maintainer fallback in `CODE_REVIEW.md` §3.2 |
-| **Metrics theater** | Comments inflated with nits; rubber-stamp unchanged | Pair depth with escaped-defect rate; `[nit]`/`[teach]` counted separately; quarterly checklist sampling |
-| **Review slows delivery** | Dwell time rising, PRs piling up | Small PRs (≤ 250 lines), design-first for big changes, auto-merge after approval, hotfix path |
-| **Meetings crowd out work** | Clinic/workshop without artifacts | "No artifact → cancel"; 45/30/90-min hard stops; async notes |
-| **Skills assessment bias** | Ratings cluster at 3 without evidence | Level rubric requires observable evidence; calibrate across reviewers; re-score quarterly |
-| **Knowledge stays concentrated** | Same person reviews every sensitive PR | Rule of two; rotate primary reviewer; pair on every sensitive change |
-| **Standards rot** | Checklist items repeated 3+ times, docs outdated | "Automate the third repetition"; plan and `CODE_REVIEW.md` versioned and updated quarterly |
+| **Bottleneck mentor** (satu senior) | First-response time > 8 jam; clinic terlewat | Rotasi reviewer-of-the-week, tangga shadow review, batas 2 deep review/hari, fallback solo-maintainer di `CODE_REVIEW.md` §3.2 |
+| **Metrik sebagai teater** | Komentar membengkak dengan nit; rubber-stamp tidak berubah | Pasangkan depth dengan escaped-defect rate; `[nit]`/`[teach]` dihitung terpisah; sampling checklist kuartalan |
+| **Review memperlambat delivery** | Dwell time naik, PR menumpuk | PR kecil (≤ 250 baris), design-first untuk perubahan besar, auto-merge setelah approval, jalur hotfix |
+| **Rapat menggerus waktu kerja** | Clinic/workshop tanpa artefak | "Tanpa artefak → batalkan"; batas keras 45/30/90 menit; notulen async |
+| **Bias penilaian skill** | Rating menumpuk di 3 tanpa bukti | Rubrik level wajib bukti observabel; kalibrasi antar reviewer; skor ulang kuartalan |
+| **Pengetahuan tetap terpusat** | Orang yang sama mereview semua PR sensitif | Rule of two; rotasi reviewer utama; pairing di setiap perubahan sensitif |
+| **Standar membusuk** | Item checklist diulang 3+ kali, docs usang | "Otomatiskan pengulangan ketiga"; rencana dan `CODE_REVIEW.md` diberi versi dan diperbarui kuartalan |
 
 ---
 
-## 8. Appendices
+## 8. Lampiran
 
-### A. Skills level rubric
+### A. Rubrik level skill
 
-| Level | Label | Observable evidence |
+| Level | Label | Bukti observabel |
 | :---: | :--- | :--- |
-| 1 | Aware | Understands the concept; needs guidance to apply it; has not shipped a change using it |
-| 2 | Guided | Applies it with a checklist or reviewer prompts; needs help on edge cases |
-| 3 | Independent | Ships changes in the area unaided; writes tests for edge cases; explains decisions in a PR |
-| 4 | Proficient | Reviews others' changes in the area; spots missing edge cases/abuse cases; mentors level 1–2; has resolved an incident or audit finding here |
-| 5 | Expert | Sets the standard for the area; designs new patterns; coaches level 4; recognised reference for the team |
+| 1 | Aware | Paham konsepnya; butuh bimbingan untuk menerapkan; belum pernah mengirim perubahan yang memakainya |
+| 2 | Guided | Menerapkannya dengan checklist atau arahan reviewer; butuh bantuan di edge case |
+| 3 | Independent | Mengirim perubahan di area itu tanpa bantuan; menulis tes untuk edge case; menjelaskan keputusan di PR |
+| 4 | Proficient | Mereview perubahan orang lain di area itu; menemukan edge case/abuse case yang hilang; me-mentor level 1–2; pernah menyelesaikan insiden atau temuan audit di area ini |
+| 5 | Expert | Menetapkan standar area; merancang pola baru; melatih level 4; menjadi rujukan tim |
 
-Evidence for each level comes from PRs, reviews, tests, design notes, and incidents — not years of experience.
+Bukti untuk tiap level berasal dari PR, review, tes, design note, dan insiden — bukan lama pengalaman.
 
-### B. 1:1 / growth check-in template (30 min)
-
-```
-Date:            Engineer:            Senior:
-1. Wins since last 1:1 (2–3 items):
-2. Blockers / friction (what slows you down?):
-3. Skill focus: <skill from matrix> — evidence since last time:
-4. Feedback to the engineer (specific, behavioural, ≤ 2 items):
-5. Feedback to the senior / team (what should we change?):
-6. One action item (owner + due date):
-Next 1:1:
-```
-
-### C. Teaching review comment — worked example
+### B. Template 1:1 / growth check-in (30 menit)
 
 ```
-[major] src/ui/app/keys.rs:648 — Leaving the Review view with Esc clears `self.view` but keeps
-`self.review = Some`, so `try_dequeue_next_prompt()` stays blocked forever.
-Why: queued prompts are gated on `review.is_none()`; any state that gates a queue must be cleared
-on every exit path (apply, reject, Esc, session switch).
-Suggestion: clear `self.review` when leaving the view and add a regression test that queues a
-prompt, opens a review, presses Esc, and asserts the prompt is dispatched.
-[teach] Pattern: pair every "enter state" with its "exit state" in the same function or in
-`reset_transient_session_state`. Reference: `src/ui/app/tests.rs` (closing_review_panel…).
+Tanggal:         Engineer:            Senior:
+1. Kemenangan sejak 1:1 terakhir (2–3 item):
+2. Blocker / gesekan (apa yang memperlambat Anda?):
+3. Fokus skill: <skill dari matrix> — bukti sejak terakhir:
+4. Feedback untuk engineer (spesifik, behavioural, ≤ 2 item):
+5. Feedback untuk senior / tim (apa yang perlu kita ubah?):
+6. Satu action item (pemilik + tenggat):
+1:1 berikutnya:
 ```
 
-### D. Workshop catalog (one per month, rotate)
+### C. Contoh komentar review yang mengajar
 
-| # | Theme | Gaps | Exercise on this repo | Output |
+```
+[major] src/ui/app/keys.rs:648 — Keluar dari view Review dengan Esc membersihkan `self.view` tapi
+membiarkan `self.review = Some`, sehingga `try_dequeue_next_prompt()` terblokir selamanya.
+Why: prompt antrean digerbangi `review.is_none()`; state apa pun yang menggerbangi antrean harus
+dibersihkan di setiap jalur keluar (apply, reject, Esc, pindah sesi).
+Suggestion: bersihkan `self.review` saat keluar view dan tambahkan tes regresi yang mengantrekan
+prompt, membuka review, menekan Esc, lalu memastikan prompt dikirim.
+[teach] Pattern: pasangkan setiap "masuk state" dengan "keluar state"-nya di fungsi yang sama atau
+di `reset_transient_session_state`. Reference: `src/ui/app/tests.rs` (closing_review_panel…).
+```
+
+### D. Katalog workshop (satu per bulan, bergiliran)
+
+| # | Tema | Gap | Latihan di repo ini | Output |
 | :---: | :--- | :---: | :--- | :--- |
-| 1 | State machines & cleanup paths | G1 | Map every flag in `AppState`; list where it is set/cleared; find one missing reset and add a test | State-transition table + test |
-| 2 | Threat modelling an endpoint / tool boundary | G2 | Threat-model `/api/auth/forgot-password` or `read_file` using STRIDE; identify trust boundaries and abuse tests | Threat note + 2 negative tests |
-| 3 | Testing security boundaries & regression-first fixes | G3 | Take a past audit finding, write the failing test first, then re-apply the fix | Regression tests |
-| 4 | Rust error handling & async discipline | G1, G5 | Audit `let _ =` and blocking calls in `src/`; convert two to explicit handling / `spawn_blocking` | PR with cleanup |
-| 5 | Measuring before optimizing | G5 | Profile TUI render and `search_files` on a large repo; propose a bound/caching change with before/after numbers | Benchmark note |
-| 6 | Refactoring safely | G7 | Extract one cohesive module from `server.py` with tests unchanged; behaviour-preserving PR | Refactor PR |
+| 1 | State machine & jalur cleanup | G1 | Petakan setiap flag di `AppState`; daftar tempat di-set/dibersihkan; temukan satu reset yang hilang dan tambahkan tes | Tabel transisi state + tes |
+| 2 | Threat modelling endpoint / batas tool | G2 | Threat-model `/api/auth/forgot-password` atau `read_file` dengan STRIDE; identifikasi trust boundary dan abuse test | Threat note + 2 negative test |
+| 3 | Menguji batas keamanan & perbaikan regression-first | G3 | Ambil temuan audit lama, tulis tes gagal lebih dulu, lalu terapkan ulang perbaikannya | Tes regresi |
+| 4 | Error handling Rust & disiplin async | G1, G5 | Audit `let _ =` dan panggilan blocking di `src/`; konversi dua di antaranya ke penanganan eksplisit / `spawn_blocking` | PR berisi cleanup |
+| 5 | Mengukur sebelum mengoptimasi | G5 | Profil render TUI dan `search_files` di repo besar; usulkan perubahan batas/caching dengan angka sebelum-sesudah | Catatan benchmark |
+| 6 | Refactor dengan aman | G7 | Ekstrak satu modul kohesif dari `server.py` dengan tes tidak berubah; PR behaviour-preserving | PR refactor |
 
-### E. One-page design note template (for > 400-line or new-module changes)
+### E. Template design note satu halaman (untuk perubahan > 400 baris atau modul baru)
 
 ```
-Title:            Author:            Date:
-Problem / context (3–5 lines):
-Proposed approach (bullets, include alternatives considered and why rejected):
-Trust boundaries & security considerations:
-Data / schema / compatibility impact:
-Test plan (unit, integration, negative, manual):
-Rollout / rollback plan:
-Estimated size (files, lines) and PR split:
-Decision (recorded at clinic):            Date:
+Judul:            Penulis:            Tanggal:
+Masalah / konteks (3–5 baris):
+Pendekatan usulan (poin-poin, sertakan alternatif yang dipertimbangkan dan alasan ditolak):
+Trust boundary & pertimbangan keamanan:
+Dampak data / skema / kompatibilitas:
+Rencana tes (unit, integrasi, negatif, manual):
+Rencana rollout / rollback:
+Perkiraan ukuran (file, baris) dan pemecahan PR:
+Keputusan (dicatat di clinic):            Tanggal:
 ```
 
-### F. Quality gate quick reference
+### F. Referensi cepat quality gate
 
 ```bash
-# Run everything CI runs (local)
+# Jalankan semua yang dijalankan CI (lokal)
 bash scripts/quality_gate.sh
 
-# Individual checks
+# Pemeriksaan individual
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
@@ -437,6 +437,7 @@ bash -n install.sh website/deploy-vps.sh
 
 ### G. Change log
 
-| Version | Date | Change |
+| Versi | Tanggal | Perubahan |
 | :--- | :--- | :--- |
-| 1.0 | 2026-12-20 | Initial capability & mentorship plan, scorecard, local quality gate, `[teach]` review tag. |
+| 1.0 | 2026-12-20 | Rencana kapabilitas & mentoring awal, scorecard, quality gate lokal, tag review `[teach]`. |
+| 1.1 | 2026-12-20 | Diterjemahkan ke Bahasa Indonesia; isi dan target tidak berubah. |

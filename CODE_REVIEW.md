@@ -1,446 +1,449 @@
-# Code Review Standard & Process — Dalang Harness
+# Standar & Proses Code Review — Dalang Harness
 
-| Field | Value |
+| Field | Nilai |
 | :--- | :--- |
-| Owner | Maintainer (`@nuellpr`) |
-| Version | 1.1 (2026-12-20) |
-| Applies to | `nuellpr/Dalang-Harness` — Rust CLI/TUI (`src/`), Web API (`website/backend/`), static site (`website/`), installers, CI/CD, docs |
-| Related documents | `SECURITY.md`, `SECURITY_AUDIT.md`, `AUDIT_2026-12-20.md`, `docs/CAPABILITY_PLAN.md` (mentorship & skill growth), `.github/pull_request_template.md`, `.github/CODEOWNERS`, `scripts/review_metrics.py`, `scripts/quality_gate.sh` |
+| Pemilik | Maintainer (`@nuellpr`) |
+| Versi | 1.2 (2026-12-20) — terjemahan Bahasa Indonesia |
+| Berlaku untuk | `nuellpr/Dalang-Harness` — Rust CLI/TUI (`src/`), Web API (`website/backend/`), website statis (`website/`), installer, CI/CD, docs |
+| Dokumen terkait | `SECURITY.md`, `SECURITY_AUDIT.md`, `AUDIT_2026-12-20.md`, `docs/CAPABILITY_PLAN.md` (mentoring & pertumbuhan skill), `.github/pull_request_template.md`, `.github/CODEOWNERS`, `scripts/review_metrics.py`, `scripts/quality_gate.sh` |
 
 ---
 
-## 1. Purpose & Principles
+## 1. Tujuan & Prinsip
 
-**Goal:** make code quality predictable and independent of who happens to write or merge a change.
+**Tujuan:** membuat kualitas kode dapat diprediksi dan tidak bergantung pada siapa yang kebetulan menulis atau me-merge perubahan.
 
-1. **Review the change, not the person.** Comments target code, risk, and evidence.
-2. **Automate the mechanical, review the semantic.** Formatting, lint, tests, dependency audit, syntax checks, and SAST belong to CI. Humans focus on correctness, design, security boundaries, and edge cases a machine cannot judge.
-3. **Risk-proportional depth.** A typo fix in a docs file and a change to OAuth token handling must not receive the same scrutiny. Section 3 defines trigger tiers.
-4. **Small, single-purpose changes.** Review quality collapses above ~400 changed lines. Split refactors from behaviour changes.
-5. **Every blocking comment is actionable.** State severity, why it matters, and a concrete direction.
-6. **Evidence over assertion.** "Tests pass" means the PR shows which tests were added/run and CI is green.
-7. **The standard evolves.** Repeated review comments are a signal to add a lint, test, or checklist item (Section 9.4).
+1. **Review perubahan, bukan orangnya.** Komentar menyasar kode, risiko, dan bukti.
+2. **Otomatiskan yang mekanis, review yang semantik.** Formatting, lint, tes, audit dependensi, cek sintaks, dan SAST adalah tugas CI. Manusia fokus pada correctness, desain, batas keamanan, dan edge case yang tidak bisa dinilai mesin.
+3. **Kedalaman proporsional risiko.** Perbaikan typo di file docs dan perubahan penanganan token OAuth tidak boleh mendapat scrutiny yang sama. Bagian 2.2 mendefinisikan tier pemicu.
+4. **Perubahan kecil, satu tujuan.** Kualitas review runtuh di atas ~400 baris berubah. Pisahkan refactor dari perubahan perilaku.
+5. **Setiap komentar blocking harus bisa ditindaklanjuti.** Sebutkan severity, mengapa penting, dan arah perbaikan yang konkret.
+6. **Bukti di atas klaim.** "Tes lulus" berarti PR menunjukkan tes apa yang ditambah/dijalankan dan CI hijau.
+7. **Standar ini berevolusi.** Komentar review yang berulang adalah sinyal untuk menambah lint, tes, atau item checklist (Bagian 9.4).
 
 ---
 
-## 2. Review Scope
+## 2. Cakupan Review
 
-### 2.1 In scope (requires review before merge)
+### 2.1 Dalam cakupan (wajib direview sebelum merge)
 
-Everything that lands on `main`: source code, tests, migrations, website assets, CI workflows, deploy scripts, installers, configuration, and documentation.
+Semua yang masuk ke `main`: kode sumber, tes, migrasi, aset website, workflow CI, skrip deploy, installer, konfigurasi, dan dokumentasi.
 
-### 2.2 Triggers and required depth
+### 2.2 Pemicu dan kedalaman review
 
-| Trigger | Examples | Minimum review | Required reviewers |
+| Pemicu | Contoh | Review minimum | Reviewer wajib |
 | :--- | :--- | :--- | :--- |
-| **Standard change** | Feature, bug fix, refactor, test-only change, docs | Full checklist (Section 5) | 1 non-author reviewer |
-| **Security-sensitive change** | Anything under `src/context/`, `src/change/`, `src/tools/`, `src/extensions/oauth.rs`, `src/extensions/mcp.rs`, `src/extensions/mod.rs`, `src/provider/`, `src/session/restore.rs`, `website/backend/server.py`, installers, `.github/`, auth/OAuth/OTP/CSRF/rate-limit code, secret handling, shell execution, file-path validation | Full checklist + **Security checklist** (5.5) | Security reviewer **and** maintainer |
-| **TUI/CLI behaviour change** | Tool approval flow, agent loop, budget enforcement, session resume, model switch | Full checklist + parity check CLI ⇄ TUI | 1 non-author reviewer |
-| **Dependency bump** | Dependabot PR (`build(deps)`) | CI green (`cargo test`, `cargo audit`, CodeQL) + release notes read for major/minor bumps | 1 non-author reviewer; **major** bump requires maintainer |
-| **CI / release / ruleset change** | `.github/workflows/*`, release scripts, deploy scripts | Full checklist + Security checklist | Maintainer |
-| **Docs-only** | `*.md`, `website/docs.html` text only | Accuracy + link/command check | 1 non-author reviewer |
-| **Hotfix** | Production incident, security patch | CI green + focused checklist (5.1–5.5) | Maintainer; post-merge review within 2 business days (Section 8.5) |
-| **Release tag** | `v*` tag triggering `release.yml` | Verify the merged state of `main` + changelog | Maintainer |
+| **Perubahan standar** | Fitur, bug fix, refactor, perubahan tes saja, docs | Checklist lengkap (Bagian 5) | 1 reviewer non-author |
+| **Perubahan sensitif keamanan** | Apa pun di `src/context/`, `src/change/`, `src/tools/`, `src/extensions/oauth.rs`, `src/extensions/mcp.rs`, `src/extensions/mod.rs`, `src/provider/`, `src/session/restore.rs`, `website/backend/server.py`, installer, `.github/`, kode auth/OAuth/OTP/CSRF/rate-limit, penanganan rahasia, eksekusi shell, validasi path file | Checklist lengkap + **Checklist Security** (5.4) | Security reviewer **dan** maintainer |
+| **Perubahan perilaku TUI/CLI** | Alur approval tool, agent loop, enforcement budget, resume sesi, pindah model | Checklist lengkap + cek paritas CLI ⇄ TUI | 1 reviewer non-author |
+| **Dependency bump** | PR Dependabot (`build(deps)`) | CI hijau (`cargo test`, `cargo audit`, CodeQL) + baca release notes untuk bump major/minor | 1 reviewer non-author; bump **major** wajib maintainer |
+| **Perubahan CI / release / ruleset** | `.github/workflows/*`, skrip rilis, skrip deploy | Checklist lengkap + Checklist Security | Maintainer |
+| **Docs-only** | `*.md`, teks `website/docs.html` saja | Akurasi + cek tautan/perintah | 1 reviewer non-author |
+| **Hotfix** | Insiden produksi, patch keamanan | CI hijau + checklist terfokus (5.1–5.4) | Maintainer; post-merge review ≤ 2 hari kerja (Bagian 8.5) |
+| **Tag rilis** | Tag `v*` yang memicu `release.yml` | Verifikasi kondisi `main` yang sudah di-merge + changelog | Maintainer |
 
-### 2.3 Out of scope / lightweight path
+### 2.3 Di luar cakupan / jalur ringan
 
-- Generated artifacts (`target/`, `Cargo.lock` inside a Dependabot PR, `__pycache__/`) — never hand-reviewed; verify provenance instead.
-- Pure `cargo fmt` output with no semantic change (label `fmt-only`, single reviewer spot-check).
-- Draft PRs and experimental branches — no review required until marked **Ready for review**; drafts must never be merged.
+- Artefak hasil generate (`target/`, `Cargo.lock` di dalam PR Dependabot, `__pycache__/`) — tidak direview manual; verifikasi asalnya saja.
+- Output `cargo fmt` murni tanpa perubahan semantik (label `fmt-only`, satu reviewer cukup spot-check).
+- PR draft dan branch eksperimental — tidak wajib direview sampai ditandai **Ready for review**; draft tidak boleh di-merge.
 
-### 2.4 Change size guidance
+### 2.4 Panduan ukuran perubahan
 
-| Size (additions + deletions, excluding lockfiles) | Expectation |
+| Ukuran (tambahan + hapus, di luar lockfile) | Ekspektasi |
 | :--- | :--- |
-| ≤ 250 lines | Ideal. Normal review depth. |
-| 251–400 lines | Acceptable if single-purpose. |
-| 401–800 lines | Split, or justify in PR description and add label `size:exception`. |
-| > 800 lines | Must be split (stacked PRs allowed) unless mechanical (rename, generated catalog) or an emergency hotfix. |
+| ≤ 250 baris | Ideal. Kedalaman review normal. |
+| 251–400 baris | Dapat diterima jika satu tujuan. |
+| 401–800 baris | Pecah, atau justifikasi di deskripsi PR dan beri label `size:exception`. |
+| > 800 baris | Wajib dipecah (PR bertumpuk boleh) kecuali mekanis (rename, katalog hasil generate) atau hotfix darurat. |
 
-PRs mixing a refactor with a behaviour change are split even if small: refactor PR first (behaviour-preserving, tests unchanged), behaviour PR second.
+PR yang mencampur refactor dengan perubahan perilaku tetap dipecah meski kecil: PR refactor dulu (behaviour-preserving, tes tidak berubah), lalu PR perilaku.
 
-### 2.5 Required artifacts per PR
+### 2.5 Artefak wajib per PR
 
-- **Tests** for any behaviour change or bug fix (regression test reproducing the bug first).
-- **Docs** updated when CLI flags, env vars, slash commands, endpoints, or user-visible behaviour change (`README.md`, `website/docs.html`, `SECURITY.md`).
-- **Security note** in the PR description for security-sensitive changes: threat considered, boundary touched, why it is safe.
-- **No secrets, credentials, `.env` contents, or local paths** in code, tests, or PR text.
+- **Tes** untuk setiap perubahan perilaku atau bug fix (tes regresi yang mereproduksi bug lebih dulu).
+- **Docs** diperbarui bila flag CLI, env var, slash command, endpoint, atau perilaku yang terlihat pengguna berubah (`README.md`, `website/docs.html`, `SECURITY.md`).
+- **Catatan keamanan** di deskripsi PR untuk perubahan sensitif keamanan: ancaman yang dipertimbangkan, batas yang disentuh, mengapa aman.
+- **Tanpa rahasia, kredensial, isi `.env`, atau path lokal** di kode, tes, atau teks PR.
 
 ---
 
-## 3. Roles & Responsibilities
+## 3. Peran & Tanggung Jawab
 
-| Role | Who | Responsibilities |
+| Peran | Siapa | Tanggung jawab |
 | :--- | :--- | :--- |
-| **Author** | Anyone opening a PR | Keep PR small and single-purpose; self-review the diff before requesting review; ensure CI is green; write a complete PR description (what/why/risk/evidence); add tests and docs; respond to every comment; re-request review after substantive changes. |
-| **Primary reviewer** | Any maintainer or trusted contributor (assigned via `CODEOWNERS` or requested) | Read the whole diff; apply the relevant checklists; respond within SLA; classify every comment by severity; approve only when Section 6 criteria are met; verify claims (tests, manual checks) rather than trusting the description. |
-| **Security reviewer** | Maintainer (and any contributor who has completed a security review of the area, e.g. prior audit author) | Required for security-sensitive paths (Section 2.2). Verifies trust boundaries, input validation, secret handling, error paths, and that tests cover abuse cases. Can place `security:hold`. |
-| **Maintainer / Approver** | `@nuellpr` (merge rights) | Final approval and merge; resolves disagreements; owns ruleset, CI, and this standard; reassigns stale reviews; conducts post-incident reviews. |
-| **Automation (CI bots)** | GitHub Actions, CodeQL, Dependabot, `cargo audit`, `test_server.py` | Enforce the mechanical baseline; block merge on failure. Automation never replaces human approval on security-sensitive paths. |
+| **Penulis (Author)** | Siapa pun yang membuka PR | Jaga PR kecil dan satu tujuan; self-review diff sebelum minta review; pastikan CI hijau; tulis deskripsi PR lengkap (apa/mengapa/risiko/bukti); tambah tes dan docs; balas semua komentar; minta review ulang setelah perubahan substantif. |
+| **Primary reviewer** | Maintainer atau kontributor terpercaya (ditugaskan via `CODEOWNERS` atau diminta) | Baca seluruh diff; terapkan checklist yang relevan; respons sesuai SLA; klasifikasikan tiap komentar dengan severity; approve hanya bila kriteria Bagian 7 terpenuhi; verifikasi klaim (tes, cek manual) alih-alih memercayai deskripsi. |
+| **Security reviewer** | Maintainer (dan kontributor yang telah menyelesaikan review keamanan di area tersebut, mis. penulis audit sebelumnya) | Wajib untuk path sensitif keamanan (Bagian 2.2). Memverifikasi trust boundary, validasi input, penanganan rahasia, jalur error, dan bahwa tes mencakup kasus penyalahgunaan. Dapat memasang `security:hold`. |
+| **Maintainer / Approver** | `@nuellpr` (hak merge) | Approval akhir dan merge; menyelesaikan perselisihan; pemilik ruleset, CI, dan standar ini; mengalihkan review basi; memimpin post-incident review. |
+| **Otomasi (CI bot)** | GitHub Actions, CodeQL, Dependabot, `cargo audit`, `test_server.py` | Menegakkan baseline mekanis; memblokir merge saat gagal. Otomasi tidak pernah menggantikan approval manusia pada path sensitif keamanan. |
 
-### 3.1 Reviewer assignment
+### 3.1 Penugasan reviewer
 
-1. `CODEOWNERS` requests the path owner automatically.
-2. The author may suggest a reviewer in the PR description but cannot approve their own PR.
-3. If the assigned reviewer is unavailable (OOO, conflict of interest), the maintainer reassigns within 1 business day.
-4. For cross-cutting changes (e.g. provider + TUI + tests), one reviewer reads the whole diff; a second domain reviewer may be added for the sensitive part only.
+1. `CODEOWNERS` meminta pemilik path secara otomatis.
+2. Penulis boleh menyarankan reviewer di deskripsi PR tetapi tidak boleh meng-approve PR sendiri.
+3. Jika reviewer yang ditugaskan tidak tersedia (cuti, konflik kepentingan), maintainer mengalihkan dalam 1 hari kerja.
+4. Untuk perubahan lintas area (mis. provider + TUI + tes), satu reviewer membaca seluruh diff; reviewer domain kedua boleh ditambah untuk bagian sensitifnya saja.
 
-### 3.2 Solo-maintainer fallback
+### 3.2 Fallback solo-maintainer
 
-When no second qualified reviewer is available:
+Bila tidak ada reviewer kedua yang mumpuni:
 
-- Standard and docs PRs: the author completes the **self-review checklist** in the PR body and waits for green CI; label `review:solo`.
-- Security-sensitive PRs: prefer an external reviewer (second maintainer, trusted contributor, or a documented security review pass). If impossible, apply a **1 business day cooling-off** between opening and merge, record the reason in the PR, and label `review:solo` + `security:cooling-off`. Hotfixes are exempt from cooling-off but require a post-merge review within 2 business days.
+- PR standar dan docs: penulis melengkapi **self-review checklist** di badan PR dan menunggu CI hijau; beri label `review:solo`.
+- PR sensitif keamanan: utamakan reviewer eksternal (maintainer kedua, kontributor terpercaya, atau pass review keamanan terdokumentasi). Jika mustahil, terapkan **cooling-off 1 hari kerja** antara pembukaan dan merge, catat alasannya di PR, dan beri label `review:solo` + `security:cooling-off`. Hotfix dikecualikan dari cooling-off tetapi wajib post-merge review ≤ 2 hari kerja.
 
-### 3.3 RACI summary
+### 3.3 Ringkasan RACI
 
-| Activity | Author | Reviewer | Security reviewer | Maintainer |
+| Aktivitas | Penulis | Reviewer | Security reviewer | Maintainer |
 | :--- | :---: | :---: | :---: | :---: |
-| PR description, tests, docs | R | C | I | I |
-| Code review & checklist | C | R | C (sensitive) | A |
-| Security sign-off | I | C | R | A |
+| Deskripsi PR, tes, docs | R | C | I | I |
+| Code review & checklist | C | R | C (sensitif) | A |
+| Sign-off keamanan | I | C | R | A |
 | Approval & merge | I | C | C | R/A |
-| Escalation decision | I | C | C | R/A |
-| Metrics & process update | C | C | C | R/A |
+| Keputusan eskalasi | I | C | C | R/A |
+| Metrik & update proses | C | C | C | R/A |
 
 R = responsible, A = accountable, C = consulted, I = informed.
 
 ---
 
-## 4. Review Workflow & SLAs
+## 4. Alur Review & SLA
 
-### 4.1 States
+### 4.1 Status
 
 ```
-Draft ──► Ready for review ──► CI green ──► In review ──► Changes requested ──► Re-review ──► Approved ──► Squash merge ──► Branch auto-deleted
-                                    │                         │
-                                    └── CI red: author fixes   └── author pushes fixes + replies to every thread
+Draft ──► Ready for review ──► CI hijau ──► Dalam review ──► Changes requested ──► Re-review ──► Approved ──► Squash merge ──► Branch otomatis dihapus
+                                     │                         │
+                                     └── CI merah: penulis     └── penulis push perbaikan + balas tiap thread
+                                         memperbaiki
 ```
 
-1. **Self-review before requesting.** Author reads `git diff main...HEAD` end-to-end, removes debug code, checks the PR template, confirms CI is green.
-2. **Request review.** Mark ready, fill the template, request the reviewer(s) from `CODEOWNERS`.
-3. **Review.** Reviewer reads the diff top to bottom, applies Section 5, posts one consolidated review (not a drip of single comments), and chooses Approve / Request changes / Comment.
-4. **Author responds.** Every comment gets a reply: fixed (with commit), or disagreed with reasoning. Resolve threads only after the reply is posted.
-5. **Re-review.** Reviewer verifies fixes and unresolved threads; approves or requests further changes.
-6. **Merge.** Approver confirms Section 6, then **Squash and merge** (or Rebase and merge) — merge commits are disabled by repo settings; linear history is required.
+1. **Self-review sebelum minta review.** Penulis membaca `git diff main...HEAD` ujung-ke-ujung, menghapus kode debug, memeriksa template PR, memastikan CI hijau.
+2. **Minta review.** Tandai ready, isi template, minta reviewer dari `CODEOWNERS`.
+3. **Review.** Reviewer membaca diff dari atas ke bawah, menerapkan Bagian 5, memposting satu review terpadu (bukan setetes komentar per baris berjam-jam), lalu memilih Approve / Request changes / Comment.
+4. **Penulis merespons.** Setiap komentar mendapat balasan: diperbaiki (dengan commit), atau ditolak dengan alasan. Selesaikan thread hanya setelah balasan diposting.
+5. **Re-review.** Reviewer memverifikasi perbaikan dan thread yang belum selesai; approve atau minta perubahan lagi.
+6. **Merge.** Approver memastikan Bagian 7 terpenuhi, lalu **Squash and merge** (atau Rebase and merge) — merge commit dinonaktifkan oleh pengaturan repo; linear history wajib.
 
-### 4.2 Service levels
+### 4.2 Service level
 
-| Event | Target | Breach action |
+| Kejadian | Target | Tindakan saat meleset |
 | :--- | :--- | :--- |
-| First human response after "Ready for review" | ≤ 4 working hours (max 1 business day) | Author pings; maintainer reassigns (Section 8.3) |
-| Complete review (approve / request changes) | ≤ 1 business day for ≤ 400 lines; ≤ 2 business days for larger or security-sensitive PRs | Escalate to maintainer |
-| Re-review after author pushes fixes | ≤ 1 business day | Escalate |
-| Security review | ≤ 2 business days (≤ 4 hours for hotfix/security patch) | Escalate to security reviewer / maintainer |
-| Dependabot PR merge | ≤ 3 business days after green CI | Maintainer batch-handles weekly |
-| Hotfix | Review started ≤ 2 hours, merged same day when CI green | Post-incident review within 2 business days |
+| Respons manusia pertama setelah "Ready for review" | ≤ 4 jam kerja (maks 1 hari kerja) | Penulis ping; maintainer mengalihkan (Bagian 8.3) |
+| Review selesai (approve / request changes) | ≤ 1 hari kerja untuk ≤ 400 baris; ≤ 2 hari kerja untuk PR lebih besar atau sensitif keamanan | Eskalasi ke maintainer |
+| Re-review setelah penulis push perbaikan | ≤ 1 hari kerja | Eskalasi |
+| Security review | ≤ 2 hari kerja (≤ 4 jam untuk hotfix/patch keamanan) | Eskalasi ke security reviewer / maintainer |
+| Merge PR Dependabot | ≤ 3 hari kerja setelah CI hijau | Maintainer tangani batch mingguan |
+| Hotfix | Review dimulai ≤ 2 jam, merge di hari yang sama bila CI hijau | Post-incident review ≤ 2 hari kerja |
 
-### 4.3 Re-review rules
+### 4.3 Aturan re-review
 
-- Any new commit after approval requires re-approval **if** it changes logic, tests, or security-relevant files.
-- Typo/doc-only follow-ups may be merged on the existing approval if the reviewer confirms in a comment.
-- Force-pushes after review are not allowed on a PR under active review (they hide which comments were addressed); push new commits, squash on merge.
+- Setiap commit baru setelah approval wajib approval ulang **jika** mengubah logika, tes, atau file terkait keamanan.
+- Tindak lanjut typo/docs boleh di-merge dengan approval yang ada bila reviewer mengonfirmasi lewat komentar.
+- Force-push setelah review tidak diizinkan pada PR yang sedang direview (menyembunyikan komentar mana yang sudah ditangani); push commit baru, squash saat merge.
 
 ---
 
-## 5. Review Checklists
+## 5. Checklist Review
 
-Use the short form in `.github/pull_request_template.md`; the detailed items below are the reference. Mark non-applicable items **N/A** with a reason — never leave them blank.
+Pakai bentuk singkat di `.github/pull_request_template.md`; item detail di bawah adalah rujukan. Tandai item yang tidak berlaku **N/A** dengan alasan — jangan biarkan kosong.
 
-### 5.1 Correctness
+### 5.1 Correctness (Kebenaran)
 
-- [ ] The change does what the PR claims, and only that (no drive-by changes).
-- [ ] Edge cases handled: empty input, `None`/`null`, zero/negative values, Unicode/non-ASCII, very long input, duplicate calls, concurrent/re-entrant calls.
-- [ ] Error paths: failures are surfaced, not swallowed (`let _ =`, bare `except`, ignored `Result`); partial failures leave state consistent.
-- [ ] State machines clean up after themselves (pending flags, review panels, queued prompts, armed approvals, modal state) — *recurring bug class in this repo*.
-- [ ] CLI and TUI behave consistently for shared rules (approval, budget, plan mode, tool queue) — *recurring bug class*.
-- [ ] Resource cleanup on all paths (temp files, child processes, DB transactions, listeners, spawned tasks).
-- [ ] Async/background results are guarded against staleness (generation IDs, cancellation, late results after session switch).
-- [ ] Tests: new behaviour has tests; bug fixes have a regression test that fails before the fix; tests assert behaviour, not implementation details; no sleeps/time flakes.
-- [ ] Persistence/migrations: schema changes are idempotent, backward-compatible with existing DBs, and covered by a test.
+- [ ] Perubahan melakukan apa yang diklaim PR, dan hanya itu (tanpa perubahan nyasar).
+- [ ] Edge case tertangani: input kosong, `None`/`null`, nilai nol/negatif, Unicode/non-ASCII, input sangat panjang, panggilan duplikat, panggilan bersamaan/re-entrant.
+- [ ] Jalur error: kegagalan dilaporkan, bukan ditelan (`let _ =`, `except` kosong, `Result` diabaikan); kegagalan parsial meninggalkan state yang konsisten.
+- [ ] State machine membersihkan dirinya sendiri (flag pending, panel review, prompt antrean, approval yang di-arm, state modal) — *pola bug berulang di repo ini*.
+- [ ] CLI dan TUI berperilaku konsisten untuk aturan bersama (approval, budget, plan mode, antrean tool) — *pola bug berulang*.
+- [ ] Cleanup resource di semua jalur (temp file, proses anak, transaksi DB, listener, task yang di-spawn).
+- [ ] Hasil async/latar dijaga terhadap kebasian (generation ID, pembatalan, hasil telat setelah pindah sesi).
+- [ ] Tes: perilaku baru punya tes; bug fix punya tes regresi yang gagal sebelum perbaikan; tes menguji perilaku, bukan detail implementasi; tanpa sleep/flaky test.
+- [ ] Persistensi/migrasi: perubahan skema idempoten, kompatibel dengan DB yang ada, dan ditutup tes.
 
-### 5.2 Readability
+### 5.2 Readability (Keterbacaan)
 
-- [ ] Names describe intent (`is_sensitive_segment`, `prune_stale_grants`) — no abbreviations that need decoding, no misleading names (`estimated_chars` must count chars, not bytes).
-- [ ] Functions do one thing and fit on a screen; deeply nested `match`/`if` chains are extracted.
-- [ ] Comments explain **why** (security invariant, trade-off, workaround), not **what** the next line does.
-- [ ] User-facing strings are clear, consistent in language (Indonesian for CLI/TUI messages, English for code identifiers and API errors where already established), and actionable.
-- [ ] Dead code, commented-out blocks, and unused imports/parameters removed.
-- [ ] PR description lets a reviewer understand the change without reading the diff first.
+- [ ] Nama mendeskripsikan maksud (`is_sensitive_segment`, `prune_stale_grants`) — tanpa singkatan yang perlu didekode, tanpa nama menyesatkan (`estimated_chars` harus menghitung karakter, bukan byte).
+- [ ] Fungsi melakukan satu hal dan muat dalam satu layar; rantai `match`/`if` bersarang diekstrak.
+- [ ] Komentar menjelaskan **mengapa** (invarian keamanan, trade-off, workaround), bukan **apa** yang dilakukan baris berikutnya.
+- [ ] String untuk pengguna jelas, konsisten bahasanya (Indonesia untuk pesan CLI/TUI, Inggris untuk identifier kode dan error API sesuai yang sudah berlaku), dan bisa ditindaklanjuti.
+- [ ] Dead code, blok yang dikomentari, dan import/parameter tak terpakai dihapus.
+- [ ] Deskripsi PR membuat reviewer paham perubahan tanpa harus membaca diff dulu.
 
-### 5.3 Maintainability
+### 5.3 Maintainability (Kemudahan Pemeliharaan)
 
-- [ ] No duplicated logic where a shared helper exists (e.g. `sanitize_terminal_text`, `validate_oauth_url`, `is_safe_bearer_url`, `ContextPolicy`); new copies need a reason.
-- [ ] New logic lives in the right module (`context/`, `change/`, `tools/`, `session/`, `provider/`, `extensions/`, `ui/app/`, `usage/`), not bolted onto `main.rs` or `server.py` handlers.
-- [ ] Public APIs and persisted formats remain backward-compatible, or the migration/compat path is included.
-- [ ] Constants and limits are named and documented (size caps, timeouts, retry counts).
-- [ ] Error types are structured (`thiserror` enums in Rust, JSON error objects in `server.py`); no panics/unwraps on user- or model-controlled data.
-- [ ] Configuration is explicit (env vars documented in README/docs, defaults safe).
-- [ ] Tests are deterministic and isolated (temp dirs, in-memory DB, wiremock — no live network calls except `#[ignore]`d live tests).
+- [ ] Tidak ada duplikasi logika di mana helper bersama sudah ada (mis. `sanitize_terminal_text`, `validate_oauth_url`, `is_safe_bearer_url`, `ContextPolicy`); salinan baru butuh alasan.
+- [ ] Logika baru tinggal di modul yang tepat (`context/`, `change/`, `tools/`, `session/`, `provider/`, `extensions/`, `ui/app/`, `usage/`), bukan ditempel ke `main.rs` atau handler `server.py`.
+- [ ] API publik dan format persisten tetap kompatibel ke belakang, atau jalur migrasi/kompatibilitasnya disertakan.
+- [ ] Konstanta dan batas diberi nama dan didokumentasikan (batas ukuran, timeout, jumlah retry).
+- [ ] Tipe error terstruktur (`thiserror` enum di Rust, objek error JSON di `server.py`); tanpa panic/unwrap pada data yang dikendalikan user atau model.
+- [ ] Konfigurasi eksplisit (env var didokumentasikan di README/docs, default aman).
+- [ ] Tes deterministik dan terisolasi (temp dir, DB in-memory, wiremock — tanpa panggilan jaringan live kecuali tes live ber-`#[ignore]`).
 
-### 5.4 Security
+### 5.4 Security (Keamanan)
 
-- [ ] **Trust boundaries respected:** workspace root containment (`ContextPolicy::validate_candidate`, symlink checks, `validate_new_file_target`), path traversal (`..`, absolute paths, Windows drive/UNC, NTFS ADS `:`), sensitive-file policy (`is_sensitive_segment`) still applied to new paths.
-- [ ] **Secrets:** no hardcoded credentials; secrets only in `~/.dalang/.env`, env overlay, or DPAPI/`0600` stores; never logged, never in error messages, never in URLs/process args; `Debug` impls redact tokens.
-- [ ] **Auth & sessions (`server.py`):** parameterized SQL only; cookie flags (`HttpOnly`, `SameSite`, `Secure`); Origin check for cookie-authenticated writes; OTP single-use + lockout + constant-time compare; session invalidation on password change/reset; no user enumeration in responses or timing.
-- [ ] **OAuth/MCP:** PKCE `S256`, state validation, HTTPS/loopback URL validation, token bound to curated endpoint origin (`is_curated_oauth_endpoint`), no token attached to arbitrary URLs, stdio env scrubbed of secrets, size/time caps on HTTP bodies and child output.
-- [ ] **Shell/tool execution:** denylist/guard updates cover new command forms; `Warn` verdicts still require confirmation in YOLO mode; approval prompts cannot be auto-accepted by type-ahead; model-supplied text is sanitized before terminal output (`sanitize_terminal_text`).
-- [ ] **Untrusted input:** model output, repo instructions, file contents, MCP responses, HTTP request bodies are validated and size-capped; no `eval`, no shell interpolation of untrusted strings, no dynamic HTML without escaping.
-- [ ] **Web frontend:** all DOM interpolation escaped (`escapeHtml`), no inline scripts (CSP `script-src 'self'`), external links `rel="noopener noreferrer"`, no secrets in `localStorage`.
-- [ ] **Tests for abuse cases:** negative tests exist for the new boundary (traversal, oversized input, wrong origin, replayed OTP, wrong state, non-HTTPS URL).
-- [ ] If the change weakens or removes a control, `SECURITY.md`/audit docs are updated and the risk is explicitly accepted by the maintainer.
+- [ ] **Trust boundary dihormati:** containment root workspace (`ContextPolicy::validate_candidate`, cek symlink, `validate_new_file_target`), path traversal (`..`, path absolut, drive/UNC Windows, NTFS ADS `:`), kebijakan file sensitif (`is_sensitive_segment`) tetap diterapkan pada path baru.
+- [ ] **Rahasia:** tidak ada kredensial hardcode; rahasia hanya di `~/.dalang/.env`, overlay env, atau store DPAPI/`0600`; tidak pernah di-log, tidak di pesan error, tidak di URL/argumen proses; impl `Debug` meredaksi token.
+- [ ] **Auth & sesi (`server.py`):** SQL hanya berparameter; flag cookie (`HttpOnly`, `SameSite`, `Secure`); cek Origin untuk write ber-cookie; OTP sekali pakai + lockout + perbandingan constant-time; invalidasi sesi saat ganti/reset password; tanpa enumerasi pengguna di respons maupun timing.
+- [ ] **OAuth/MCP:** PKCE `S256`, validasi state, validasi URL HTTPS/loopback, token terikat origin endpoint kurasi (`is_curated_oauth_endpoint`), tanpa token ke URL sembarang, env stdio dibersihkan dari rahasia, batas ukuran/waktu pada body HTTP dan output anak.
+- [ ] **Eksekusi shell/tool:** update denylist/guard mencakup bentuk perintah baru; verdict `Warn` tetap minta konfirmasi di mode YOLO; prompt approval tidak bisa di-auto-accept oleh ketikan type-ahead; teks dari model disanitasi sebelum output terminal (`sanitize_terminal_text`).
+- [ ] **Input tidak tepercaya:** output model, instruksi repo, isi file, respons MCP, body HTTP divalidasi dan dibatasi ukurannya; tanpa `eval`, tanpa interpolasi shell dari string tak tepercaya, tanpa HTML dinamis tanpa escaping.
+- [ ] **Frontend web:** semua interpolasi DOM di-escape (`escapeHtml`), tanpa inline script (CSP `script-src 'self'`), tautan eksternal `rel="noopener noreferrer"`, tanpa rahasia di `localStorage`.
+- [ ] **Tes untuk kasus penyalahgunaan:** negative test ada untuk batas baru (traversal, input kebesaran, origin salah, OTP replay, state salah, URL non-HTTPS).
+- [ ] Jika perubahan melemahkan/menghapus kontrol, `SECURITY.md`/dokumen audit diperbarui dan risiko diterima eksplisit oleh maintainer.
 
-### 5.5 Performance
+### 5.5 Performance (Performa)
 
-- [ ] No blocking I/O or CPU-heavy work on the async runtime / UI thread (`spawn_blocking` for file scans, git, search; `server.py` work is bounded).
-- [ ] No unbounded growth: channels, buffers, caches, maps, histories, logs, rate-limit buckets have caps or eviction.
-- [ ] Hot paths avoid needless allocations and clones (per-frame TUI rendering, per-line lowercasing, per-request full-history clones).
-- [ ] Network calls have connect/read/total timeouts and bounded retries; response/body sizes are capped.
-- [ ] Database: queries use indexes or bounded scans; no N+1 in loops; transactions scoped tightly (`BEGIN IMMEDIATE` where read-modify-write).
-- [ ] Large-input behaviour considered (big repos, 512 KB files, long conversations, many sessions) and documented limits updated.
-- [ ] Perf claims include evidence (benchmark, profiling, or a measurement note in the PR).
+- [ ] Tidak ada I/O blocking atau CPU berat di async runtime / UI thread (`spawn_blocking` untuk scan file, git, search; kerja `server.py` dibatasi).
+- [ ] Tidak ada pertumbuhan tak terbatas: channel, buffer, cache, map, riwayat, log, bucket rate-limit punya batas atau eviksi.
+- [ ] Hot path menghindari alokasi dan clone yang tidak perlu (render TUI per frame, lowercase per baris, clone riwayat penuh per request).
+- [ ] Panggilan jaringan punya timeout connect/read/total dan retry terbatas; ukuran respons/body dibatasi.
+- [ ] Database: query memakai indeks atau scan terbatas; tanpa N+1 di loop; transaksi ketat (`BEGIN IMMEDIATE` untuk read-modify-write).
+- [ ] Perilaku input besar dipertimbangkan (repo besar, file 512 KB, percakapan panjang, banyak sesi) dan batas yang didokumentasikan diperbarui.
+- [ ] Klaim performa menyertakan bukti (benchmark, profiling, atau catatan pengukuran di PR).
 
-### 5.6 Tests, Docs & Compatibility (all PRs)
+### 5.6 Tes, Docs & Kompatibilitas (semua PR)
 
-- [ ] CI matrix green on Linux, Windows, macOS (`fmt --check`, `clippy -D warnings`, `cargo test --locked --all-targets`, `cargo audit`, `test_server.py`, `node --check website/*.js`, `bash -n`).
-- [ ] CodeQL (JS/TS, Python) has no new high-severity alerts.
-- [ ] User-visible changes documented (README, `website/docs.html`, `SECURITY.md`, help overlay / `SLASH_COMMANDS`).
-- [ ] Release notes / changelog impact stated in the PR description.
+- [ ] CI matrix hijau di Linux, Windows, macOS (`fmt --check`, `clippy -D warnings`, `cargo test --locked --all-targets`, `cargo audit`, `test_server.py`, `node --check website/*.js`, `bash -n`).
+- [ ] CodeQL (JS/TS, Python) tanpa alert high-severity baru.
+- [ ] Perubahan yang terlihat pengguna didokumentasikan (README, `website/docs.html`, `SECURITY.md`, help overlay / `SLASH_COMMANDS`).
+- [ ] Dampak catatan rilis / changelog disebutkan di deskripsi PR.
 
 ---
 
 ## 6. Feedback & Severity
 
-### 6.1 Comment severity taxonomy
+### 6.1 Taksonomi severity komentar
 
-Prefix every review comment with one of these tags:
+Awali setiap komentar review dengan salah satu tag ini:
 
-| Tag | Meaning | Must be resolved before merge? |
+| Tag | Arti | Wajib diselesaikan sebelum merge? |
 | :--- | :--- | :--- |
-| `[blocker]` | Bug, security hole, data loss, broken build, incorrect behaviour | **Yes** — hard block |
-| `[major]` | Design flaw, missing edge case, missing test for a critical path, performance regression | **Yes**, or explicitly deferred to a linked issue with maintainer agreement |
-| `[minor]` | Improvement worth doing soon; not release-blocking | Author decides; reply required |
-| `[nit]` | Style/preference; non-blocking | Optional; author may resolve without change |
-| `[question]` | Reviewer needs clarification to finish the review | Answer required |
-| `[praise]` | Call out something done well | No |
-| `[teach]` | Non-blocking growth note: the *why*, the general pattern, and a reference (doc/test/sibling code). Required at least once on non-trivial PRs (see `docs/CAPABILITY_PLAN.md` §3.1) | No — never blocks merge |
+| `[blocker]` | Bug, celah keamanan, kehilangan data, build rusak, perilaku salah | **Ya** — blokir keras |
+| `[major]` | Cacat desain, edge case hilang, tes hilang untuk jalur kritis, regresi performa | **Ya**, atau ditunda eksplisit ke issue tertaut dengan persetujuan maintainer |
+| `[minor]` | Perbaikan yang layak segera dilakukan; tidak memblokir rilis | Penulis memutuskan; balasan wajib |
+| `[nit]` | Gaya/preferensi; non-blocking | Opsional; penulis boleh selesaikan tanpa perubahan |
+| `[question]` | Reviewer butuh klarifikasi untuk menyelesaikan review | Wajib dijawab |
+| `[praise]` | Mengapresiasi sesuatu yang dikerjakan dengan baik | Tidak |
+| `[teach]` | Catatan pertumbuhan non-blocking: *mengapa*, pola umumnya, dan rujukan (doc/tes/kode saudara). Wajib minimal sekali di PR non-trivial (lihat `docs/CAPABILITY_PLAN.md` §3.1) | Tidak — tidak pernah memblokir merge |
 
-Examples:
-- `[blocker] src/ui/app/submit.rs:170 — /undo deletes the new file but leaves the read grant; next request fails in read_all_granted(). Revoke the grant for was_new_file entries.`
-- `[major] website/backend/server.py:1670 — profile name update is executed before password validation and rolled back on error. Validate all fields first.`
-- `[nit] src/ui/app/commands.rs:88 — consider `trim_matches(['-', '_'])` instead of the closure.`
+Contoh:
+- `[blocker] src/ui/app/submit.rs:170 — /undo menghapus file baru tetapi meninggalkan read grant; request berikutnya gagal di read_all_granted(). Cabut grant untuk entri was_new_file.`
+- `[major] website/backend/server.py:1670 — update nama profil dijalankan sebelum validasi password dan di-rollback saat error. Validasi semua field dulu.`
+- `[nit] src/ui/app/commands.rs:88 — pertimbangkan `trim_matches(['-', '_'])` daripada closure.`
 
-### 6.2 Reviewer etiquette
+### 6.2 Etiket reviewer
 
-- Batch comments into one review; do not post a new comment for each line over hours.
-- Ask a question when intent is unclear (`[question]`) instead of assuming a bug.
-- Explain the risk and suggest a direction; link to the exact file/line and, where possible, to a failing test or doc.
-- Distinguish blocking from non-blocking clearly; do not block on personal style.
-- Do not expand scope: unrelated improvements become `[nit]` or a follow-up issue, not a `[blocker]`.
-- Re-review only the delta plus any unresolved threads; do not re-litigate resolved decisions.
-- On non-trivial PRs add one `[teach]` comment and an end-of-review summary: **1 strength · 1 growth area · 1 systemic action** (test, lint, checklist item, or automation). Growth feedback not tied to a code line goes to the 1:1, not the public PR thread.
-- Match the guidance mode to the author's level in the area (directive → guided → collaborative → delegated); see `docs/CAPABILITY_PLAN.md` §3.1. Security/data-loss `[blocker]` comments are always directive.
+- Kumpulkan komentar dalam satu review; jangan memposting komentar baru per baris selama berjam-jam.
+- Ajukan pertanyaan saat maksud tidak jelas (`[question]`) alih-alih mengasumsikan bug.
+- Jelaskan risiko dan sarankan arah; tautkan file/baris persis dan, bila mungkin, tes atau doc yang gagal.
+- Bedakan blocking dan non-blocking dengan jelas; jangan memblokir karena gaya pribadi.
+- Jangan memperluas cakupan: perbaikan tak terkait menjadi `[nit]` atau issue lanjutan, bukan `[blocker]`.
+- Re-review hanya delta plus thread yang belum selesai; jangan membuka lagi keputusan yang sudah selesai.
+- Di PR non-trivial tambahkan satu komentar `[teach]` dan ringkasan akhir review: **1 kekuatan · 1 area tumbuh · 1 aksi sistemik** (tes, lint, item checklist, atau otomasi). Feedback pertumbuhan yang tidak terkait baris kode masuk ke 1:1, bukan thread PR publik.
+- Sesuaikan mode bimbingan dengan level penulis di area tersebut (directive → guided → collaborative → delegated); lihat `docs/CAPABILITY_PLAN.md` §3.1. Komentar `[blocker]` keamanan/data-loss selalu directive.
 
-### 6.3 Author etiquette
+### 6.3 Etiket penulis
 
-- Reply to **every** comment: `Fixed in <commit>` / `Won't fix: <reason>` / `Good catch — added test`.
-- Push fixes as new commits during review; squash on merge.
-- If you disagree, state the trade-off and escalate early (Section 7) rather than letting the thread stall.
-- Never resolve a thread without a reply; never mark your own PR approved.
-
----
-
-## 7. Approval Criteria (Definition of Ready to Merge)
-
-A PR may be merged only when **all** of the following hold:
-
-1. **Approval:** at least one approval from a non-author reviewer (or the solo-maintainer fallback in 3.2 is documented with labels).
-2. **Security sign-off:** for security-sensitive paths (Section 2.2), an explicit approval from the security reviewer with the Security checklist marked.
-3. **CI green:** all required checks pass on the latest commit — `test-and-lint (ubuntu-latest)`, `test-and-lint (windows-latest)`, `test-and-lint (macos-latest)`, CodeQL `analyze`.
-4. **No open blockers:** every `[blocker]` resolved; every `[major]` resolved or deferred with a linked issue and maintainer agreement; every `[question]` answered; all threads resolved.
-5. **Tests:** new/changed behaviour covered; regression test present for bug fixes; no ignored tests added without a reason.
-6. **Docs:** updated where user-visible behaviour, flags, env vars, endpoints, or security posture changed.
-7. **Scope & size:** single-purpose; within size guidance or labelled `size:exception` with justification.
-8. **PR hygiene:** description complete (what, why, risk, test evidence), conventional-commit PR title (`feat:`, `fix:`, `docs:`, `refactor:`, `build:`, `chore:`), no secrets/debug artifacts, no unrelated files.
-9. **Merge method:** **Squash and merge** (or Rebase and merge); linear history preserved; branch deleted after merge.
-
-**Special cases**
-
-- **Dependabot:** CI green + `cargo audit` clean + CodeQL; minor/patch bumps may be approved after a quick diff of the changelog link; major bumps require reading breaking changes and running the full local test suite.
-- **Hotfix:** maintainer approval + CI green; the focused checklist may be abbreviated in the PR body but must be completed in the post-merge review (Section 8.5).
-- **Docs-only:** 1 approval + command/link accuracy check; CI still required.
-- **Break-glass (ruleset bypass):** only the maintainer, only for active incidents, documented in the PR with reason + follow-up review deadline (≤ 1 business day). A ruleset bypass without a post-merge review is a process incident.
+- Balas **setiap** komentar: `Fixed in <commit>` / `Won't fix: <alasan>` / `Good catch — added test`.
+- Push perbaikan sebagai commit baru selama review; squash saat merge.
+- Jika tidak setuju, nyatakan trade-off dan eskalasi lebih awal (Bagian 8) alih-alih membiarkan thread menggantung.
+- Jangan pernah menyelesaikan thread tanpa balasan; jangan pernah menandai PR sendiri sebagai approved.
 
 ---
 
-## 8. Escalation Procedures
+## 7. Kriteria Persetujuan (Definition of Ready to Merge)
 
-### 8.1 Escalation ladder
+PR boleh di-merge hanya bila **semua** berikut terpenuhi:
 
-| Level | Situation | Who decides | Mechanism |
+1. **Approval:** minimal satu approval dari reviewer non-author (atau fallback solo-maintainer di 3.2 terdokumentasi dengan label).
+2. **Sign-off keamanan:** untuk path sensitif keamanan (Bagian 2.2), approval eksplisit dari security reviewer dengan Checklist Security terisi.
+3. **CI hijau:** semua check wajib lulus pada commit terbaru — `test-and-lint (ubuntu-latest)`, `test-and-lint (windows-latest)`, `test-and-lint (macos-latest)`, CodeQL `analyze`.
+4. **Tidak ada blocker terbuka:** semua `[blocker]` selesai; semua `[major]` selesai atau ditunda dengan issue tertaut dan persetujuan maintainer; semua `[question]` terjawab; semua thread selesai.
+5. **Tes:** perilaku baru/berubah tercakup; tes regresi ada untuk bug fix; tidak ada tes ignored baru tanpa alasan.
+6. **Docs:** diperbarui bila perilaku, flag, env var, endpoint, atau postur keamanan yang terlihat pengguna berubah.
+7. **Cakupan & ukuran:** satu tujuan; sesuai panduan ukuran atau berlabel `size:exception` dengan justifikasi.
+8. **Kebersihan PR:** deskripsi lengkap (apa, mengapa, risiko, bukti tes), judul PR conventional commit (`feat:`, `fix:`, `docs:`, `refactor:`, `build:`, `chore:`), tanpa rahasia/artefak debug, tanpa file tak terkait.
+9. **Metode merge:** **Squash and merge** (atau Rebase and merge); linear history dipertahankan; branch dihapus setelah merge.
+
+**Kasus khusus**
+
+- **Dependabot:** CI hijau + `cargo audit` bersih + CodeQL; bump minor/patch boleh di-approve setelah cek cepat tautan changelog; bump major wajib membaca breaking changes dan menjalankan full test suite lokal.
+- **Hotfix:** approval maintainer + CI hijau; checklist terfokus boleh diringkas di badan PR tetapi wajib dilengkapi di post-merge review (Bagian 8.5).
+- **Docs-only:** 1 approval + cek akurasi perintah/tautan; CI tetap wajib.
+- **Break-glass (bypass ruleset):** hanya maintainer, hanya untuk insiden aktif, didokumentasikan di PR dengan alasan + tenggat post-merge review (≤ 1 hari kerja). Bypass ruleset tanpa post-merge review adalah insiden proses.
+
+---
+
+## 8. Prosedur Eskalasi
+
+### 8.1 Tangga eskalasi
+
+| Level | Situasi | Siapa yang memutuskan | Mekanisme |
 | :--- | :--- | :--- | :--- |
-| **L0** | Normal disagreement or unclear comment | Author ↔ reviewer | PR thread; aim to resolve within 1 business day |
-| **L1** | No agreement after 1 business day; design/approach deadlock; reviewer unresponsive | Maintainer | Comment in PR + label `needs:decision`; maintainer decides and records rationale |
-| **L2** | Security disagreement, suspected vulnerability, weakened control, secret exposure | Security reviewer / maintainer | Label `security:hold`; **do not merge**; move details to the private channel in `SECURITY.md` if not yet public |
-| **L3** | Process violation, repeated SLA misses, conduct issue, disagreement with maintainer decision | Project owner | Direct message / private issue; outcome recorded in the monthly review |
+| **L0** | Perselisihan normal atau komentar belum jelas | Penulis ↔ reviewer | Thread PR; target selesai dalam 1 hari kerja |
+| **L1** | Tidak sepakat setelah 1 hari kerja; deadlock desain/pendekatan; reviewer tidak responsif | Maintainer | Komentar di PR + label `needs:decision`; maintainer memutuskan dan mencatat alasannya |
+| **L2** | Perselisihan keamanan, dugaan kerentanan, kontrol melemah, rahasia terekspos | Security reviewer / maintainer | Label `security:hold`; **jangan merge**; pindahkan detail ke kanal privat di `SECURITY.md` bila belum publik |
+| **L3** | Pelanggaran proses, SLA meleset berulang, masalah perilaku, tidak setuju dengan keputusan maintainer | Project owner | Pesan langsung / issue privat; hasil dicatat di review bulanan |
 
-### 8.2 Security escalation (do not merge)
+### 8.2 Eskalasi keamanan (jangan merge)
 
-If any participant suspects a vulnerability introduced or exposed by the PR:
+Jika ada peserta yang menduga kerentanan diperkenalkan atau terekspos oleh PR:
 
-1. Add label `security:hold` and stop the merge.
-2. Do not paste exploit details, tokens, or secrets in the public PR; use GitHub Private Vulnerability Reporting per `SECURITY.md`.
-3. Security reviewer assesses within 4 working hours; outcome is either a fix commit + re-review, or a documented risk acceptance in `SECURITY.md`.
+1. Tambah label `security:hold` dan hentikan merge.
+2. Jangan menempel detail exploit, token, atau rahasia di PR publik; gunakan GitHub Private Vulnerability Reporting sesuai `SECURITY.md`.
+3. Security reviewer menilai dalam 4 jam kerja; hasilnya berupa commit perbaikan + re-review, atau penerimaan risiko terdokumentasi di `SECURITY.md`.
 
-### 8.3 Stale review / unresponsive reviewer
+### 8.3 Review basi / reviewer tidak responsif
 
-| Elapsed | Action |
+| Waktu berlalu | Tindakan |
 | :--- | :--- |
-| > 1 business day without first response | Author pings the reviewer in the PR and via direct channel |
-| > 2 business days | Maintainer reassigns to another qualified reviewer; original reviewer is informed |
-| Author unresponsive to `[blocker]`/`[question]` for 5 business days | Label `stale`; after 10 business days the PR may be closed (reopenable) |
+| > 1 hari kerja tanpa respons pertama | Penulis ping reviewer di PR dan via kanal langsung |
+| > 2 hari kerja | Maintainer mengalihkan ke reviewer mumpuni lain; reviewer asal diberi tahu |
+| Penulis tidak respons terhadap `[blocker]`/`[question]` selama 5 hari kerja | Label `stale`; setelah 10 hari kerja PR boleh ditutup (bisa dibuka lagi) |
 
-### 8.4 Unresponsive author / abandoned PR
+### 8.4 Penulis tidak responsif / PR terbengkalai
 
-Maintainer comments once, waits 5 business days, labels `stale`, closes after 10 business days. The branch may be kept; a new PR can reference it.
+Maintainer berkomentar sekali, menunggu 5 hari kerja, memberi label `stale`, menutup setelah 10 hari kerja. Branch boleh disimpan; PR baru boleh merujuknya.
 
-### 8.5 Hotfix and incident review
+### 8.5 Hotfix dan review insiden
 
-1. Author opens a PR labelled `hotfix` with a minimal diff and the incident reference.
-2. Maintainer reviews within 2 hours; CI must be green unless break-glass applies.
-3. Merge, then deploy per runbook.
-4. Within 2 business days: post-merge review (full checklist) recorded as a PR comment; any gap becomes a follow-up issue.
-5. If a defect escaped because a review missed it, add a checklist item or automated check (Section 9.4).
+1. Penulis membuka PR berlabel `hotfix` dengan diff minimal dan rujukan insiden.
+2. Maintainer mereview dalam 2 jam; CI wajib hijau kecuali break-glass berlaku.
+3. Merge, lalu deploy sesuai runbook.
+4. Dalam 2 hari kerja: post-merge review (checklist lengkap) dicatat sebagai komentar PR; gap apa pun menjadi issue lanjutan.
+5. Jika defect lolos karena terlewat review, tambahkan item checklist atau check otomatis (Bagian 9.4).
 
-### 8.6 Conflict of interest
+### 8.6 Konflik kepentingan
 
-A reviewer who authored or co-authored the change cannot be the sole approver. If the only available reviewer is the author, the solo-maintainer fallback (3.2) applies.
+Reviewer yang menulis atau ikut menulis perubahan tidak boleh menjadi satu-satunya approver. Jika satu-satunya reviewer yang tersedia adalah penulis, fallback solo-maintainer (3.2) berlaku.
 
 ---
 
-## 9. Tracking & Measuring Review Effectiveness
+## 9. Pelacakan & Pengukuran Efektivitas Review
 
-### 9.1 Data sources
+### 9.1 Sumber data
 
-- **GitHub PR data** (REST API / Insights): `created_at`, `merged_at`, `additions`, `deletions`, `changed_files`, `commits`, reviews (`state`, `submitted_at`, `user`), review comments, issue comments, labels, check runs.
-- **Labels used for metrics:** `hotfix`, `security`, `size:exception`, `review:solo`, `security:cooling-off`, `needs:decision`, `security:hold`, `stale`, `fmt-only`, plus Dependabot author (`app/dependabot`).
-- **CI & security tooling:** GitHub Actions results, CodeQL alerts, `cargo audit` advisories.
-- **Post-merge defects:** issues labelled `bug` that reference a PR/commit; security findings from audits (`SECURITY_AUDIT.md`, `AUDIT_*.md`) and private reports.
+- **Data PR GitHub** (REST API / Insights): `created_at`, `merged_at`, `additions`, `deletions`, `changed_files`, `commits`, reviews (`state`, `submitted_at`, `user`), review comments, issue comments, label, check runs.
+- **Label untuk metrik:** `hotfix`, `security`, `size:exception`, `review:solo`, `security:cooling-off`, `needs:decision`, `security:hold`, `stale`, `fmt-only`, plus penulis Dependabot (`app/dependabot`).
+- **Tooling CI & keamanan:** hasil GitHub Actions, alert CodeQL, advisory `cargo audit`.
+- **Defect post-merge:** issue berlabel `bug` yang merujuk PR/commit; temuan keamanan dari audit (`SECURITY_AUDIT.md`, `AUDIT_*.md`) dan laporan privat.
 
-A ready-to-run collector lives in `scripts/review_metrics.py` (stdlib only; uses `GITHUB_TOKEN` or falls back to unauthenticated reads for public repos). It prints a Markdown report and optional JSON.
+Kolektor siap pakai ada di `scripts/review_metrics.py` (hanya stdlib; memakai `GITHUB_TOKEN` atau fallback baca tanpa autentikasi untuk repo publik). Skrip mencetak laporan Markdown dan opsi JSON.
 
 ```bash
-# Monthly report for merged PRs since a date
+# Laporan bulanan untuk PR yang di-merge sejak tanggal tertentu
 GITHUB_TOKEN=<token> python3 scripts/review_metrics.py \
   --repo nuellpr/Dalang-Harness --since 2026-12-01 --format md
 ```
 
-### 9.2 Metric definitions, targets, cadence
+### 9.2 Definisi metrik, target, kadensi
 
-| Metric | Definition / formula | Target | Cadence |
+| Metrik | Definisi / formula | Target | Kadensi |
 | :--- | :--- | :--- | :--- |
-| **Review coverage** | Human-authored merged PRs with ≥ 1 approval from a non-author, non-bot reviewer ÷ human-authored merged PRs | 100% (solo-mode PRs labelled `review:solo` reported separately) | Monthly |
-| **First-response time** | Median hours from PR `created_at` to earliest non-author human review/comment (human-authored PRs) | ≤ 8 working hours | Monthly |
-| **Review dwell time** | Median and p90 hours from `created_at` to `merged_at` (human-authored PRs) | Median ≤ 24 h, p90 ≤ 48 h | Monthly |
-| **PR size** | Median changed lines (additions + deletions; Dependabot excluded); share of human PRs > 400 lines | Median ≤ 250; > 400 lines ≤ 15% | Monthly |
-| **Review depth** | Median human review comments per 100 changed lines (human-authored PRs with > 0 lines) | ≥ 1.0 for non-trivial PRs (monitor trend; not a quota) | Monthly |
-| **Rubber-stamp rate** | Approved human PRs with zero non-author human comments ÷ approved human PRs | ≤ 20% | Monthly |
-| **Rework rate** | Reviewed human PRs receiving ≥ 1 `CHANGES_REQUESTED` review ÷ reviewed human PRs | Monitor; falling trend | Monthly |
-| **CI first-pass rate** | PRs whose checks are all successful at merge ÷ merged PRs with check runs | ≥ 85% | Monthly |
-| **Security review compliance** | Security-sensitive human PRs with security reviewer approval ÷ security-sensitive human PRs | 100% | Monthly |
-| **Defect escape rate** | Post-merge `bug`/security issues attributable to PRs merged in the window ÷ human-authored PRs in that window (pass `--escaped-bugs N`) | Falling trend; **0** critical/security escapes | Monthly / quarterly |
-| **Hotfix rate** | `hotfix` PRs ÷ merged PRs | ≤ 5% | Quarterly |
-| **Escalation rate** | PRs reaching L1+ ÷ merged PRs | Monitor; investigate any upward trend | Quarterly |
-| **Checklist compliance** | Sampled PRs with template fully filled (incl. N/A reasons) ÷ sampled PRs | ≥ 95% | Quarterly sample (≥ 10 PRs or all if fewer) |
-| **Dependabot latency** | Median days from Dependabot PR open to merge | ≤ 3 business days | Monthly |
+| **Review coverage** | PR human yang di-merge dengan ≥ 1 approval dari reviewer non-author, non-bot ÷ PR human yang di-merge | 100% (PR solo-mode berlabel `review:solo` dilaporkan terpisah) | Bulanan |
+| **First-response time** | Median jam dari `created_at` PR ke review/komentar human non-author paling awal (PR human) | ≤ 8 jam kerja | Bulanan |
+| **Review dwell time** | Median dan p90 jam dari `created_at` ke `merged_at` (PR human) | Median ≤ 24 j, p90 ≤ 48 j | Bulanan |
+| **PR size** | Median baris berubah (tambahan + hapus; Dependabot dikecualikan); porsi PR human > 400 baris | Median ≤ 250; > 400 baris ≤ 15% | Bulanan |
+| **Review depth** | Median komentar review human per 100 baris berubah (PR human dengan > 0 baris) | ≥ 1,0 untuk PR non-trivial (pantau tren; bukan kuota) | Bulanan |
+| **Rubber-stamp rate** | PR human yang di-approve tanpa komentar human non-author ÷ PR human yang di-approve | ≤ 20% | Bulanan |
+| **Rework rate** | PR human yang direview dengan ≥ 1 review `CHANGES_REQUESTED` ÷ PR human yang direview | Pantau; tren menurun | Bulanan |
+| **CI first-pass rate** | PR yang semua check-nya sukses saat merge ÷ PR yang di-merge dengan check run | ≥ 85% | Bulanan |
+| **Security review compliance** | PR human sensitif keamanan dengan approval security reviewer ÷ PR human sensitif keamanan | 100% | Bulanan |
+| **Defect escape rate** | Issue `bug`/keamanan post-merge yang terkait PR merge di jendela waktu ÷ PR human di jendela itu (pakai `--escaped-bugs N`) | Tren menurun; **0** escaped critical/security | Bulanan / kuartalan |
+| **Hotfix rate** | PR `hotfix` ÷ PR yang di-merge | ≤ 5% | Kuartalan |
+| **Escalation rate** | PR yang mencapai L1+ ÷ PR yang di-merge | Pantau; selidiki tren naik | Kuartalan |
+| **Checklist compliance** | PR sampel dengan template terisi lengkap (termasuk alasan N/A) ÷ PR sampel | ≥ 95% | Sampling kuartalan (≥ 10 PR atau semua jika kurang) |
+| **Dependabot latency** | Median hari dari PR Dependabot dibuka sampai merge | ≤ 3 hari kerja | Bulanan |
 
-### 9.3 Reporting & cadence
+### 9.3 Pelaporan & kadensi
 
-- **Weekly (15 min):** triage open PRs — anything without a first response > 1 business day, any `security:hold` / `needs:decision`, Dependabot backlog.
-- **Monthly (30 min):** run `review_metrics.py`, compare against targets and the previous month, record notable PRs (exemplary reviews and escapes). One action item per missed target, assigned to the maintainer.
-- **Quarterly (60 min):** deep-dive sample of 10 merged PRs scored against Section 5 checklists; review defect escapes; update this standard, checklists, PR template, and automation. Increment the version table at the top.
+- **Mingguan (15 menit):** triage PR terbuka — yang belum dapat respons pertama > 1 hari kerja, yang berlabel `security:hold` / `needs:decision`, backlog Dependabot.
+- **Bulanan (30 menit):** jalankan `review_metrics.py`, bandingkan dengan target dan bulan sebelumnya, catat PR penting (review teladan dan escaped defect). Satu action item per target yang meleset, ditugaskan ke maintainer.
+- **Kuartalan (60 menit):** deep-dive sampel 10 PR yang di-merge diskor terhadap checklist Bagian 5; tinjau escaped defect; perbarui standar ini, checklist, template PR, dan otomasi. Naikkan versi di tabel atas.
 
-### 9.4 Closing the loop (process improvement rule)
+### 9.4 Menutup loop (aturan perbaikan proses)
 
-- **Automate the third repetition:** if the same comment appears in three reviews, add a lint, test, CI check, or checklist item so it is caught mechanically.
-- **Every escaped defect** gets a root-cause note in the post-mortem: missing test? missing checklist item? missing automation? Update the corresponding artifact in the same PR as the fix.
-- **Checklist pruning:** remove items that are fully automated or never catch anything; keep the checklist short enough to be completed honestly.
+- **Otomatiskan pengulangan ketiga:** jika komentar yang sama muncul di tiga review, tambahkan lint, tes, check CI, atau item checklist agar tertangkap mekanis.
+- **Setiap defect yang lolos** mendapat catatan akar masalah di post-mortem: tes hilang? item checklist hilang? otomasi hilang? Perbarui artefak terkait di PR yang sama dengan perbaikannya.
+- **Pemangkasan checklist:** hapus item yang sudah otomatis penuh atau tidak pernah menangkap apa pun; jaga checklist cukup pendek agar diisi dengan jujur.
 
-### 9.5 Anti-gaming guardrails
+### 9.5 Guardrail anti-gaming
 
-- Never optimize comment count alone — pair **review depth** with **defect escape rate** and **dwell time**.
-- Never trade security review compliance for speed; hotfixes are the only bypass and are always followed by post-merge review.
-- Metrics describe the process, not individuals; they are reviewed by the maintainer, not used to rank contributors.
-- A green CI is necessary, not sufficient: the rubber-stamp and defect-escape metrics exist to detect "approve without reading".
+- Jangan mengoptimasi jumlah komentar saja — pasangkan **review depth** dengan **defect escape rate** dan **dwell time**.
+- Jangan menukar security review compliance dengan kecepatan; hotfix adalah satu-satunya bypass dan selalu diikuti post-merge review.
+- Metrik menggambarkan proses, bukan individu; ditinjau maintainer, tidak dipakai untuk meranking kontributor.
+- CI hijau itu perlu, bukan cukup: metrik rubber-stamp dan defect-escape ada untuk mendeteksi "approve tanpa membaca".
 
 ---
 
-## 10. Tooling & Automation Map
+## 10. Peta Tooling & Otomasi
 
-| Control | Where | Enforced? |
+| Kontrol | Lokasi | Ditegakkan? |
 | :--- | :--- | :--- |
-| PR required, linear history, required checks, no bypass | GitHub ruleset on `main` | Yes |
-| Format, clippy `-D warnings`, tests, `cargo audit`, `test_server.py`, `node --check`, `bash -n`, CodeQL | `.github/workflows/ci.yml`, `codeql.yml` | Yes (required checks) |
-| Dependency updates | `.github/dependabot.yml` | Automated PRs |
-| Release builds (4 targets) + checksums | `.github/workflows/release.yml` | On tag |
-| Path-based reviewer routing | `.github/CODEOWNERS` | Requested reviewers (ruleset currently requires 0 approvals → process requires ≥ 1 non-author approval) |
-| PR checklist & self-review | `.github/pull_request_template.md` | Convention (audited via checklist compliance) |
-| Review metrics | `scripts/review_metrics.py` | Monthly manual run |
-| Secret scanning / vulnerability alerts | GitHub repository security settings | Recommended on |
+| PR wajib, linear history, check wajib, tanpa bypass | Ruleset GitHub pada `main` | Ya |
+| Format, clippy `-D warnings`, tes, `cargo audit`, `test_server.py`, `node --check`, `bash -n`, CodeQL | `.github/workflows/ci.yml`, `codeql.yml` | Ya (check wajib) |
+| Update dependensi | `.github/dependabot.yml` | PR otomatis |
+| Build rilis (4 target) + checksum | `.github/workflows/release.yml` | Saat tag |
+| Routing reviewer berbasis path | `.github/CODEOWNERS` | Requested reviewer (ruleset saat ini mewajibkan 0 approval → proses mewajibkan ≥ 1 approval non-author) |
+| Checklist PR & self-review | `.github/pull_request_template.md` | Konvensi (diaudit via checklist compliance) |
+| Metrik review | `scripts/review_metrics.py` | Run manual bulanan |
+| Gerbang lokal | `scripts/quality_gate.sh` | Dijalankan penulis sebelum minta review |
+| Secret scanning / vulnerability alerts | Pengaturan keamanan repo GitHub | Disarankan aktif |
 
-**Human review focuses on what CI cannot see:** intent vs implementation, edge cases, state cleanup, CLI/TUI parity, threat modelling, error-path honesty, naming/design, and test quality (a passing test that asserts nothing is a `[blocker]`).
+**Review manusia fokus pada yang tidak bisa dilihat CI:** intent vs implementasi, edge case, cleanup state, paritas CLI/TUI, threat modelling, kejujuran jalur error, penamaan/desain, dan kualitas tes (tes lulus yang tidak meng-assert apa pun adalah `[blocker]`).
 
 ---
 
-## 11. Appendices
+## 11. Lampiran
 
-### A. Reviewer quick card
+### A. Kartu cepat reviewer
 
-1. Read the PR description and linked issue; does the diff match the stated intent?
-2. Scan for **known failure patterns in this repo**:
-   - state left behind after an action (grants, review panel, queued prompts, pending approvals);
-   - rule implemented in CLI but forgotten in TUI (or vice versa);
-   - sanitization/escaping applied on one output path but not its siblings;
-   - denylist extended for one name but not its variants;
-   - error swallowed (`let _ =`, `except Exception: pass`) or partial update committed/rolled back silently;
-   - timing or response differences that leak account existence;
-   - unbounded buffers/caches/loops.
-3. Verify tests actually fail without the fix (ask for evidence if unclear).
-4. Apply the security checklist for sensitive paths; stop with `security:hold` if in doubt.
-5. Classify every comment with a severity tag; approve only when Section 6 is satisfied.
+1. Baca deskripsi PR dan issue tertaut; apakah diff sesuai intent yang dinyatakan?
+2. Pindai **pola kegagalan yang dikenal di repo ini**:
+   - state tertinggal setelah aksi (grant, panel review, prompt antrean, approval pending);
+   - aturan diimplementasikan di CLI tetapi terlupa di TUI (atau sebaliknya);
+   - sanitasi/escaping diterapkan di satu jalur output tetapi tidak di saudaranya;
+   - denylist diperluas untuk satu nama tetapi tidak variannya;
+   - error ditelan (`let _ =`, `except Exception: pass`) atau update parsial di-commit/rollback diam-diam;
+   - perbedaan timing atau respons yang membocorkan keberadaan akun;
+   - buffer/cache/loop tak terbatas.
+3. Verifikasi tes benar-benar gagal tanpa perbaikan (minta bukti bila belum jelas).
+4. Terapkan checklist keamanan untuk path sensitif; berhenti dengan `security:hold` bila ragu.
+5. Klasifikasikan tiap komentar dengan tag severity; approve hanya bila Bagian 7 terpenuhi.
 
-### B. Severity examples (from this repository's audits)
+### B. Contoh severity (dari audit repositori ini)
 
-| Tag | Example |
+| Tag | Contoh |
 | :--- | :--- |
-| `[blocker]` | `/undo` deletes a newly created file but leaves its read grant → all subsequent requests fail. |
-| `[blocker]` | OAuth bearer token can be attached to an arbitrary endpoint via synced plugin config. |
-| `[major]` | TUI does not enforce the project budget while CLI does. |
-| `[major]` | Sensitive-file policy misses `*.pem` / `id_rsa`, and read-only tools run without approval. |
-| `[minor]` | `estimated_chars()` counts bytes instead of Unicode characters, triggering compaction early. |
-| `[nit]` | Prefer `trim_matches(['-', '_'])` over a closure. |
-| `[question]` | Is the `pending_session_delete` state cleared when leaving the Sessions view? |
+| `[blocker]` | `/undo` menghapus file yang baru dibuat tetapi meninggalkan read grant → semua request berikutnya gagal. |
+| `[blocker]` | Token bearer OAuth bisa ditempel ke endpoint sembarang lewat config plugin hasil sync. |
+| `[major]` | TUI tidak menegakkan budget proyek sementara CLI menegakkannya. |
+| `[major]` | Kebijakan file sensitif melewatkan `*.pem` / `id_rsa`, dan tool read-only berjalan tanpa approval. |
+| `[minor]` | `estimated_chars()` menghitung byte, bukan karakter Unicode, sehingga compaction terpicu lebih awal. |
+| `[nit]` | Utamakan `trim_matches(['-', '_'])` daripada closure. |
+| `[question]` | Apakah state `pending_session_delete` dibersihkan saat keluar dari view Sessions? |
 
-### C. Metrics collector (baseline)
+### C. Kolektor metrik (baseline)
 
-Run the collector after each month and paste/attach the output to the monthly review note. The first baseline is stored in `docs/review-metrics-baseline.md` (generated 2026-12-20, merged PRs since 2026-12-01: 14 total — 4 human, 10 Dependabot).
+Jalankan kolektor setiap bulan dan tempel/lampirkan outputnya ke catatan review bulanan. Baseline pertama disimpan di `docs/review-metrics-baseline.md` (dibuat 2026-12-20, PR merged sejak 2026-12-01: 17 total — 7 human, 10 Dependabot).
 
-Baseline highlights and what they imply:
+Sorotan baseline dan implikasinya:
 
-| Signal | Baseline | Implication |
+| Sinyal | Baseline | Implikasi |
 | :--- | :---: | :--- |
-| Review coverage (human PRs) | 0% | No PR had a non-author approval before merge → adopt the approval rule + `CODEOWNERS` routing. |
-| Review depth (comments / 100 lines) | 0.0 | Zero human review comments recorded → checklists and severity tags are needed to make reviews substantive. |
-| Security review compliance | 0% (2 sensitive PRs) | Security-sensitive changes merged without recorded sign-off → enforce `security:hold` and the Security checklist. |
-| PR size (median / share > 400 lines) | 1509 lines / 66.7% | PRs are too large for effective review → split work; use `size:exception` only when justified. |
-| CI green at merge | 100% | Automation baseline is solid; human review can focus on semantics. |
-| Dependabot latency | 0.0 days | Dependency PRs are merged promptly; keep it ≤ 3 business days. |
+| Review coverage (PR human) | 0% | Belum ada PR dengan approval non-author sebelum merge → adopsi aturan approval + routing `CODEOWNERS`. |
+| Review depth (komentar / 100 baris) | 0,0 | Nol komentar review human tercatat → checklist dan tag severity dibutuhkan agar review substantif. |
+| Security review compliance | 0% (5 PR sensitif) | Perubahan sensitif keamanan di-merge tanpa sign-off tercatat → tegakkan `security:hold` dan Checklist Security. |
+| PR size (median / porsi > 400 baris) | 771 baris / 66,7% | PR terlalu besar untuk review efektif → pecah pekerjaan; pakai `size:exception` hanya bila terjustifikasi. |
+| CI green saat merge | 100% | Baseline otomasi solid; review manusia bisa fokus pada semantik. |
+| Dependabot latency | 0,0 hari | PR dependensi di-merge cepat; pertahankan ≤ 3 hari kerja. |
 
-Re-run monthly with `--escaped-bugs <count>` once post-merge defect labels are in use to populate defect escape rate. Do not treat the first months as performance judgements — they are the starting point the targets are measured against.
+Jalankan ulang bulanan dengan `--escaped-bugs <jumlah>` setelah label defect post-merge dipakai untuk mengisi defect escape rate. Jangan perlakukan bulan-bulan pertama sebagai penilaian performa — itu adalah titik awal tempat target diukur.
 
-### D. Standard change log
+### D. Change log standar
 
-| Version | Date | Change |
+| Versi | Tanggal | Perubahan |
 | :--- | :--- | :--- |
-| 1.0 | 2026-12-20 | Initial standard, PR template, CODEOWNERS, metrics collector. |
-| 1.1 | 2026-12-20 | Added `[teach]` severity tag, mentoring review summary, progressive guidance modes; linked `docs/CAPABILITY_PLAN.md` and `scripts/quality_gate.sh`. |
+| 1.0 | 2026-12-20 | Standar awal, template PR, CODEOWNERS, kolektor metrik. |
+| 1.1 | 2026-12-20 | Tambah tag severity `[teach]`, ringkasan review mentoring, mode bimbingan progresif; tautkan `docs/CAPABILITY_PLAN.md` dan `scripts/quality_gate.sh`. |
+| 1.2 | 2026-12-20 | Diterjemahkan ke Bahasa Indonesia; isi dan target tidak berubah. |
