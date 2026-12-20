@@ -76,6 +76,24 @@ struct MessageContentJson {
     thinking_blocks: Vec<serde_json::Value>,
 }
 
+/// Portable session bundle schema (REA-style evidence/session bundle): a single JSON file with
+/// everything needed to restore a conversation on another machine or project checkout.
+pub const SESSION_BUNDLE_SCHEMA: &str = "dalang.session.bundle.v1";
+pub const MAX_BUNDLE_MESSAGES: usize = 10_000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionBundle {
+    pub schema: String,
+    pub exported_at_epoch_secs: u64,
+    pub project_root: String,
+    pub model_ref: String,
+    #[serde(default)]
+    pub active_effort: Option<String>,
+    #[serde(default)]
+    pub granted_paths: Vec<String>,
+    pub messages: Vec<Message>,
+}
+
 /// Local SQLite store for project-scoped sessions, model preferences, and read grants.
 pub struct SessionStore {
     conn: Connection,
@@ -429,6 +447,23 @@ impl SessionStore {
             let _ = policy.grant_file(Path::new(&rel));
         }
 
+        let messages = self.load_messages(session_id)?;
+
+        let mut runner = SessionRunner::new(model_ref, policy);
+        runner.active_effort = effort_opt
+            .as_deref()
+            .and_then(|s| ReasoningEffort::parse(s).ok());
+        runner.history = ConversationHistory::from_messages(messages);
+
+        Ok(Some(RestoredSession {
+            project_id,
+            session_id,
+            runner,
+        }))
+    }
+
+    /// Reads all persisted messages for a session in chronological order.
+    fn load_messages(&self, session_id: i64) -> Result<Vec<Message>, StoreError> {
         let mut msg_stmt = self.conn.prepare(
             "SELECT role, content_json, model_ref FROM message WHERE session_id = ?1 ORDER BY id ASC",
         )?;
@@ -458,18 +493,134 @@ impl SessionStore {
                 thinking_blocks: parsed.thinking_blocks,
             });
         }
+        Ok(messages)
+    }
 
-        let mut runner = SessionRunner::new(model_ref, policy);
-        runner.active_effort = effort_opt
+    /// Exports a session (latest when `session_id` is `None`) as a portable JSON bundle.
+    pub fn export_session_bundle(
+        &self,
+        project_root: &Path,
+        session_id: Option<i64>,
+    ) -> Result<SessionBundle, StoreError> {
+        let policy = ContextPolicy::new(project_root)?;
+        let root_key = display_root(policy.root());
+        let project_row: Option<(i64, String)> = self
+            .conn
+            .query_row(
+                "SELECT id, model_ref FROM project WHERE root = ?1",
+                params![root_key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((project_id, model_ref)) = project_row else {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "Proyek ini belum memiliki sesi tersimpan untuk diekspor.",
+            )));
+        };
+        let sid: i64 = match session_id {
+            Some(id) => {
+                let exists: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT id FROM session WHERE id = ?1 AND project_id = ?2",
+                        params![id, project_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(StoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        format!("Sesi #{id} tidak ditemukan untuk proyek ini."),
+                    )));
+                }
+                id
+            }
+            None => self
+                .conn
+                .query_row(
+                    "SELECT id FROM session WHERE project_id = ?1 ORDER BY updated_at DESC, id DESC LIMIT 1",
+                    params![project_id],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| {
+                    StoreError::Io(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "Belum ada sesi tersimpan untuk proyek ini.",
+                    ))
+                })?,
+        };
+        let active_effort: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT active_effort FROM session WHERE id = ?1",
+                params![sid],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut grant_stmt = self.conn.prepare(
+            "SELECT relative_path FROM file_grant WHERE project_id = ?1 ORDER BY relative_path ASC",
+        )?;
+        let granted_paths: Vec<String> = grant_stmt
+            .query_map(params![project_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        let messages = self.load_messages(sid)?;
+        let exported_at_epoch_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        Ok(SessionBundle {
+            schema: SESSION_BUNDLE_SCHEMA.to_string(),
+            exported_at_epoch_secs,
+            project_root: root_key,
+            model_ref,
+            active_effort,
+            granted_paths,
+            messages,
+        })
+    }
+
+    /// Imports a validated bundle into `project_root` as a new session (always a fresh row, so the
+    /// imported conversation never overwrites an existing local session).
+    pub fn import_session_bundle(
+        &mut self,
+        project_root: &Path,
+        bundle: &SessionBundle,
+    ) -> Result<SavedSessionMeta, StoreError> {
+        if bundle.schema != SESSION_BUNDLE_SCHEMA {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Skema bundel tidak didukung: '{}' (diharapkan '{}').",
+                    bundle.schema, SESSION_BUNDLE_SCHEMA
+                ),
+            )));
+        }
+        if bundle.messages.len() > MAX_BUNDLE_MESSAGES {
+            return Err(StoreError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Bundel sesi memuat {} pesan (maks {}).",
+                    bundle.messages.len(),
+                    MAX_BUNDLE_MESSAGES
+                ),
+            )));
+        }
+        let mut policy = ContextPolicy::new(project_root)?;
+        for rel in &bundle.granted_paths {
+            // Grants are re-validated against the current root; missing/sensitive paths are skipped.
+            let _ = policy.grant_file(Path::new(rel));
+        }
+        let model = ModelRef::parse(&bundle.model_ref)?;
+        let mut runner = SessionRunner::new(model, policy);
+        runner.active_effort = bundle
+            .active_effort
             .as_deref()
             .and_then(|s| ReasoningEffort::parse(s).ok());
-        runner.history = ConversationHistory::from_messages(messages);
-
-        Ok(Some(RestoredSession {
-            project_id,
-            session_id,
-            runner,
-        }))
+        runner.history = ConversationHistory::from_messages(bundle.messages.clone());
+        self.save_session(&runner, None)
     }
 
     /// Lists all saved sessions for `project_root`, newest first.
@@ -844,5 +995,90 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(restored_compact.runner.history.len(), runner.history.len());
+    }
+
+    #[test]
+    fn session_bundle_round_trips_as_new_session_and_revalidates_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("catatan.txt"), "isi").unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.active_effort = Some(ReasoningEffort::Medium);
+        runner.policy.grant_file(Path::new("catatan.txt")).unwrap();
+        runner.history.push_user("Halo dari ekspor", vec![]);
+        runner
+            .history
+            .push_assistant("Balasan tersimpan", vec![], "openai:gpt-4o-mini");
+        let meta = store.save_session(&runner, None).unwrap();
+
+        let bundle = store
+            .export_session_bundle(dir.path(), Some(meta.session_id))
+            .unwrap();
+        assert_eq!(bundle.schema, SESSION_BUNDLE_SCHEMA);
+        assert_eq!(bundle.messages.len(), 2);
+        assert_eq!(bundle.model_ref, "openai:gpt-4o-mini");
+        assert_eq!(bundle.active_effort.as_deref(), Some("medium"));
+        assert_eq!(bundle.granted_paths, vec!["catatan.txt".to_string()]);
+
+        // Round-trip through JSON to prove the bundle is truly portable.
+        let json = serde_json::to_string(&bundle).unwrap();
+        let parsed: SessionBundle = serde_json::from_str(&json).unwrap();
+
+        // Import into a fresh store/root: must create a brand new session.
+        let dir2 = tempfile::tempdir().unwrap();
+        std::fs::write(dir2.path().join("catatan.txt"), "isi").unwrap();
+        std::fs::write(dir2.path().join("rahasia.pem"), "kunci").unwrap();
+        let mut store2 = SessionStore::open_in_memory().unwrap();
+        let mut tampered = parsed.clone();
+        tampered.granted_paths.push("rahasia.pem".to_string()); // sensitive path must be dropped on import
+        tampered.granted_paths.push("../luar.txt".to_string());
+        let imported = store2
+            .import_session_bundle(dir2.path(), &tampered)
+            .unwrap();
+        let restored = store2
+            .restore_by_id(dir2.path(), imported.session_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.runner.history.len(), 2);
+        assert_eq!(restored.runner.active_effort, Some(ReasoningEffort::Medium));
+        assert!(restored.runner.policy.is_granted("catatan.txt"));
+        assert!(!restored.runner.policy.is_granted("rahasia.pem"));
+        assert_eq!(restored.runner.active_model.provider, "openai");
+
+        // Importing again never overwrites the first imported session.
+        let second = store2.import_session_bundle(dir2.path(), &parsed).unwrap();
+        assert_ne!(second.session_id, imported.session_id);
+        assert_eq!(store2.list_sessions(dir2.path()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn session_bundle_rejects_unsupported_schema_and_missing_export() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = SessionStore::open_in_memory().unwrap();
+        // No session saved yet -> export fails with NotFound.
+        let err = store.export_session_bundle(dir.path(), None).unwrap_err();
+        assert!(matches!(err, StoreError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound));
+
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        runner.history.push_user("satu", vec![]);
+        let meta = store.save_session(&runner, None).unwrap();
+        let mut bundle = store
+            .export_session_bundle(dir.path(), Some(meta.session_id))
+            .unwrap();
+        bundle.schema = "dalang.session.bundle.v999".to_string();
+        let err = store
+            .import_session_bundle(dir.path(), &bundle)
+            .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidData)
+        );
+
+        // Unknown explicit session id is rejected.
+        let err = store
+            .export_session_bundle(dir.path(), Some(meta.session_id + 999))
+            .unwrap_err();
+        assert!(matches!(err, StoreError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound));
     }
 }

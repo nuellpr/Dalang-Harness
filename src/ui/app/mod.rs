@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -35,12 +36,16 @@ use crate::provider::{
 };
 use crate::session::restore::{SessionStore, SessionSummary};
 use crate::session::run::{cancel_pair, CancelHandle, SessionError, SessionRunner};
+use crate::session::subagent::{
+    parse_delegate_task_args, run_readonly_subagent, SubagentPhase, SubagentProgress,
+    SubagentProgressFn,
+};
 use crate::session::switch::{apply_model_switch, prepare_model_switch, SwitchConfirmation};
 use crate::tools::{
-    assess_shell_command, build_agent_system_prompt_with_files, builtin_tool_definitions_for_mode,
-    classify_tool, exec_git_diff, exec_git_status, exec_list_files, exec_read_file,
-    exec_run_command, exec_search_files, prepare_edit_file, prepare_write_file,
-    resolve_at_file_mentions, AgentMode, CommandSafetyVerdict, PendingWriteAction, ToolKind,
+    assess_shell_command, build_agent_system_prompt_with_files, builtin_tool_definitions,
+    builtin_tool_definitions_for_mode, classify_tool, exec_readonly_tool, exec_run_command,
+    prepare_edit_file, prepare_write_file, resolve_at_file_mentions, AgentMode,
+    CommandSafetyVerdict, PendingWriteAction, ToolKind,
 };
 use crate::ui::budget::{evaluate_budget_view, render_budget_panel, BudgetAlertLevel, BudgetView};
 use crate::ui::context::{
@@ -51,6 +56,9 @@ use crate::ui::extensions::{
 };
 use crate::ui::logo::{gunungan_logo_lines, FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
 use crate::ui::markdown::render_markdown_lines;
+use crate::ui::monitor::{
+    render_monitor_panel, AgentState, EventLevel, MonitorState, MonitorSummary, WorkerStatus,
+};
 use crate::ui::provider::{
     render_provider_panel, ProviderAction, ProviderWizardStage, ProviderWizardState,
 };
@@ -151,6 +159,22 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/doctor",
         "Cek kesehatan provider, autentikasi, ekstensi, model, & konteks",
     ),
+    (
+        "/monitor",
+        "Buka panel pemantauan agen real-time: main agent, subagent, & worker latar (F11)",
+    ),
+    (
+        "/tools",
+        "Tampilkan katalog tool aktif: builtin + MCP native",
+    ),
+    (
+        "/export ",
+        "Ekspor sesi aktif ke bundel JSON, mis. /export sesi.json",
+    ),
+    (
+        "/import ",
+        "Impor bundel sesi JSON sebagai sesi baru, mis. /import sesi.json",
+    ),
     ("/new", "Mulai sesi baru yang bersih untuk proyek ini"),
     (
         "/init",
@@ -176,6 +200,7 @@ enum ActiveView {
     Provider,
     Extensions,
     Sessions,
+    Monitor,
 }
 
 struct InFlightResult {
@@ -232,20 +257,33 @@ struct ReadOnlyToolResult {
     snapshots: Vec<crate::provider::ContextFileSnapshot>,
 }
 
+struct SubagentProgressMsg {
+    gen_id: u64,
+    agent_id: String,
+    progress: SubagentProgress,
+}
+
+struct SubagentResultMsg {
+    gen_id: u64,
+    agent_id: String,
+    tool_call_id: String,
+    tool_name: String,
+    result: Result<String, String>,
+}
+
+struct SubagentRun {
+    gen_id: u64,
+    agent_id: String,
+    handle: CancelHandle,
+}
+
 fn exec_readonly_tool_sync(
     policy: &mut ContextPolicy,
     snapshots: &mut Vec<crate::provider::ContextFileSnapshot>,
     tool_name: &str,
     args: &serde_json::Value,
 ) -> String {
-    match tool_name {
-        "list_files" => exec_list_files(policy, args),
-        "read_file" => exec_read_file(policy, snapshots, args),
-        "search_files" => exec_search_files(policy, args),
-        "git_status" => exec_git_status(policy),
-        "git_diff" => exec_git_diff(policy, args),
-        other => format!("Error: tool '{other}' tidak dikenal."),
-    }
+    exec_readonly_tool(policy, snapshots, tool_name, args)
 }
 
 struct OAuthLoginResult {
@@ -278,6 +316,8 @@ struct AppState {
     queued_prompts: VecDeque<String>,
     scroll: u16,
     auto_scroll: bool,
+    last_max_scroll: u16,
+    last_content_rows: u16,
     show_callout: bool,
     callout_text: String,
     status_notice: String,
@@ -349,6 +389,14 @@ struct AppState {
     web_sync_tx: mpsc::UnboundedSender<Result<crate::extensions::WebSyncSummary, String>>,
     workspace_files_rx: mpsc::UnboundedReceiver<Vec<String>>,
     workspace_files_tx: mpsc::UnboundedSender<Vec<String>>,
+    monitor: MonitorState,
+    subagent_running: Option<SubagentRun>,
+    subagent_gen: u64,
+    subagent_progress_rx: mpsc::UnboundedReceiver<SubagentProgressMsg>,
+    subagent_progress_tx: mpsc::UnboundedSender<SubagentProgressMsg>,
+    subagent_result_rx: mpsc::UnboundedReceiver<SubagentResultMsg>,
+    subagent_result_tx: mpsc::UnboundedSender<SubagentResultMsg>,
+    web_sync_running: bool,
     should_quit: bool,
 }
 
@@ -404,6 +452,24 @@ fn format_tool_call_summary(tc: &ToolCall) -> String {
                 (false, false) => path.to_string(),
             }
         }
+        "delegate_task" => {
+            let label = tc
+                .arguments
+                .get("label")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    tc.arguments
+                        .get("task")
+                        .and_then(|v| v.as_str())
+                        .map(|t| t.split_whitespace().take(4).collect::<Vec<_>>().join(" "))
+                })
+                .unwrap_or_else(|| "subagent".to_string());
+            let clipped: String = label.chars().take(32).collect();
+            format!("agent:{clipped}")
+        }
         _ => String::new(),
     };
     if arg_str.is_empty() {
@@ -418,6 +484,23 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .nth(char_idx)
         .map(|(b, _)| b)
         .unwrap_or(s.len())
+}
+
+/// Builds an assistant message from a partially streamed reply so cancellation never loses text
+/// the user already saw (REA-style partial-result recovery).
+fn partial_assistant_message(text: &str, model: &str) -> crate::provider::Message {
+    crate::provider::Message {
+        role: Role::Assistant,
+        text: format!("{}\n\n_(respons dibatalkan — sebagian)_", text.trim_end()),
+        context_paths: Vec::new(),
+        proposals: Vec::new(),
+        decisions: Vec::new(),
+        model_ref: Some(model.to_string()),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        thinking_blocks: Vec::new(),
+    }
 }
 
 impl AppState {
@@ -451,6 +534,9 @@ impl AppState {
         let (oauth_tx, oauth_rx) = mpsc::unbounded_channel();
         let (web_sync_tx, web_sync_rx) = mpsc::unbounded_channel();
         let (workspace_files_tx, workspace_files_rx) = mpsc::unbounded_channel();
+        let (subagent_progress_tx, subagent_progress_rx) = mpsc::unbounded_channel();
+        let (subagent_result_tx, subagent_result_rx) = mpsc::unbounded_channel();
+        let monitor = MonitorState::new(&runner.active_model.as_id());
         let custom_commands = discover_custom_commands(runner.policy.root());
         let git_branch = detect_git_branch(runner.policy.root());
         let resumed_session = !runner.history.is_empty();
@@ -479,6 +565,8 @@ impl AppState {
             queued_prompts: VecDeque::new(),
             scroll: 0,
             auto_scroll: true,
+            last_max_scroll: 0,
+            last_content_rows: 0,
             show_callout: resumed_session,
             callout_text,
             status_notice: String::new(),
@@ -562,6 +650,14 @@ impl AppState {
             web_sync_tx,
             workspace_files_rx,
             workspace_files_tx,
+            monitor,
+            subagent_running: None,
+            subagent_gen: 0,
+            subagent_progress_rx,
+            subagent_progress_tx,
+            subagent_result_rx,
+            subagent_result_tx,
+            web_sync_running: false,
             should_quit: false,
         };
         state.refresh_workspace_files();
@@ -577,7 +673,46 @@ impl AppState {
             || self.shell_call_running
             || self.readonly_tool_running.is_some()
             || self.mcp_call_running
+            || self.subagent_running.is_some()
+            || self.web_sync_running
             || self.ext_view.loading_label.is_some()
+    }
+
+    /// Records a monitor timeline event (used by the Agent Monitor view).
+    fn monitor_event(&mut self, agent: &str, level: EventLevel, text: impl Into<String>) {
+        self.monitor.push_event(agent, level, text);
+    }
+
+    /// Scrolls the chat transcript by `delta` lines (positive = down). Scrolling up disables
+    /// follow mode so incoming agent output never yanks the viewport away from the reader.
+    pub(super) fn scroll_chat_by(&mut self, delta: i32) {
+        if delta < 0 {
+            self.auto_scroll = false;
+            self.scroll = self
+                .scroll
+                .saturating_sub(delta.unsigned_abs().min(u16::MAX as u32) as u16);
+        } else if delta > 0 {
+            let max_scroll = self.last_max_scroll;
+            self.scroll = self
+                .scroll
+                .saturating_add(delta.min(u16::MAX as i32) as u16);
+            if self.scroll >= max_scroll {
+                self.scroll = max_scroll;
+                self.auto_scroll = true;
+            }
+        }
+    }
+
+    /// Jumps to the top of the transcript and leaves follow mode.
+    pub(super) fn scroll_chat_to_top(&mut self) {
+        self.auto_scroll = false;
+        self.scroll = 0;
+    }
+
+    /// Jumps to the bottom of the transcript and resumes follow mode.
+    pub(super) fn scroll_chat_to_bottom(&mut self) {
+        self.auto_scroll = true;
+        self.scroll = self.last_max_scroll;
     }
 
     fn refresh_workspace_files(&self) {
@@ -847,6 +982,11 @@ impl AppState {
         if let Some((handle, _)) = self.in_flight.take() {
             handle.cancel();
         }
+        if let Some(run) = self.subagent_running.take() {
+            run.handle.cancel();
+        }
+        self.subagent_gen = self.subagent_gen.wrapping_add(1);
+        self.web_sync_running = false;
         self.in_flight_gen = self.in_flight_gen.wrapping_add(1);
         self.session_gen = self.session_gen.wrapping_add(1);
         self.readonly_tool_running = None;
@@ -868,6 +1008,12 @@ impl AppState {
         self.pending_switch = None;
         self.pending_session_delete = None;
         self.undo_stack.clear();
+        self.monitor.mark_all_inactive();
+        self.monitor
+            .sync_main_model(&self.runner.active_model.as_id());
+        self.monitor
+            .set_main(AgentState::Idle, "Siap menerima tugas");
+        self.auto_scroll = true;
         self.picker = ContextPickerState::from_policy(&self.runner.policy);
         self.refresh_payload_preview();
         self.refresh_budget();
@@ -898,12 +1044,21 @@ impl AppState {
             || self.mcp_call_running
             || self.shell_call_running
             || self.readonly_tool_running.is_some()
+            || self.subagent_running.is_some()
         {
             const MAX_QUEUED_PROMPTS: usize = 8;
             if self.queued_prompts.len() >= MAX_QUEUED_PROMPTS {
                 self.status_notice = "Antrean prompt penuh (maks 8).".into();
             } else {
                 self.queued_prompts.push_back(task);
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    format!(
+                        "Prompt diantrekan ({} menunggu giliran)",
+                        self.queued_prompts.len()
+                    ),
+                );
                 self.status_notice = format!(
                     "Ditambahkan ke antrean ({} prompt menunggu; berjalan otomatis setelah giliran ini).",
                     self.queued_prompts.len()
@@ -914,9 +1069,18 @@ impl AppState {
         let auto_granted = resolve_at_file_mentions(&task, &mut self.runner.policy);
         let ctx_paths = self.runner.policy.granted_paths();
         let saved_task = task.clone();
+        let preview: String = task.trim().chars().take(64).collect();
+        self.monitor_event(
+            "main",
+            EventLevel::Info,
+            format!("Tugas pengguna: {preview}"),
+        );
         self.runner.history.push_user(task, ctx_paths);
         self.agent_step_count = 0;
         self.pending_tool_queue.clear();
+        // A new user prompt always resumes follow mode at the bottom of the transcript.
+        self.auto_scroll = true;
+        self.scroll = u16::MAX;
         if !auto_granted.is_empty() {
             self.status_notice = format!("@file ditambahkan: {}", auto_granted.join(", "));
         }
@@ -936,6 +1100,7 @@ impl AppState {
             || self.mcp_call_running
             || self.shell_call_running
             || self.readonly_tool_running.is_some()
+            || self.subagent_running.is_some()
             || self.pending_continue_steps
             || self.pending_switch.is_some()
             || self.review.is_some()
@@ -987,7 +1152,22 @@ impl AppState {
         self.in_flight = Some((handle, Instant::now()));
         self.streaming_text.clear();
         self.show_callout = false;
-        self.auto_scroll = true;
+        self.monitor.total_requests += 1;
+        self.monitor
+            .sync_main_model(&self.runner.active_model.as_id());
+        self.monitor.set_main(
+            AgentState::Working,
+            format!(
+                "Mengirim permintaan ke {} (langkah {})",
+                self.runner.active_model,
+                self.agent_step_count + 1
+            ),
+        );
+        self.monitor_event(
+            "main",
+            EventLevel::Info,
+            format!("Permintaan dikirim ke {}", self.runner.active_model),
+        );
 
         let (delta_tx, delta_rx) = mpsc::unbounded_channel();
         self.delta_tx = delta_tx;

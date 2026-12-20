@@ -78,7 +78,7 @@
       <button type="button" class="btn btn-ghost btn-sm" data-open-auth="login">Masuk</button>
       <button type="button" class="btn btn-primary btn-sm" data-open-auth="register">Daftar Akun</button>
       <button type="button" class="btn btn-ghost btn-sm" data-open-palette>Command Palette · Ctrl K</button>
-      <span class="mobile-nav-note">Dokumentasi v0.1.0</span>
+      <span class="mobile-nav-note">Dokumentasi v0.1.1</span>
     </div>
   </div>
 
@@ -384,6 +384,14 @@ dalang --sync-plugins
                   <tr><td><code>-y, --yes</code></td><td>Otomatis terapkan <code>edit_file</code>/<code>write_file</code> tanpa konfirmasi (alias <code>--auto-edit</code>).</td></tr>
                   <tr><td><code>--yolo</code></td><td>Full-auto: edit, shell aman, MCP, lanjut langkah tanpa konfirmasi (alias <code>--auto-all</code>, <code>--full-auto</code>).</td></tr>
                   <tr><td><code>--db &lt;PATH&gt;</code></td><td>Lokasi database SQLite (default <code>.dalang/state.db</code>).</td></tr>
+                  <tr><td><code>--doctor</code></td><td>Periksa kesiapan workspace, config, DB, provider, auth, model, ekstensi, policy, &amp; Git; tambahkan <code>--output-format json</code> untuk keluaran mesin.</td></tr>
+                  <tr><td><code>--list-tools</code></td><td>Tampilkan katalog tool bawaan &amp; tool MCP native (teks/JSON) lalu keluar.</td></tr>
+                  <tr><td><code>--export-session &lt;FILE&gt;</code></td><td>Ekspor sesi (terbaru atau lewat <code>--session-id</code>) ke bundel JSON portabel.</td></tr>
+                  <tr><td><code>--import-session &lt;FILE&gt;</code></td><td>Impor bundel sesi JSON sebagai sesi baru di proyek ini (validasi ulang izin file).</td></tr>
+                  <tr><td><code>--session-id &lt;ID&gt;</code></td><td>Pilih sesi tertentu untuk diekspor atau dilanjutkan.</td></tr>
+                  <tr><td><code>--output-format &lt;text|json|ndjson&gt;</code></td><td>Format keluaran CLI: teks, satu objek JSON final, atau JSON Lines per delta + <code>final</code>.</td></tr>
+                  <tr><td><code>--progress</code></td><td>Tulis event progres <code>{"dalang_progress":…}</code> JSON Lines ke stderr.</td></tr>
+                  <tr><td><code>--timings</code></td><td>Tulis ringkasan waktu <code>{"dalang_timings":…}</code> ke stderr di akhir tugas.</td></tr>
                   <tr><td><code>--budget-usd &lt;USD&gt;</code></td><td>Batas anggaran kumulatif proyek dalam USD.</td></tr>
                   <tr><td><code>--warn-pct &lt;PCT&gt;</code></td><td>Persentase ambang peringatan anggaran.</td></tr>
                   <tr><td><code>--login-web</code></td><td>Simpan token login dari website Dalang.</td></tr>
@@ -418,7 +426,11 @@ dalang --sync-plugins
                   <tr><td><code>F8</code></td><td>Plugins (<code>/plugins</code>)</td></tr>
                   <tr><td><code>F9</code></td><td>Skills &amp; Extensions Hub (<code>/skills</code>, <code>/oauth</code>)</td></tr>
                   <tr><td><code>F10</code></td><td>Riwayat sesi (<code>/sessions</code>)</td></tr>
-                  <tr><td><code>Ctrl+C</code></td><td>Batalkan tool/permintaan yang berjalan tanpa keluar dari sesi</td></tr>
+                  <tr><td><code>F11</code></td><td>Panel Pemantauan Agen real-time (<code>/monitor</code>)</td></tr>
+                  <tr><td><code>PgUp</code> · <code>PgDn</code> · <code>Shift+↑</code> · <code>Shift+↓</code></td><td>Gulir transkrip 10 / 3 baris — tetap bekerja saat agen berjalan</td></tr>
+                  <tr><td><code>Ctrl+Home</code> · <code>Ctrl+End</code></td><td>Lompat ke awal transkrip atau kembali ke bawah (ikuti-otomatis)</td></tr>
+                  <tr><td>Roda mouse</td><td>Gulir transkrip 3 baris per notch di tampilan chat</td></tr>
+                  <tr><td><code>Ctrl+C</code> · <code>Esc</code></td><td>Batalkan tool/permintaan yang berjalan tanpa keluar; teks ter-stream disimpan sebagai pesan parsial</td></tr>
                   <tr><td><code>Ctrl+L</code></td><td>Login OAuth untuk layanan terpilih (di tampilan ekstensi)</td></tr>
                   <tr><td><code>Ctrl+X</code></td><td>Putuskan koneksi OAuth layanan terpilih</td></tr>
                   <tr><td><code>Ctrl+W</code></td><td>Hapus satu kata sebelum kursor di input chat</td></tr>
@@ -454,6 +466,8 @@ dalang --sync-plugins
                   <tr><td><code>/budget &lt;usd&gt; &lt;warn%&gt;</code></td><td>Lihat atau atur anggaran proyek</td></tr>
                   <tr><td><code>/compact</code></td><td>Padatkan riwayat pesan lama secara eksplisit</td></tr>
                   <tr><td><code>/doctor</code></td><td>Cek kesehatan provider, auth, ekstensi, model, &amp; konteks</td></tr>
+                  <tr><td><code>/monitor</code> · <code>/tools</code></td><td>Panel Pemantauan Agen real-time &amp; katalog tool aktif</td></tr>
+                  <tr><td><code>/export &lt;path&gt;</code> · <code>/import &lt;path&gt;</code></td><td>Ekspor/impor bundel sesi JSON portabel</td></tr>
                   <tr><td><code>/init</code></td><td>Minta model membuat/memperbarui <code>DALANG.md</code> panduan proyek</td></tr>
                   <tr><td><code>/copy</code></td><td>Salin balasan asisten terakhir ke clipboard terminal (OSC 52)</td></tr>
                   <tr><td><code>/help</code> · <code>?</code></td><td>Buka overlay bantuan &amp; daftar pintasan (<code>F1</code>)</td></tr>
@@ -595,7 +609,7 @@ dan cakupan tes. Ringkas temuan per prioritas lalu usulkan perbaikan.</code></pr
           </div>
           <p class="footer-tagline">Dokumentasi resmi CLI &amp; TUI multi-provider AI coding harness berbasis Rust.</p>
           <div class="footer-stack">
-            <span>v0.1.0</span>
+            <span>v0.1.1</span>
             <span>MIT</span>
             <span>Docs</span>
           </div>

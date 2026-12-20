@@ -31,6 +31,10 @@
 - `dalang --plan "tugas"` — mode PLAN read-only (tanpa edit/shell).
 - `dalang -p -m openai:gpt-4o-mini "tugas"` — mode non-interaktif (print).
 - `dalang --yolo --new-session` — mode full-auto.
+- `dalang --doctor [--output-format json]` — pemeriksaan kesiapan workspace, config, DB, provider, auth, model, ekstensi, policy, Git.
+- `dalang --list-tools` — katalog tool bawaan + MCP native (teks/JSON).
+- `dalang --output-format text|json|ndjson --progress --timings -p "tugas"` — keluaran terstruktur, event progres JSON Lines, dan ringkasan waktu di stderr.
+- `dalang --export-session sesi.json [--session-id <ID>]` / `dalang --import-session sesi.json` — ekspor/impor bundel sesi JSON portabel.
 - `dalang --login-web --web-token <TOKEN>` lalu `dalang --sync-plugins` — sinkronisasi plugin dari akun web.
 - `dalang --logout-web` — hapus sesi web lokal.
 
@@ -43,6 +47,8 @@
 - Two-stage shell guard + scrubbing variabel rahasia dari proses anak.
 - MCP Marketplace (katalog kurasi + Official MCP Registry), Plugin Suite, Skills (`SKILL.md`), OAuth 2.0 + PKCE.
 - Memori proyek SQLite WAL (`.dalang/state.db`) dan meter anggaran USD per proyek.
+- TUI: transkrip dapat di-scroll saat agen berjalan (PgUp/PgDn, Shift+↑↓, Ctrl+Home/End, roda mouse, mode ikuti-otomatis), panel Pemantauan Agen real-time (`F11` / `/monitor`), subagent read-only `delegate_task`, pemulihan hasil parsial saat Esc/Ctrl+C.
+- Sesi: `/export <path>` dan `/import <path>` untuk bundel sesi JSON portabel dengan validasi ulang izin file.
 
 ## Konfigurasi Lokal
 

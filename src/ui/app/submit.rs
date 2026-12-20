@@ -2,34 +2,36 @@ use super::*;
 
 impl AppState {
     pub(super) fn show_doctor_report(&mut self) {
-        let provider = &self.runner.active_model.provider;
-        let base_url = self
-            .registry
-            .provider_base_url(provider)
-            .unwrap_or_else(|| "tidak dikenal".into());
-        let auth_status = if self.registry.has_api_key(provider) {
-            "OK [REDACTED, ~/.dalang/.env]"
-        } else {
-            "BELUM DIATUR"
-        };
-        let effort_info = match self.registry.find_model(&self.runner.active_model) {
-            Some(m) => format!("{} (sumber: {})", m.effort.intrinsic_label, m.effort.source),
-            None => "belum dimuat — jalankan /models atau /provider".into(),
-        };
+        let report = crate::doctor::run_doctor(
+            self.runner.policy.root(),
+            &self.registry,
+            &self.extensions,
+            &self.runner.active_model,
+            self.runner.active_effort,
+        );
         let est_chars = self.runner.history.estimated_chars();
         let max_chars = self
             .registry
             .find_model(&self.runner.active_model)
             .map(|m| m.max_context_chars())
             .unwrap_or(120_000);
-        let (mcp_cnt, plug_cnt, skill_cnt) = self.extensions.active_counts();
-        let oauth_cnt = self.extensions.connected_oauth_count();
         self.show_callout = true;
         self.callout_text = format!(
-            "Doctor: provider={provider} ({base_url}) | auth={auth_status} | model={} | effort={} | profil: {effort_info} | ekstensi: mcp={mcp_cnt} plugin={plug_cnt} skill={skill_cnt} oauth={oauth_cnt} | riwayat={est_chars}/{max_chars} chars | undo_stack={} | state.db lokal (plaintext, 0600, memuat riwayat sesi)",
-            self.runner.active_model,
-            self.active_effort_label(),
+            "{} | riwayat={est_chars}/{max_chars} chars | undo_stack={} | state.db lokal (plaintext, 0600, memuat riwayat sesi) | detail lengkap: `dalang --doctor`",
+            report.to_compact(),
             self.undo_stack.len()
+        );
+        self.monitor_event(
+            "main",
+            if report.healthy {
+                EventLevel::Success
+            } else {
+                EventLevel::Warn
+            },
+            format!(
+                "Doctor: {} OK · {} WARN · {} FAIL",
+                report.summary.ok, report.summary.warn, report.summary.fail
+            ),
         );
     }
 
@@ -115,6 +117,10 @@ impl AppState {
             return;
         }
         if raw == "/sync" {
+            if self.web_sync_running {
+                self.status_notice = "Sinkronisasi web masih berjalan...".into();
+                return;
+            }
             let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
                 self.status_notice = "Direktori ~/.dalang tidak ditemukan.".into();
                 return;
@@ -127,7 +133,13 @@ impl AppState {
             };
             let root = self.runner.policy.root().to_path_buf();
             let tx = self.web_sync_tx.clone();
+            self.web_sync_running = true;
             self.status_notice = format!("Menyinkronkan plugin dari {}...", cfg.base_url);
+            self.monitor_event(
+                "main",
+                EventLevel::Info,
+                format!("Sinkronisasi web dimulai ({})", cfg.base_url),
+            );
             tokio::spawn(async move {
                 let mut mgr = ExtensionManager::load_default(Some(&root));
                 let res =
@@ -135,6 +147,158 @@ impl AppState {
                         .await;
                 let _ = tx.send(res);
             });
+            return;
+        }
+        if raw == "/monitor" {
+            self.view = ActiveView::Monitor;
+            return;
+        }
+        if raw == "/tools" {
+            let builtin = builtin_tool_definitions();
+            let builtin_names: Vec<String> = builtin.iter().map(|t| t.name.clone()).collect();
+            let mcp_names: Vec<String> = self
+                .extensions
+                .native_mcp_tool_definitions()
+                .into_iter()
+                .map(|t| t.name)
+                .collect();
+            self.show_callout = true;
+            self.callout_text = format!(
+                "Katalog tool — bawaan ({}): {} | MCP native ({}): {}",
+                builtin_names.len(),
+                builtin_names.join(", "),
+                mcp_names.len(),
+                if mcp_names.is_empty() {
+                    "-".to_string()
+                } else {
+                    mcp_names.join(", ")
+                }
+            );
+            return;
+        }
+        if let Some(path_arg) = raw.strip_prefix("/export ") {
+            let path_str = path_arg.trim();
+            if path_str.is_empty() {
+                self.status_notice =
+                    "Format: /export <path-file.json>, mis. /export sesi.json".into();
+                return;
+            }
+            let root = self.runner.policy.root().to_path_buf();
+            let meta = match self.store.save_session(&self.runner, self.session_id) {
+                Ok(m) => m,
+                Err(err) => {
+                    self.status_notice = format!("Gagal menyimpan sesi sebelum ekspor: {err}");
+                    return;
+                }
+            };
+            self.session_id = Some(meta.session_id);
+            self.project_id = Some(meta.project_id);
+            match self
+                .store
+                .export_session_bundle(&root, Some(meta.session_id))
+            {
+                Ok(bundle) => {
+                    let target = if Path::new(path_str).is_absolute() {
+                        std::path::PathBuf::from(path_str)
+                    } else {
+                        root.join(path_str)
+                    };
+                    match serde_json::to_string_pretty(&bundle) {
+                        Ok(json) => match crate::extensions::atomic_write_file(
+                            &target,
+                            json.as_bytes(),
+                            false,
+                        ) {
+                            Ok(()) => {
+                                let msg = format!(
+                                    "Sesi #{} diekspor ke {} ({} pesan).",
+                                    meta.session_id,
+                                    display_root(&target),
+                                    self.runner.history.len()
+                                );
+                                self.status_notice = msg.clone();
+                                self.monitor_event("main", EventLevel::Success, msg);
+                            }
+                            Err(err) => {
+                                self.status_notice = format!("Gagal menulis bundel sesi: {err}");
+                            }
+                        },
+                        Err(err) => {
+                            self.status_notice = format!("Gagal serialisasi bundel sesi: {err}");
+                        }
+                    }
+                }
+                Err(err) => {
+                    self.status_notice = format!("Gagal mengekspor sesi: {err}");
+                }
+            }
+            return;
+        }
+        if let Some(path_arg) = raw.strip_prefix("/import ") {
+            let path_str = path_arg.trim();
+            if path_str.is_empty() {
+                self.status_notice =
+                    "Format: /import <path-file.json>, mis. /import sesi.json".into();
+                return;
+            }
+            let root = self.runner.policy.root().to_path_buf();
+            let source = if Path::new(path_str).is_absolute() {
+                std::path::PathBuf::from(path_str)
+            } else {
+                root.join(path_str)
+            };
+            let raw_text = match std::fs::read_to_string(&source) {
+                Ok(text) => text,
+                Err(err) => {
+                    self.status_notice = format!("Gagal membaca bundel sesi: {err}");
+                    return;
+                }
+            };
+            if raw_text.len() > 64 * 1024 * 1024 {
+                self.status_notice = "Bundel sesi melebihi batas 64 MB.".into();
+                return;
+            }
+            let bundle: crate::session::restore::SessionBundle =
+                match serde_json::from_str(&raw_text) {
+                    Ok(bundle) => bundle,
+                    Err(err) => {
+                        self.status_notice = format!("Bundel sesi tidak valid: {err}");
+                        return;
+                    }
+                };
+            match self.store.import_session_bundle(&root, &bundle) {
+                Ok(meta) => match self.store.restore_by_id(&root, meta.session_id) {
+                    Ok(Some(restored)) => {
+                        self.runner = restored.runner;
+                        if self.runner.active_effort.is_none() {
+                            self.runner.active_effort =
+                                self.registry.saved_effort(&self.runner.active_model);
+                        }
+                        self.session_id = Some(restored.session_id);
+                        self.project_id = Some(restored.project_id);
+                        self.sync_preamble();
+                        self.reset_transient_session_state();
+                        self.view = ActiveView::Chat;
+                        let msg = format!(
+                            "Sesi diimpor sebagai #{} ({} pesan) dari {}.",
+                            restored.session_id,
+                            self.runner.history.len(),
+                            display_root(&source)
+                        );
+                        self.status_notice = msg.clone();
+                        self.monitor_event("main", EventLevel::Success, msg);
+                    }
+                    Ok(None) => {
+                        self.status_notice = "Gagal memuat sesi hasil impor.".into();
+                    }
+                    Err(err) => {
+                        self.status_notice = format!("Gagal memuat sesi hasil impor: {err}");
+                    }
+                },
+                Err(err) => {
+                    self.status_notice = format!("Gagal mengimpor sesi: {err}");
+                }
+            }
             return;
         }
         if raw == "/sessions" {

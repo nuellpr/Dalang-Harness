@@ -5,7 +5,10 @@ impl AppState {
         while let Some(tc) = self.pending_tool_queue.pop_front() {
             if self.agent_mode == AgentMode::Plan
                 && (self.extensions.resolve_native_mcp_tool(&tc.name).is_some()
-                    || !matches!(classify_tool(&tc.name), ToolKind::ReadOnly))
+                    || !matches!(
+                        classify_tool(&tc.name),
+                        ToolKind::ReadOnly | ToolKind::Agent
+                    ))
             {
                 self.runner.history.push(crate::provider::Message::tool_result(
                     tc.id,
@@ -22,6 +25,17 @@ impl AppState {
                     self.mcp_call_running = true;
                     self.status_notice =
                         format!("Menjalankan tool MCP '{server_id}.{orig_tool}' (YOLO)...");
+                    self.monitor
+                        .record_tool_start(&format!("mcp {server_id}.{orig_tool}"));
+                    self.monitor.set_main(
+                        AgentState::Tool,
+                        format!("Menjalankan MCP {server_id}.{orig_tool} (YOLO)"),
+                    );
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Info,
+                        format!("MCP {server_id}.{orig_tool} dimulai (YOLO)"),
+                    );
                     let tx = self.mcp_call_tx.clone();
                     let session_gen = self.session_gen;
                     let native_id = tc.id;
@@ -51,6 +65,15 @@ impl AppState {
                 self.status_notice = format!(
                     "Model meminta eksekusi tool MCP '{orig_tool}' — tekan [y] setuju atau [n] tolak."
                 );
+                self.monitor.set_main(
+                    AgentState::WaitingApproval,
+                    format!("Menunggu persetujuan MCP '{orig_tool}'"),
+                );
+                self.monitor_event(
+                    "main",
+                    EventLevel::Warn,
+                    format!("Menunggu persetujuan MCP {orig_tool}"),
+                );
                 return;
             }
             match classify_tool(&tc.name) {
@@ -73,6 +96,19 @@ impl AppState {
 
                     let tx = self.readonly_tool_tx.clone();
                     let session_gen = self.session_gen;
+                    let batch_label = if batch.len() == 1 {
+                        format_tool_call_summary(&batch[0])
+                    } else {
+                        format!("{} tool read-only paralel", batch.len())
+                    };
+                    self.monitor.record_tool_start(&batch_label);
+                    self.monitor
+                        .set_main(AgentState::Tool, format!("Menjalankan {batch_label}"));
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Info,
+                        format!("Tool dimulai: {batch_label}"),
+                    );
                     if batch.len() == 1 {
                         let single = batch.remove(0);
                         self.active_tool_calls
@@ -199,11 +235,19 @@ impl AppState {
                         Ok(action) => {
                             if self.auto_approve_edits {
                                 let rel = action.proposal.relative_path.clone();
+                                self.monitor
+                                    .record_tool_start(&format!("{} {rel}", tc.name));
+                                self.monitor.set_main(
+                                    AgentState::Tool,
+                                    format!("Menerapkan perubahan '{rel}' (auto-edit)"),
+                                );
                                 match action.apply(&mut self.runner.policy) {
                                     Ok((msg, undo)) => {
                                         self.push_undo_batch(vec![undo]);
                                         self.refresh_workspace_files();
                                         self.status_notice = format!("Auto-edit diterapkan: {rel}");
+                                        self.monitor
+                                            .record_tool_end(&format!("{} {rel}", tc.name), true);
                                         self.runner.history.push(
                                             crate::provider::Message::tool_result(
                                                 tc.id, tc.name, msg,
@@ -211,6 +255,8 @@ impl AppState {
                                         );
                                     }
                                     Err(err) => {
+                                        self.monitor
+                                            .record_tool_end(&format!("{} {rel}", tc.name), false);
                                         self.runner.history.push(
                                             crate::provider::Message::tool_result(
                                                 tc.id,
@@ -224,6 +270,21 @@ impl AppState {
                                 self.status_notice = format!(
                                     "Menunggu persetujuan perubahan '{}' ([y] terapkan, [a] auto-edit, [n] tolak)",
                                     action.proposal.relative_path
+                                );
+                                self.monitor.set_main(
+                                    AgentState::WaitingApproval,
+                                    format!(
+                                        "Menunggu persetujuan diff '{}'",
+                                        action.proposal.relative_path
+                                    ),
+                                );
+                                self.monitor_event(
+                                    "main",
+                                    EventLevel::Warn,
+                                    format!(
+                                        "Menunggu persetujuan diff {}",
+                                        action.proposal.relative_path
+                                    ),
                                 );
                                 self.tool_approval_scroll = 0;
                                 self.approval_armed_at = Some(std::time::Instant::now());
@@ -276,6 +337,15 @@ impl AppState {
                             self.status_notice = format!(
                                 "Perintah berisiko tinggi ({reason}) butuh konfirmasi manual: {cmd} ([y] jalankan, [n] tolak)"
                             );
+                            self.monitor.set_main(
+                                AgentState::WaitingApproval,
+                                format!("Menunggu konfirmasi perintah berisiko: {cmd}"),
+                            );
+                            self.monitor_event(
+                                "main",
+                                EventLevel::Warn,
+                                format!("Menunggu konfirmasi shell berisiko ({reason})"),
+                            );
                             self.tool_approval_scroll = 0;
                             self.approval_armed_at = Some(std::time::Instant::now());
                             self.pending_tool_approval = Some(PendingToolApproval::Shell {
@@ -289,6 +359,17 @@ impl AppState {
                                 .push((tc.id.clone(), "run_command".to_string()));
                             self.shell_call_running = true;
                             self.status_notice = format!("Menjalankan shell (YOLO): {cmd}");
+                            self.monitor
+                                .record_tool_start(&format!("run_command({cmd})"));
+                            self.monitor.set_main(
+                                AgentState::Tool,
+                                format!("Menjalankan shell (YOLO): {cmd}"),
+                            );
+                            self.monitor_event(
+                                "main",
+                                EventLevel::Info,
+                                format!("Shell dimulai: {cmd}"),
+                            );
                             let root = self.runner.policy.root().to_path_buf();
                             let tx = self.shell_call_tx.clone();
                             let session_gen = self.session_gen;
@@ -307,6 +388,15 @@ impl AppState {
                             self.status_notice =
                                 "Perlu persetujuan menjalankan perintah shell ([y] jalankan, [n] tolak)"
                                     .into();
+                            self.monitor.set_main(
+                                AgentState::WaitingApproval,
+                                format!("Menunggu persetujuan perintah shell: {cmd}"),
+                            );
+                            self.monitor_event(
+                                "main",
+                                EventLevel::Warn,
+                                format!("Menunggu persetujuan shell: {cmd}"),
+                            );
                             self.tool_approval_scroll = 0;
                             self.approval_armed_at = Some(std::time::Instant::now());
                             self.pending_tool_approval = Some(PendingToolApproval::Shell {
@@ -318,7 +408,128 @@ impl AppState {
                         }
                     }
                 }
+                ToolKind::Agent => {
+                    let tool_call_id = tc.id.clone();
+                    let tool_name = tc.name.clone();
+                    let prepared = if tool_name == "delegate_task" {
+                        parse_delegate_task_args(&tc.arguments)
+                    } else {
+                        Err(format!("Error: tool agen '{tool_name}' tidak dikenal."))
+                    };
+                    let args = match prepared {
+                        Ok(args) => args,
+                        Err(err) => {
+                            self.runner
+                                .history
+                                .push(crate::provider::Message::tool_result(
+                                    tool_call_id,
+                                    tool_name,
+                                    err,
+                                ));
+                            continue;
+                        }
+                    };
+                    if self.subagent_running.is_some() {
+                        self.runner
+                            .history
+                            .push(crate::provider::Message::tool_result(
+                                tool_call_id,
+                                tool_name,
+                                "Error: masih ada subagent yang berjalan; tunggu hingga selesai.",
+                            ));
+                        continue;
+                    }
+                    let adapter = match self.registry.resolve_adapter(&self.runner.active_model) {
+                        Ok(a) => a,
+                        Err(err) => {
+                            self.runner
+                                .history
+                                .push(crate::provider::Message::tool_result(
+                                    tool_call_id,
+                                    tool_name,
+                                    format!("Error: gagal menyiapkan model untuk subagent: {err}"),
+                                ));
+                            continue;
+                        }
+                    };
+                    self.subagent_gen = self.subagent_gen.wrapping_add(1);
+                    let gen_id = self.subagent_gen;
+                    let model_id = self.runner.active_model.as_id();
+                    let agent_id = self.monitor.begin_subagent(
+                        &args.label,
+                        &args.task,
+                        &model_id,
+                        args.max_steps,
+                    );
+                    self.active_tool_calls
+                        .push((tool_call_id.clone(), tool_name.clone()));
+                    self.monitor
+                        .record_tool_start(&format!("delegate_task({})", args.label));
+                    self.monitor.set_main(
+                        AgentState::Working,
+                        format!(
+                            "Menunggu subagent '{agent_id}' ({}) — maks {} langkah",
+                            args.label, args.max_steps
+                        ),
+                    );
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Info,
+                        format!("Delegasi ke subagent '{agent_id}' ({})", args.label),
+                    );
+                    let (handle, mut signal) = cancel_pair();
+                    self.subagent_running = Some(SubagentRun {
+                        gen_id,
+                        agent_id: agent_id.clone(),
+                        handle,
+                    });
+                    self.status_notice = format!(
+                        "▸ Subagent '{agent_id}' ({}) berjalan (maks {} langkah)...",
+                        args.label, args.max_steps
+                    );
+                    let policy = self.runner.policy.clone();
+                    let model = self.runner.active_model.clone();
+                    let ptx = self.subagent_progress_tx.clone();
+                    let rtx = self.subagent_result_tx.clone();
+                    let progress_agent = agent_id.clone();
+                    let progress: SubagentProgressFn =
+                        std::sync::Arc::new(move |p: SubagentProgress| {
+                            let _ = ptx.send(SubagentProgressMsg {
+                                gen_id,
+                                agent_id: progress_agent.clone(),
+                                progress: p,
+                            });
+                        });
+                    let task = args.task.clone();
+                    let max_steps = args.max_steps;
+                    let result_agent = agent_id.clone();
+                    tokio::spawn(async move {
+                        let result = run_readonly_subagent(
+                            adapter.as_ref(),
+                            model,
+                            policy,
+                            &task,
+                            max_steps,
+                            &mut signal,
+                            progress,
+                        )
+                        .await;
+                        let _ = rtx.send(SubagentResultMsg {
+                            gen_id,
+                            agent_id: result_agent,
+                            tool_call_id,
+                            tool_name,
+                            result,
+                        });
+                    });
+                    return;
+                }
                 ToolKind::Unknown => {
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Warn,
+                        format!("Tool tidak dikenal diminta model: {}", tc.name),
+                    );
                     self.runner
                         .history
                         .push(crate::provider::Message::tool_result(
@@ -345,6 +556,10 @@ impl AppState {
             self.status_notice = format!(
                 "Batas {step_limit} langkah tool tercapai — tekan [y] lanjut {step_limit} langkah lagi atau [n] berhenti."
             );
+            self.monitor.set_main(
+                AgentState::WaitingApproval,
+                format!("Batas {step_limit} langkah — menunggu [y] lanjut / [n] berhenti"),
+            );
         }
     }
 
@@ -354,8 +569,82 @@ impl AppState {
         while let Ok(delta) = self.delta_rx.try_recv() {
             if self.in_flight.is_some() {
                 self.streaming_text.push_str(&delta);
+                let chars = self.streaming_text.chars().count();
+                {
+                    let card = self.monitor.main_mut();
+                    card.state = AgentState::Streaming;
+                    card.chars = chars;
+                    card.detail = format!("Menulis respons ({chars} karakter)");
+                }
                 changed = true;
             }
+        }
+
+        // Real-time subagent progress updates for the Agent Monitor.
+        while let Ok(msg) = self.subagent_progress_rx.try_recv() {
+            changed = true;
+            if self.subagent_running.as_ref().map(|r| r.gen_id) != Some(msg.gen_id) {
+                continue;
+            }
+            let p = msg.progress;
+            let state = match p.phase {
+                SubagentPhase::Thinking => AgentState::Working,
+                SubagentPhase::Streaming => AgentState::Streaming,
+                SubagentPhase::Tool => AgentState::Tool,
+            };
+            self.monitor.update_subagent(
+                &msg.agent_id,
+                state,
+                p.detail,
+                p.step,
+                p.max_steps,
+                p.streamed_chars,
+                p.tool_calls,
+            );
+        }
+
+        // Subagent completion: deliver its summary as the tool_result and continue the loop.
+        while let Ok(done) = self.subagent_result_rx.try_recv() {
+            changed = true;
+            if self.subagent_running.as_ref().map(|r| r.gen_id) != Some(done.gen_id) {
+                continue;
+            }
+            self.subagent_running = None;
+            self.active_tool_calls
+                .retain(|(id, _)| id != &done.tool_call_id);
+            match done.result {
+                Ok(output) => {
+                    let clipped: String = output.chars().take(8000).collect();
+                    self.status_notice = format!("▸ Subagent '{}' selesai", done.agent_id);
+                    self.monitor.finish_subagent(
+                        &done.agent_id,
+                        AgentState::Done,
+                        "Selesai — ringkasan dikembalikan ke agen utama",
+                    );
+                    self.monitor.record_tool_end("delegate_task", true);
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            done.tool_call_id,
+                            done.tool_name,
+                            clipped,
+                        ));
+                }
+                Err(err) => {
+                    self.status_notice = format!("▸ Subagent '{}' gagal: {err}", done.agent_id);
+                    self.monitor
+                        .finish_subagent(&done.agent_id, AgentState::Failed, err.clone());
+                    self.monitor.record_tool_end("delegate_task", false);
+                    self.runner
+                        .history
+                        .push(crate::provider::Message::tool_result(
+                            done.tool_call_id,
+                            done.tool_name,
+                            format!("Error subagent: {err}"),
+                        ));
+                }
+            }
+            self.process_next_queued_tool();
         }
 
         while let Ok(oauth_res) = self.oauth_rx.try_recv() {
@@ -462,6 +751,7 @@ impl AppState {
 
         while let Ok(sync_res) = self.web_sync_rx.try_recv() {
             changed = true;
+            self.web_sync_running = false;
             match sync_res {
                 Ok(summary) => {
                     let root = self.runner.policy.root().to_path_buf();
@@ -473,9 +763,19 @@ impl AppState {
                         summary.installed_plugins.len(),
                         summary.installed_mcps.len()
                     );
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Success,
+                        format!("Sinkronisasi web selesai ({})", summary.account),
+                    );
                 }
                 Err(err) => {
                     self.status_notice = format!("Sinkronisasi web gagal: {err}");
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Error,
+                        format!("Sinkronisasi web gagal: {err}"),
+                    );
                 }
             }
         }
@@ -563,7 +863,12 @@ impl AppState {
                     ));
             }
             self.status_notice = format!("▸ {running_label} selesai");
-            self.auto_scroll = true;
+            self.monitor.record_tool_end(&running_label, true);
+            self.monitor_event(
+                "main",
+                EventLevel::Success,
+                format!("Tool selesai: {running_label}"),
+            );
             self.process_next_queued_tool();
         }
 
@@ -575,6 +880,8 @@ impl AppState {
             self.shell_call_running = false;
             self.active_tool_calls
                 .retain(|(id, _)| id != &sh_res.tool_call_id);
+            let ok = !sh_res.output.trim_start().starts_with("Error");
+            self.monitor.record_tool_end("run_command", ok);
             self.runner
                 .history
                 .push(crate::provider::Message::tool_result(
@@ -582,7 +889,6 @@ impl AppState {
                     "run_command",
                     sh_res.output,
                 ));
-            self.auto_scroll = true;
             self.process_next_queued_tool();
         }
 
@@ -598,12 +904,20 @@ impl AppState {
                     Ok(output) => {
                         self.status_notice =
                             format!("▸ {}.{} selesai", call_res.server_id, call_res.tool_name);
+                        self.monitor.record_tool_end(
+                            &format!("mcp {}.{}", call_res.server_id, call_res.tool_name),
+                            true,
+                        );
                         output.chars().take(6000).collect()
                     }
                     Err(err) => {
                         self.status_notice = format!(
                             "Tool MCP '{}.{}' gagal: {err}",
                             call_res.server_id, call_res.tool_name
+                        );
+                        self.monitor.record_tool_end(
+                            &format!("mcp {}.{}", call_res.server_id, call_res.tool_name),
+                            false,
                         );
                         format!("Error: {err}")
                     }
@@ -613,7 +927,6 @@ impl AppState {
                     .push(crate::provider::Message::tool_result(
                         tc_id, tc_name, content,
                     ));
-                self.auto_scroll = true;
                 self.process_next_queued_tool();
                 continue;
             }
@@ -694,7 +1007,11 @@ impl AppState {
             self.streaming_text.clear();
             match done.result {
                 Ok(resp) => {
-                    self.auto_scroll = true;
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Success,
+                        format!("Respons diterima ({} karakter)", resp.text.chars().count()),
+                    );
                     if !resp.native_tool_calls.is_empty() {
                         let mut assistant_msg = crate::provider::Message::assistant_with_tools(
                             resp.text.clone(),
@@ -812,6 +1129,17 @@ impl AppState {
                                         "Menjalankan tool MCP '{}.{}' (YOLO)...",
                                         req.server_id, req.tool_name
                                     );
+                                    self.monitor.record_tool_start(&format!(
+                                        "mcp {}.{}",
+                                        req.server_id, req.tool_name
+                                    ));
+                                    self.monitor.set_main(
+                                        AgentState::Tool,
+                                        format!(
+                                            "Menjalankan MCP {}.{} (YOLO)",
+                                            req.server_id, req.tool_name
+                                        ),
+                                    );
                                     let tx = self.mcp_call_tx.clone();
                                     let session_gen = self.session_gen;
                                     tokio::spawn(async move {
@@ -827,10 +1155,19 @@ impl AppState {
                                         });
                                     });
                                 } else {
-                                    self.pending_mcp_call = Some((srv, req));
+                                    self.pending_mcp_call = Some((srv, req.clone()));
                                     self.status_notice =
                                         "Model meminta eksekusi tool MCP — tekan [y] untuk setuju atau [n] tolak."
                                             .into();
+                                    self.monitor.set_main(
+                                        AgentState::WaitingApproval,
+                                        format!("Menunggu persetujuan MCP '{}'", req.tool_name),
+                                    );
+                                    self.monitor_event(
+                                        "main",
+                                        EventLevel::Warn,
+                                        format!("Menunggu persetujuan MCP {}", req.tool_name),
+                                    );
                                 }
                             } else {
                                 self.status_notice = format!(
@@ -842,11 +1179,36 @@ impl AppState {
                     } else {
                         self.status_notice = format!("Selesai dari {}", resp.model_ref);
                     }
+                    let awaiting = self.review.is_some()
+                        || self.pending_mcp_call.is_some()
+                        || self.mcp_call_running
+                        || self.subagent_running.is_some();
+                    if self.review.is_some() {
+                        self.monitor.set_main(
+                            AgentState::WaitingApproval,
+                            "Menunggu tinjauan diff di /review (F3)",
+                        );
+                        self.monitor_event(
+                            "main",
+                            EventLevel::Warn,
+                            "Diff siap ditinjau di /review",
+                        );
+                    } else if !awaiting {
+                        self.monitor
+                            .set_main(AgentState::Done, "Selesai — menunggu tugas berikutnya");
+                    }
                     self.try_dequeue_next_prompt();
                 }
                 Err(err) => {
                     self.queued_prompts.clear();
                     self.status_notice = format!("Dihentikan: {err}");
+                    self.monitor
+                        .set_main(AgentState::Failed, format!("Dihentikan: {err}"));
+                    self.monitor_event(
+                        "main",
+                        EventLevel::Error,
+                        format!("Permintaan gagal: {err}"),
+                    );
                 }
             }
         }
