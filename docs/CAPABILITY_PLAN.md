@@ -32,10 +32,10 @@ Rencana ini menghubungkan tiga hal yang biasanya berjalan terpisah: **skill**, *
 | Alert CodeQL | 4 ditemukan → 0 terbuka (semua `fixed`) | SAST berguna di sini; JS/Python tercakup, Rust hanya lewat clippy/tes/audit |
 | Review coverage (PR human) | **0%** | Belum ada PR dengan approval non-author sebelum merge |
 | Review depth | **0,0** komentar per 100 baris berubah | Review praktis belum ada — kualitas bergantung pada penulis saja |
-| Ukuran PR | median **771** baris; **66,7%** PR > 400 baris | PR terlalu besar untuk direview dengan baik; mendorong rubber-stamping |
-| Security review compliance | **0%** (5 PR sensitif) | Path sensitif di-merge tanpa sign-off keamanan tercatat |
+| Ukuran PR | median **1.260** baris; **75,0%** PR > 400 baris | PR terlalu besar untuk direview dengan baik; mendorong rubber-stamping |
+| Security review compliance | **0%** (7 PR sensitif) | Path sensitif di-merge tanpa sign-off keamanan tercatat |
 | CI green saat merge | **100%** | Baseline otomasi sudah kuat — pertahankan |
-| Tes | 164 Rust lib + 16 integration (1 ignored live) + suite self-check Python | Cakupan bagus, tetapi coverage belum diukur dan negative test keamanan ditambahkan belakangan |
+| Tes | 180 Rust lib + 5 binary + 11 integrasi (1 ignored live) + suite self-check Python | Cakupan bagus, tetapi coverage belum diukur dan negative test keamanan ditambahkan belakangan |
 | Ruleset / CI | PR wajib, linear history, 5 check wajib, Dependabot, `cargo audit` | Gerbang mekanis kuat; yang kurang adalah lapisan manusia/pembelajaran |
 
 **Kesimpulan:** lapisan tooling lebih maju daripada lapisan manusia. Tuas tercepat bukan menambah tool — melainkan **review senior terstruktur yang mengajarkan**, **PR kecil**, **testing regression-first**, dan **dua–tiga otomasi** yang menghilangkan kesalahan paling sering berulang.
@@ -51,11 +51,11 @@ Level: **1 Aware · 2 Guided · 3 Independent · 4 Proficient (mereview orang la
 | **G1** | **Disiplin state-lifecycle & error path** | `/undo` meninggalkan read grant → sesi macet; panel review menyisakan `review = Some` yang memblokir antrean; desync overlay vs F-key; `/api/auth/profile` me-rollback update nama secara diam-diam; error MCP legacy membuat turn menggantung; batch tool paralel bisa menghilangkan `tool_result` | Setiap transisi state punya jalur cleanup eksplisit dan tes; tidak ada `let _ =` senyap pada kegagalan yang terlihat pengguna; kegagalan parsial dilaporkan | **P0** |
 | **G2** | **Security mindset & threat modelling** | Denylist file sensitif melewatkan private key/credential store; discovery OAuth bisa diarahkan ke loopback; sanitasi diterapkan di satu jalur output tapi tidak di saudaranya; timing/enumeration di auth; ReDoS + header splitting ditemukan CodeQL | Setiap PR menyatakan trust boundary dan ancaman yang dipertimbangkan; negative test untuk kasus penyalahgunaan; checklist Security dipakai dengan paham, bukan formalitas | **P0** |
 | **G3** | **Desain tes (regression-first, negatif, deterministik)** | Banyak perbaikan awal dikirim tanpa tes regresi yang gagal-dulu-lalu-lulus; tes terpusat di happy path; coverage belum pernah diukur | PR bug fix dimulai dengan tes reproduksi; setiap batas keamanan punya negative test; tidak ada sleep/live network di tes CI; diff coverage diukur | **P1** |
-| **G4** | **Review craft (memberi dan menerima)** | Coverage 0%, 0 komentar/100 baris, median PR 1.509 baris, 66,7% > 400 baris | Reviewer memberi feedback spesifik, bertag severity, dan mengajarkan; penulis memecah PR dan menyertakan bukti tes; review depth ≥ 1,0/100 baris | **P0** |
+| **G4** | **Review craft (memberi dan menerima)** | Coverage 0%, 0 komentar/100 baris, median PR 1.260 baris, 75,0% > 400 baris | Reviewer memberi feedback spesifik, bertag severity, dan mengajarkan; penulis memecah PR dan menyertakan bukti tes; review depth ≥ 1,0/100 baris | **P0** |
 | **G5** | **Penalaran async/performa & pengukuran** | Scan blocking di async runtime, rebuild TUI per frame, buffer tak terbatas, alokasi per baris; optimasi ditemukan dengan membaca kode, bukan profiling | "Ukur → batasi → optimasi → ukur ulang"; catatan benchmark/profiling di PR perf; setiap buffer/cache punya batas | **P1** |
 | **G6** | **Ketangguhan Web/API (Python stdlib)** | Regex email backtracking (ReDoS), nilai header belum di-strip di sink, `IntegrityError` tak tertangani, race lock per-email, logging hanya `print()` | Validator linear-time, validasi-sebelum-mutasi, batas transaksi eksplisit, log terstruktur, abuse test di `test_server.py` | **P1** |
 | **G7** | **Desain modular & disiplin refactor** | `server.py` ~2k baris dalam satu kelas handler; state machine TUI dulu satu file 4,5k baris (sudah dipecah); refactor tercampur perubahan perilaku | Logika baru masuk ke modul yang tepat; PR refactor behaviour-preserving dengan tes tidak berubah; design note untuk perubahan besar/modul baru | **P2** |
-| **G8** | **CI/CD, supply chain & operabilitas** | PR Dependabot kadang usang (#14/#17); belum ada otomasi coverage atau metrik review; binary rilis belum ditandatangani (checksum TOFU); belum ada structured logging/health detail | Otomasi metrik bulanan, coverage terlihat di CI, 0 PR dependensi usang, evaluasi signing/SBOM rilis, runbook deploy/rollback | **P2** |
+| **G8** | **CI/CD, supply chain & operabilitas** | PR Dependabot #14 ditutup dan #17 di-merge (0 PR dependensi terbuka); belum ada otomasi coverage atau metrik review; binary rilis belum ditandatangani (checksum TOFU); belum ada structured logging/health detail | Otomasi metrik bulanan, coverage terlihat di CI, 0 PR dependensi usang, evaluasi signing/SBOM rilis, runbook deploy/rollback | **P2** |
 
 ### 2.1 Skills matrix (hipotesis — konfirmasi di Minggu 1)
 
@@ -283,8 +283,8 @@ Semua metrik adalah indikator proses tingkat tim, bukan penilaian performa indiv
 | Metrik | Baseline (20 Des) | Hari 30 | Hari 60 | Hari 90 | Hari 180 |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Review coverage (PR human dengan approval non-author) | 0% | ≥ 50% | ≥ 80% | 100%* | 100%* |
-| Ukuran PR — median baris berubah | 771 | ≤ 600 | ≤ 400 | ≤ 250 | ≤ 250 |
-| PR > 400 baris | 66,7% | ≤ 40% | ≤ 20% | ≤ 15% | ≤ 10% |
+| Ukuran PR — median baris berubah | 1260 | ≤ 600 | ≤ 400 | ≤ 250 | ≤ 250 |
+| PR > 400 baris | 75,0% | ≤ 40% | ≤ 20% | ≤ 15% | ≤ 10% |
 | Review depth (komentar human / 100 baris) | 0,0 | ≥ 0,5 | ≥ 0,8 | ≥ 1,0 | ≥ 1,0 |
 | Security review compliance | 0% | 100% | 100% | 100% | 100% |
 | Rubber-stamp rate | n/a | diukur | ≤ 20% | ≤ 20% | ≤ 10% |
