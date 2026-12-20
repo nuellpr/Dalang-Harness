@@ -75,4 +75,4 @@
 - [ ] Approved — all criteria in `CODE_REVIEW.md` §6 met
 - [ ] Changes requested — see comments tagged `[blocker]` / `[major]` / `[minor]` / `[nit]` / `[question]`
 
-<!-- Severity tags: [blocker] must fix; [major] fix or defer with linked issue + maintainer agreement; [minor] should fix; [nit] optional; [question] needs an answer. -->
+<!-- Severity tags: [blocker] must fix; [major] fix or defer with linked issue + maintainer agreement; [minor] should fix; [nit] optional; [question] needs an answer; [teach] non-blocking growth note (pattern + reference) — required at least once on non-trivial PRs; [praise] call out good work. -->
