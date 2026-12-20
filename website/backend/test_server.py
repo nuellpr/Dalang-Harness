@@ -147,7 +147,7 @@ def main() -> None:
             loc = hdrs["Location"]
             parsed_loc = urllib.parse.urlparse(loc)
             state_val = urllib.parse.parse_qs(parsed_loc.query)["state"][0]
-            assert "accounts.google.com" in loc
+            assert parsed_loc.scheme == "https" and parsed_loc.hostname == "accounts.google.com"
 
             st, _, hdrs = _request(base, "GET", f"/api/auth/google/callback?code=g_code_ok&state={state_val}")
             assert st == 302 and hdrs["Location"].startswith("/plugins?otp_challenge=")
@@ -335,6 +335,41 @@ def main() -> None:
             assert api._safe_next_path("/plugins\x7f") == "/plugins"
             assert api._safe_next_path("/plugins/é") == "/plugins"
             assert api._safe_next_path("//evil.com") == "/plugins"
+
+            # Regression 5b: linear-time email validation rejects malformed input quickly
+            # (guards against the former polynomial-ReDoS regex flagged by CodeQL).
+            assert api.is_valid_email("user@example.com") is True
+            assert api.is_valid_email("first.last+tag@sub.example.co.id") is True
+            assert api.is_valid_email("user@localhost") is False
+            assert api.is_valid_email("user@@example.com") is False
+            assert api.is_valid_email("user name@example.com") is False
+            assert api.is_valid_email("user@example.com\r\nBcc: x@y.z") is False
+            assert api.is_valid_email("") is False
+            pathological = "!@!." + "!." * 20000
+            t0 = time.monotonic()
+            assert api.is_valid_email(pathological) is False
+            assert time.monotonic() - t0 < 0.5, "email validation must stay linear-time"
+
+            # Regression 5c: _send_redirect strips CR/LF from Location (HTTP response splitting).
+            class _HeaderCaptureHandler(api.DalangAPIHandler):
+                def __init__(self) -> None:  # noqa: D107 - test stub, no socket setup
+                    self.captured: list[tuple[str, object]] = []
+
+                def send_response(self, code: int) -> None:
+                    self.captured.append(("status", code))
+
+                def send_header(self, key: str, value: str) -> None:
+                    self.captured.append((key, value))
+
+                def end_headers(self) -> None:
+                    pass
+
+            probe = _HeaderCaptureHandler()
+            probe._send_redirect("/plugins?x=1\r\nSet-Cookie: evil=1\nX-Injected: 1")
+            locations = [v for k, v in probe.captured if k == "Location"]
+            assert len(locations) == 1
+            assert "\r" not in locations[0] and "\n" not in locations[0]
+            assert all(k != "Set-Cookie" and k != "X-Injected" for k, _ in probe.captured)
 
             # Regression 6: _check_same_origin verifies scheme matches request protocol
             st, _, _ = _request(
