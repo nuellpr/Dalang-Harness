@@ -211,6 +211,9 @@ def main() -> None:
 
             st, cli_tok_res, _ = _request(base, "POST", "/api/auth/cli-token", {}, cookie=sid)
             assert st == 200 and cli_tok_res["token"]
+            assert cli_tok_res["login_command"].startswith("DALANG_WEB_TOKEN=")
+            assert "--web-token" not in cli_tok_res["login_command"]
+            assert cli_tok_res["login_command_powershell"].startswith("$env:DALANG_WEB_TOKEN=")
             req = urllib.request.Request(
                 f"{base}/api/plugins/export",
                 headers={"Authorization": f"Bearer {cli_tok_res['token']}"},
@@ -271,6 +274,33 @@ def main() -> None:
             )
             with urllib.request.urlopen(req_me) as resp:
                 assert json.loads(resp.read().decode("utf-8"))["user"] is None
+
+            # Regression 2b: a rejected password change must NOT partially persist the name update
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/auth/profile",
+                {
+                    "name": "Should Not Persist",
+                    "current_password": "wrong-password",
+                    "new_password": "ValidPassword123!",
+                },
+                cookie=new_sid,
+            )
+            assert st == 401
+            st, me_after, _ = _request(base, "GET", "/api/auth/me", cookie=new_sid)
+            assert st == 200 and me_after["user"]["name"] == "Google Dev Updated"
+            # Invalid new password (too short) with a valid name must also not persist the name
+            st, _, _ = _request(
+                base,
+                "POST",
+                "/api/auth/profile",
+                {"name": "Also Not Persisted", "new_password": "short"},
+                cookie=new_sid,
+            )
+            assert st == 400
+            st, me_after2, _ = _request(base, "GET", "/api/auth/me", cookie=new_sid)
+            assert st == 200 and me_after2["user"]["name"] == "Google Dev Updated"
 
             # Regression 3: expired OTP challenge cannot be revived via /api/auth/resend-otp
             conn = api.open_db(db_path)

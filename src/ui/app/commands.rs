@@ -89,12 +89,21 @@ fn normalize_command_name(stem: &str) -> String {
 }
 
 /// Parses optional `---` frontmatter (`description: ...`) and returns
-/// `(description, body)`.
+/// `(description, body)`. The closing delimiter must be a line that is exactly `---`.
 fn parse_command_file(content: &str) -> (Option<String>, String) {
     let normalized = content.replace("\r\n", "\n");
     if let Some(rest) = normalized.strip_prefix("---\n") {
-        if let Some(end) = rest.find("\n---") {
-            let front = &rest[..end];
+        let mut offset = 0usize;
+        let mut close_span: Option<(usize, usize)> = None;
+        for line in rest.split_inclusive('\n') {
+            if line.trim_end_matches('\n') == "---" {
+                close_span = Some((offset, offset + line.len()));
+                break;
+            }
+            offset += line.len();
+        }
+        if let Some((fm_end, body_start)) = close_span {
+            let front = &rest[..fm_end];
             let mut description = None;
             for line in front.lines() {
                 let line = line.trim();
@@ -108,9 +117,9 @@ fn parse_command_file(content: &str) -> (Option<String>, String) {
                     }
                 }
             }
-            let body = rest[end + 4..]
+            let body = rest[body_start..]
                 .strip_prefix('\n')
-                .unwrap_or(&rest[end + 4..])
+                .unwrap_or(&rest[body_start..])
                 .to_string();
             return (description, body);
         }
@@ -118,14 +127,33 @@ fn parse_command_file(content: &str) -> (Option<String>, String) {
     (None, normalized)
 }
 
-/// Replaces `$ARGUMENTS` / `${ARGUMENTS}` with `args`; if the template has no
-/// placeholder but arguments were supplied, they are appended as a new paragraph.
+/// Replaces `$ARGUMENTS` / `${ARGUMENTS}` with `args` in a single pass over the
+/// template (arguments that themselves contain `$ARGUMENTS` are never re-expanded);
+/// if the template has no placeholder but arguments were supplied, they are appended
+/// as a new paragraph.
 pub(super) fn expand_custom_command(template: &str, args: &str) -> String {
     let args = args.trim();
-    let has_placeholder = template.contains("$ARGUMENTS") || template.contains("${ARGUMENTS}");
-    let mut expanded = template
-        .replace("${ARGUMENTS}", args)
-        .replace("$ARGUMENTS", args);
+    let mut expanded = String::with_capacity(template.len() + args.len());
+    let mut has_placeholder = false;
+    let mut rest = template;
+    loop {
+        let braced = rest.find("${ARGUMENTS}").map(|p| (p, "${ARGUMENTS}".len()));
+        let plain = rest.find("$ARGUMENTS").map(|p| (p, "$ARGUMENTS".len()));
+        let next = match (braced, plain) {
+            (Some(b), Some(p)) => Some(if b.0 <= p.0 { b } else { p }),
+            (Some(b), None) => Some(b),
+            (None, Some(p)) => Some(p),
+            (None, None) => None,
+        };
+        let Some((pos, len)) = next else {
+            break;
+        };
+        has_placeholder = true;
+        expanded.push_str(&rest[..pos]);
+        expanded.push_str(args);
+        rest = &rest[pos + len..];
+    }
+    expanded.push_str(rest);
     if !has_placeholder && !args.is_empty() {
         if !expanded.ends_with('\n') {
             expanded.push_str("\n\n");
@@ -160,9 +188,26 @@ pub(super) fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Best-effort current git branch from `.git/HEAD` (no subprocess).
+/// Best-effort current git branch from `.git/HEAD` (no subprocess). Supports regular
+/// repositories as well as worktrees/submodules where `.git` is a `gitdir: ...` pointer file.
 pub(super) fn detect_git_branch(root: &Path) -> Option<String> {
-    let head = std::fs::read_to_string(root.join(".git").join("HEAD")).ok()?;
+    let dot_git = root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let raw = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir = raw.trim().strip_prefix("gitdir:")?.trim();
+        if gitdir.is_empty() {
+            return None;
+        }
+        let path = Path::new(gitdir);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        }
+    };
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
     let head = head.trim();
     if let Some(rest) = head.strip_prefix("ref: ") {
         if let Some(branch) = rest.strip_prefix("refs/heads/") {
@@ -452,5 +497,39 @@ mod tests {
         assert!(text.contains("Ctrl+P"));
         assert!(text.contains("F10 /sessions"));
         assert!(text.contains("PERINTAH KUSTOM"));
+    }
+
+    #[test]
+    fn arguments_containing_placeholder_are_not_expanded_twice() {
+        assert_eq!(
+            expand_custom_command(
+                "Review ${ARGUMENTS} selesai",
+                "pakai $ARGUMENTS dan ${ARGUMENTS}"
+            ),
+            "Review pakai $ARGUMENTS dan ${ARGUMENTS} selesai"
+        );
+        assert_eq!(expand_custom_command("Ulangi $ARGUMENTS", "x"), "Ulangi x");
+    }
+
+    #[test]
+    fn frontmatter_requires_exact_closing_delimiter_line() {
+        let (desc, body) =
+            parse_command_file("---\ndescription: Tes\n---\nIsi --- bukan penutup\n----\nakhir");
+        assert_eq!(desc.as_deref(), Some("Tes"));
+        assert!(body.starts_with("Isi --- bukan penutup"));
+        // Tanpa penutup yang valid, seluruh konten diperlakukan sebagai body.
+        let (desc, body) = parse_command_file("---\ndescription: Tanpa penutup\nisi");
+        assert!(desc.is_none());
+        assert!(body.contains("Tanpa penutup"));
+    }
+
+    #[test]
+    fn detects_git_branch_from_worktree_gitdir_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_git_dir = dir.path().join("actual-gitdir");
+        std::fs::create_dir_all(&real_git_dir).unwrap();
+        std::fs::write(real_git_dir.join("HEAD"), "ref: refs/heads/feature-x\n").unwrap();
+        std::fs::write(dir.path().join(".git"), "gitdir: actual-gitdir\n").unwrap();
+        assert_eq!(detect_git_branch(dir.path()).as_deref(), Some("feature-x"));
     }
 }

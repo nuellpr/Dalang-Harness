@@ -728,3 +728,197 @@ fn header_shows_git_branch_and_welcome_renders_at_small_sizes() {
     assert!(text.contains("main"));
     assert!(text.contains("Mulai cepat"));
 }
+
+#[tokio::test]
+async fn budget_exceeded_blocks_dispatch_and_restores_unsent_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state
+        .registry
+        .upsert_provider(
+            "budget_prov",
+            "http://127.0.0.1:9",
+            Some("dummy-key"),
+            vec![],
+        )
+        .unwrap();
+    state.runner.active_model = ModelRef::new("budget_prov", "m1");
+
+    state.budget_view.alert_level = BudgetAlertLevel::BudgetExceeded;
+    state.budget_view.spent_label = "USD 1.00".into();
+    state.budget_view.budget_label = "USD 1.00".into();
+
+    assert!(!state.dispatch_agent_step());
+    assert!(state.in_flight.is_none());
+    assert!(state.status_notice.contains("terlampaui"));
+
+    state.input.clear();
+    state.start_user_task("tugas yang belum boleh dikirim".into());
+    assert!(state.runner.history.is_empty());
+    assert!(state.in_flight.is_none());
+    assert_eq!(state.input, "tugas yang belum boleh dikirim");
+    assert_eq!(state.queued_prompts.len(), 0);
+}
+
+#[tokio::test]
+async fn closing_review_panel_via_esc_or_enter_dequeues_waiting_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state
+        .registry
+        .upsert_provider(
+            "review_prov",
+            "http://127.0.0.1:9",
+            Some("dummy-key"),
+            vec![],
+        )
+        .unwrap();
+    state.runner.active_model = ModelRef::new("review_prov", "m1");
+
+    // Esc from the review panel must clear the review and let queued prompts run.
+    state.review = Some(ReviewPanelState::new(vec![], vec![]));
+    state.view = ActiveView::Review;
+    state
+        .queued_prompts
+        .push_back("lanjut setelah review".into());
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(state.review.is_none());
+    assert_eq!(state.view, ActiveView::Chat);
+    assert!(state.queued_prompts.is_empty());
+    assert_eq!(state.runner.history.len(), 1);
+    assert_eq!(
+        state.runner.history.messages()[0].text,
+        "lanjut setelah review"
+    );
+    state.in_flight = None;
+
+    // Enter on an empty review panel also closes it and dequeues.
+    state.review = Some(ReviewPanelState::new(vec![], vec![]));
+    state.view = ActiveView::Review;
+    state
+        .queued_prompts
+        .push_back("lanjut setelah enter".into());
+    state.handle_key(KeyCode::Enter, KeyModifiers::NONE);
+    assert!(state.review.is_none());
+    assert!(state.queued_prompts.is_empty());
+    assert_eq!(state.runner.history.len(), 2);
+}
+
+#[tokio::test]
+async fn sessions_ctrl_d_requires_two_presses_and_prune_rejects_destructive_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.runner.history.push_user("sesi satu", vec![]);
+    let meta = state.store.save_session(&state.runner, None).unwrap();
+
+    // /prune 0 must be rejected without deleting anything.
+    state.input = "/prune 0".into();
+    state.submit_input();
+    assert!(state.status_notice.contains("minimal 1"));
+    assert_eq!(state.store.list_sessions(dir.path()).unwrap().len(), 1);
+
+    // Ctrl+D once arms, Ctrl+D twice deletes.
+    state.sessions_list = state.store.list_sessions(dir.path()).unwrap();
+    state.sessions_cursor = 0;
+    state.view = ActiveView::Sessions;
+    state.handle_key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(state.pending_session_delete, Some(meta.session_id));
+    assert_eq!(state.store.list_sessions(dir.path()).unwrap().len(), 1);
+
+    // Any other key cancels the armed deletion.
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(state.pending_session_delete, None);
+    state.handle_key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(state.pending_session_delete, Some(meta.session_id));
+    state.handle_key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    assert_eq!(state.pending_session_delete, None);
+    assert!(state.store.list_sessions(dir.path()).unwrap().is_empty());
+    assert_eq!(state.session_id, None);
+}
+
+#[test]
+fn open_palette_captures_f_keys_instead_of_switching_views_behind_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.open_palette();
+    state.handle_key(KeyCode::F(7), KeyModifiers::NONE);
+    assert_eq!(state.view, ActiveView::Chat);
+    assert!(matches!(state.overlay, Some(Overlay::Palette { .. })));
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(state.overlay.is_none());
+}
+
+#[test]
+fn undo_of_new_file_revokes_grant_so_session_keeps_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    let path = dir.path().join("baru.txt");
+    std::fs::write(&path, "isi baru\n").unwrap();
+    state
+        .runner
+        .policy
+        .grant_file(Path::new("baru.txt"))
+        .unwrap();
+    let sha = crate::context::policy::sha256_hex(b"isi baru\n");
+    state.undo_stack.push(vec![UndoEntry {
+        relative_path: "baru.txt".into(),
+        previous_content: None,
+        applied_sha256: sha,
+        was_new_file: true,
+    }]);
+
+    state.input = "/undo".into();
+    state.submit_input();
+
+    assert!(!path.exists());
+    assert!(!state.runner.policy.is_granted("baru.txt"));
+    let snaps = state.runner.policy.read_all_granted().expect("tolerant");
+    assert!(snaps.is_empty());
+    assert!(state.status_notice.contains("Undo berhasil"));
+}
+
+#[test]
+fn chat_history_render_cache_refreshes_when_history_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    state.show_callout = false;
+    state
+        .runner
+        .history
+        .push_user("pesan pertama unik-aaa".to_string(), vec![]);
+    let backend = ratatui::backend::TestBackend::new(100, 30);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let first = rendered_text(&terminal);
+    assert!(first.contains("pesan pertama unik-aaa"));
+    assert!(state.chat_history_cache.is_some());
+
+    state.runner.history.push_assistant(
+        "balasan kedua unik-bbb".to_string(),
+        vec![],
+        "openai:gpt-4o-mini",
+    );
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let second = rendered_text(&terminal);
+    assert!(second.contains("pesan pertama unik-aaa"));
+    assert!(second.contains("balasan kedua unik-bbb"));
+
+    // Compaction (length change) must also invalidate the cached render.
+    state
+        .runner
+        .history
+        .push_user("pesan ketiga unik-ccc".to_string(), vec![]);
+    state
+        .runner
+        .history
+        .push_user("pesan keempat unik-ddd".to_string(), vec![]);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    assert!(state.runner.compact_history(1) > 0);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let third = rendered_text(&terminal);
+    assert!(third.contains("Ringkasan"));
+    assert_eq!(
+        state.chat_history_cache.as_ref().map(|(len, _, _)| *len),
+        Some(state.runner.history.len())
+    );
+}

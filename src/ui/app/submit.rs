@@ -121,7 +121,7 @@ impl AppState {
             };
             let Some(cfg) = crate::extensions::load_web_sync_config(&cfg_dir) else {
                 self.status_notice =
-                    "Belum login ke Dalang Web. Jalankan `dalang --login-web --web-token <TOKEN>` di terminal."
+                    "Belum login ke Dalang Web. Jalankan `DALANG_WEB_TOKEN=<TOKEN> dalang --login-web` di terminal."
                         .into();
                 return;
             };
@@ -143,7 +143,26 @@ impl AppState {
         }
         if let Some(keep_arg) = raw.strip_prefix("/prune ") {
             if let Ok(keep) = keep_arg.trim().parse::<usize>() {
+                if keep == 0 {
+                    self.status_notice =
+                        "Format: /prune <jumlah_sesi_disimpan> minimal 1, mis. /prune 10".into();
+                    return;
+                }
                 let root = self.runner.policy.root().to_path_buf();
+                if let Some(active_sid) = self.session_id {
+                    let active_would_be_removed = self
+                        .store
+                        .list_sessions(&root)
+                        .ok()
+                        .and_then(|list| list.iter().position(|s| s.id == active_sid))
+                        .is_some_and(|pos| pos >= keep);
+                    if active_would_be_removed {
+                        self.status_notice = format!(
+                            "Dibatalkan: sesi aktif (#{active_sid}) termasuk yang akan dihapus. Mulai /new dulu atau hapus manual lewat /sessions (F10)."
+                        );
+                        return;
+                    }
+                }
                 match self.store.prune_old_sessions(&root, keep) {
                     Ok(removed) => {
                         self.status_notice = format!(
@@ -163,7 +182,16 @@ impl AppState {
             if let Some(entries) = self.undo_stack.pop() {
                 match undo_applied_changes(&self.runner.policy, &entries) {
                     Ok(reverted) => {
+                        // Files created by the reverted batch no longer exist on disk: revoke their
+                        // read grants so future requests never reference a missing file.
+                        for entry in &entries {
+                            if entry.was_new_file {
+                                self.runner.policy.revoke_file(&entry.relative_path);
+                            }
+                        }
+                        self.runner.policy.prune_stale_grants();
                         self.refresh_workspace_files();
+                        self.refresh_payload_preview();
                         self.status_notice = format!(
                             "Undo berhasil pada {} file: {}",
                             reverted.len(),

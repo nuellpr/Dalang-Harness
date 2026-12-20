@@ -484,6 +484,59 @@ fn validate_oauth_url(raw: &str, field: &str) -> Result<String, String> {
     ))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "127.0.0.1" | "localhost" | "[::1]" | "::1")
+}
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    if is_loopback_host(host) {
+        return true;
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(v4) = bare.parse::<std::net::Ipv4Addr>() {
+        return v4.is_loopback()
+            || v4.is_private()
+            || v4.is_link_local()
+            || v4.is_unspecified()
+            || v4.is_broadcast();
+    }
+    if let Ok(v6) = bare.parse::<std::net::Ipv6Addr>() {
+        let seg = v6.segments();
+        return v6.is_loopback()
+            || v6.is_unspecified()
+            || (seg[0] & 0xfe00) == 0xfc00
+            || (seg[0] & 0xffc0) == 0xfe80;
+    }
+    false
+}
+
+/// Validates an OAuth URL discovered from remote metadata. When the originating resource is
+/// remote (non-loopback), metadata endpoints must stay on public HTTPS hosts so a malicious
+/// resource server cannot redirect discovery / DCR / token exchange to local or private services.
+fn validate_discovered_oauth_url(
+    raw: &str,
+    field: &str,
+    resource_is_local: bool,
+) -> Result<String, String> {
+    let validated = validate_oauth_url(raw, field)?;
+    if resource_is_local {
+        return Ok(validated);
+    }
+    let parsed = reqwest::Url::parse(&validated)
+        .map_err(|_| format!("URL {field} OAuth tidak valid: {validated}"))?;
+    if parsed.scheme() != "https" {
+        return Err(format!(
+            "URL {field} OAuth dari resource remote wajib HTTPS: {validated}"
+        ));
+    }
+    if parsed.host_str().is_some_and(is_private_or_loopback_host) {
+        return Err(format!(
+            "URL {field} OAuth tidak boleh mengarah ke host lokal/privat: {validated}"
+        ));
+    }
+    Ok(validated)
+}
+
 pub(crate) fn escape_html(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
@@ -524,8 +577,28 @@ pub async fn discover_oauth_metadata(
     resource_url: &str,
 ) -> Result<DiscoveredOAuthMetadata, String> {
     let safe_resource = validate_oauth_url(resource_url, "resource")?;
+    let resource_is_local = reqwest::Url::parse(&safe_resource)
+        .ok()
+        .and_then(|u| u.host_str().map(is_loopback_host))
+        .unwrap_or(false);
     let client = Client::builder()
         .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+            if attempt.previous().len() >= 5 {
+                return attempt.error("terlalu banyak redirect saat discovery OAuth");
+            }
+            let url = attempt.url();
+            let host_ok = url
+                .host_str()
+                .is_some_and(|h| resource_is_local || !is_private_or_loopback_host(h));
+            let scheme_ok =
+                url.scheme() == "https" || (resource_is_local && url.scheme() == "http");
+            if host_ok && scheme_ok {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
         .build()
         .map_err(|e| format!("Gagal inisialisasi HTTP client OAuth: {e}"))?;
 
@@ -539,12 +612,18 @@ pub async fn discover_oauth_metadata(
         if resp.status().is_success() {
             if let Ok(prm) = resp.json::<ProtectedResourceMetadata>().await {
                 if let Some(first) = prm.authorization_servers.first() {
-                    if let Ok(valid_base) = validate_oauth_url(first, "authorization_server") {
+                    if let Ok(valid_base) = validate_discovered_oauth_url(
+                        first,
+                        "authorization_server",
+                        resource_is_local,
+                    ) {
                         auth_server_base = valid_base.trim_end_matches('/').to_string();
                     }
                 }
                 if let Some(res) = prm.resource {
-                    if let Ok(valid_res) = validate_oauth_url(&res, "resource") {
+                    if let Ok(valid_res) =
+                        validate_discovered_oauth_url(&res, "resource", resource_is_local)
+                    {
                         discovered_resource = Some(valid_res);
                     }
                 }
@@ -578,13 +657,25 @@ pub async fn discover_oauth_metadata(
         .await
         .map_err(|e| format!("Metadata OAuth tidak valid: {e}"))?;
     if let Some(ref ep) = meta.authorization_endpoint {
-        meta.authorization_endpoint = Some(validate_oauth_url(ep, "authorization_endpoint")?);
+        meta.authorization_endpoint = Some(validate_discovered_oauth_url(
+            ep,
+            "authorization_endpoint",
+            resource_is_local,
+        )?);
     }
     if let Some(ref ep) = meta.token_endpoint {
-        meta.token_endpoint = Some(validate_oauth_url(ep, "token_endpoint")?);
+        meta.token_endpoint = Some(validate_discovered_oauth_url(
+            ep,
+            "token_endpoint",
+            resource_is_local,
+        )?);
     }
     if let Some(ref ep) = meta.registration_endpoint {
-        meta.registration_endpoint = Some(validate_oauth_url(ep, "registration_endpoint")?);
+        meta.registration_endpoint = Some(validate_discovered_oauth_url(
+            ep,
+            "registration_endpoint",
+            resource_is_local,
+        )?);
     }
     meta.resource = discovered_resource;
     Ok(meta)
@@ -1274,6 +1365,50 @@ mod tests {
             escape_html("<script>alert(\"x\" & 'y')</script>"),
             "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;"
         );
+    }
+
+    #[test]
+    fn discovered_remote_metadata_cannot_point_to_loopback_or_private_hosts() {
+        // Resource remote: endpoint wajib HTTPS publik.
+        assert!(validate_discovered_oauth_url(
+            "https://auth.example.com/token",
+            "token_endpoint",
+            false
+        )
+        .is_ok());
+        assert!(validate_discovered_oauth_url(
+            "http://127.0.0.1:8080/token",
+            "token_endpoint",
+            false
+        )
+        .is_err());
+        assert!(
+            validate_discovered_oauth_url("https://localhost/token", "token_endpoint", false)
+                .is_err()
+        );
+        assert!(
+            validate_discovered_oauth_url("https://10.0.0.5/token", "token_endpoint", false)
+                .is_err()
+        );
+        assert!(validate_discovered_oauth_url(
+            "https://192.168.1.20/token",
+            "token_endpoint",
+            false
+        )
+        .is_err());
+        assert!(validate_discovered_oauth_url(
+            "http://auth.example.com/token",
+            "token_endpoint",
+            false
+        )
+        .is_err());
+        // Resource lokal (pengujian/loopback): http loopback tetap diizinkan.
+        assert!(validate_discovered_oauth_url(
+            "http://127.0.0.1:9000/token",
+            "token_endpoint",
+            true
+        )
+        .is_ok());
     }
 
     #[tokio::test]

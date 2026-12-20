@@ -135,7 +135,8 @@ dalang -p -m openai:gpt-4o-mini "ringkas README"
 dalang --yolo --new-session
 
 # Sinkronisasi plugin dari akun https://dalangharness.web.id/plugins
-dalang --login-web --web-token <TOKEN_CLI>
+# (token lewat env agar tidak muncul di daftar proses/riwayat shell)
+DALANG_WEB_TOKEN=<TOKEN_CLI> dalang --login-web
 dalang --sync-plugins
 dalang --logout-web
 ```
@@ -188,7 +189,7 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `--yolo` | Full-auto: edit, shell aman, MCP, lanjut langkah |
 | `--db <PATH>` | Lokasi SQLite (default `.dalang/state.db`) |
 | `--budget-usd <USD>` · `--warn-pct <PCT>` | Anggaran kumulatif proyek & ambang peringatan |
-| `--login-web` · `--web-token <TOKEN>` · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website |
+| `--login-web` · `--web-token <TOKEN>` (atau env `DALANG_WEB_TOKEN`) · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website |
 
 Referensi lengkap: **[dalangharness.web.id/docs#cli](https://dalangharness.web.id/docs#cli)**.
 

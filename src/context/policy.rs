@@ -58,12 +58,96 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Returns `true` if a path segment refers to a sensitive internal/secret entry
 /// (case-insensitive, stripping Windows trailing spaces/dots, and rejecting NTFS ADS `:`).
+/// Covers VCS/agent internals, dotenv files, private keys, credential stores, and common
+/// secret-bearing config files so read-only tools cannot silently exfiltrate them.
 pub fn is_sensitive_segment(seg: &str) -> bool {
     if seg.contains(':') {
         return true;
     }
     let cleaned = seg.trim_end_matches([' ', '.']).to_ascii_lowercase();
-    cleaned == ".git" || cleaned == ".dalang" || cleaned == ".env" || cleaned.starts_with(".env.")
+    if cleaned.is_empty() {
+        return false;
+    }
+    if cleaned == ".git"
+        || cleaned == ".dalang"
+        || cleaned == ".env"
+        || cleaned.starts_with(".env.")
+    {
+        return true;
+    }
+    const SENSITIVE_NAMES: [&str; 18] = [
+        ".envrc",
+        ".npmrc",
+        ".netrc",
+        ".git-credentials",
+        ".htpasswd",
+        ".pypirc",
+        ".pgpass",
+        ".aws",
+        ".ssh",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        ".vault-token",
+        ".s3cfg",
+        ".boto",
+        "kubeconfig",
+        "id_rsa",
+        "id_ed25519",
+    ];
+    if SENSITIVE_NAMES.contains(&cleaned.as_str()) {
+        return true;
+    }
+    if cleaned.starts_with("id_rsa")
+        || cleaned.starts_with("id_dsa")
+        || cleaned.starts_with("id_ecdsa")
+        || cleaned.starts_with("id_ed25519")
+    {
+        return true;
+    }
+    const SENSITIVE_EXTS: [&str; 9] = [
+        ".pem",
+        ".key",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+        ".kdbx",
+        ".ppk",
+        ".ovpn",
+    ];
+    if SENSITIVE_EXTS.iter().any(|ext| cleaned.ends_with(ext)) {
+        return true;
+    }
+    if cleaned.ends_with(".tfstate")
+        || cleaned.contains(".tfstate.")
+        || cleaned.ends_with(".tfvars")
+    {
+        return true;
+    }
+    // Secret/credential names are blocked when they are config/data files (e.g.
+    // credentials.json, secrets.yaml, client_secret.json) but not directories or regular
+    // source files such as `credentials.rs` or `src/secrets/mod.rs`.
+    let is_config_like = cleaned.contains('.')
+        && [
+            ".json",
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".ini",
+            ".env",
+            ".txt",
+            ".conf",
+            ".cfg",
+            ".properties",
+            ".xml",
+        ]
+        .iter()
+        .any(|ext| cleaned.ends_with(ext));
+    is_config_like
+        && (cleaned.contains("credential")
+            || cleaned.contains("secret")
+            || cleaned.starts_with("service-account"))
 }
 
 /// Returns `true` if any segment of a relative path is sensitive.
@@ -300,12 +384,31 @@ impl ContextPolicy {
     }
 
     /// Reads all currently granted files in deterministic sorted order.
+    /// Grants that no longer resolve to a readable file (deleted externally, replaced by a
+    /// symlink escaping the root, no longer UTF-8, or oversized) are skipped instead of failing
+    /// the whole operation, so one stale grant can never brick the session.
     pub fn read_all_granted(&self) -> Result<Vec<ContextFileSnapshot>, PolicyError> {
         let mut snapshots = Vec::with_capacity(self.granted_files.len());
         for rel in &self.granted_files {
-            snapshots.push(self.read_granted_file(rel)?);
+            if let Ok(snapshot) = self.read_granted_file(rel) {
+                snapshots.push(snapshot);
+            }
         }
         Ok(snapshots)
+    }
+
+    /// Drops grants whose files no longer exist / are no longer readable; returns removed paths.
+    pub fn prune_stale_grants(&mut self) -> Vec<String> {
+        let stale: Vec<String> = self
+            .granted_files
+            .iter()
+            .filter(|rel| self.read_granted_file(rel).is_err())
+            .cloned()
+            .collect();
+        for rel in &stale {
+            self.granted_files.remove(rel);
+        }
+        stale
     }
 
     /// Lists candidate files inside the project root, skipping common build/VCS dirs,
@@ -700,5 +803,62 @@ mod tests {
             "src/lib.rs",
             &["out/".to_string(), "*.log".to_string()]
         ));
+    }
+
+    #[test]
+    fn blocks_private_keys_credential_stores_and_secret_configs_but_not_source_files() {
+        for rel in [
+            "deploy/prod.pem",
+            "certs/server.key",
+            ".envrc",
+            ".npmrc",
+            "home/.netrc",
+            ".git-credentials",
+            "ssh/id_rsa",
+            "ssh/id_ed25519.bak",
+            "kubeconfig",
+            ".aws/credentials",
+            "credentials.json",
+            "config/secrets.yaml",
+            "client_secret.json",
+            "terraform.tfstate",
+            "infra/prod.tfvars",
+            "service-account-prod.json",
+        ] {
+            assert!(is_sensitive_rel_path(rel), "expected {rel} to be blocked");
+        }
+        for rel in [
+            "src/credentials.rs",
+            "src/secrets/mod.rs",
+            "src/key.rs",
+            "docs/secrets.md",
+            "src/lib.rs",
+        ] {
+            assert!(
+                !is_sensitive_rel_path(rel),
+                "expected {rel} to remain readable"
+            );
+        }
+    }
+
+    #[test]
+    fn read_all_granted_skips_missing_or_unreadable_files_instead_of_failing() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("keep.txt"), "masih ada").unwrap();
+        fs::write(dir.path().join("gone.txt"), "akan dihapus").unwrap();
+
+        let mut policy = ContextPolicy::new(dir.path()).unwrap();
+        policy.grant_file(Path::new("keep.txt")).unwrap();
+        policy.grant_file(Path::new("gone.txt")).unwrap();
+        fs::remove_file(dir.path().join("gone.txt")).unwrap();
+
+        let snaps = policy.read_all_granted().expect("tolerant read");
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].relative_path, "keep.txt");
+
+        let stale = policy.prune_stale_grants();
+        assert_eq!(stale, vec!["gone.txt".to_string()]);
+        assert!(!policy.is_granted("gone.txt"));
+        assert!(policy.is_granted("keep.txt"));
     }
 }

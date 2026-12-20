@@ -51,7 +51,11 @@ impl SwitchConfirmation {
 pub fn estimate_tool_definitions_chars(tools: &[ToolDefinition]) -> usize {
     tools
         .iter()
-        .map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len())
+        .map(|t| {
+            t.name.chars().count()
+                + t.description.chars().count()
+                + t.parameters.to_string().chars().count()
+        })
         .sum()
 }
 
@@ -75,14 +79,17 @@ pub fn prepare_model_switch_with_extras(
     follow_up_task: Option<&str>,
 ) -> Result<SwitchConfirmation, crate::context::policy::PolicyError> {
     let cross_provider = runner.active_model.provider != target_model.provider;
-    let preamble_chars = runner.system_preamble.as_ref().map_or(0, String::len);
+    let preamble_chars = runner
+        .system_preamble
+        .as_ref()
+        .map_or(0, |s| s.chars().count());
     let snaps = runner.policy.read_all_granted()?;
     let context_chars: usize = snaps
         .iter()
-        .map(|s| s.relative_path.len() + s.content.len())
+        .map(|s| s.relative_path.chars().count() + s.content.chars().count())
         .sum();
     let tool_chars = estimate_tool_definitions_chars(active_tools);
-    let task_chars = follow_up_task.map_or(0, |t| t.trim().len());
+    let task_chars = follow_up_task.map_or(0, |t| t.trim().chars().count());
     Ok(SwitchConfirmation {
         from_model: runner.active_model.clone(),
         to_model: target_model,

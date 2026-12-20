@@ -21,6 +21,128 @@ pub(super) fn cached_markdown_lines(
     rendered
 }
 
+/// Single-entry cache for the in-progress streaming reply: avoids re-parsing markdown on
+/// frames where no new token arrived while keeping memory bounded to one copy of the text.
+fn cached_streaming_markdown(
+    cache: &mut Option<(String, Vec<Line<'static>>)>,
+    text: &str,
+) -> Vec<Line<'static>> {
+    if let Some((cached_text, hit)) = cache {
+        if cached_text == text {
+            return hit.clone();
+        }
+    }
+    let rendered = render_markdown_lines(text);
+    *cache = Some((text.to_string(), rendered.clone()));
+    rendered
+}
+
+/// Fingerprint of the conversation history used to reuse rendered lines across frames.
+/// History is append-only between resets/compactions (which change its length), so
+/// `(len, hash of last message)` is sufficient to detect every rendered change.
+fn history_fingerprint(history: &crate::provider::ConversationHistory) -> (usize, u64) {
+    let msgs = history.messages();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(last) = msgs.last() {
+        last.role.as_str().hash(&mut hasher);
+        last.text.hash(&mut hasher);
+        last.context_paths.hash(&mut hasher);
+        last.model_ref.hash(&mut hasher);
+        last.tool_call_id.hash(&mut hasher);
+        last.tool_name.hash(&mut hasher);
+        for tc in &last.tool_calls {
+            tc.id.hash(&mut hasher);
+            tc.name.hash(&mut hasher);
+            tc.arguments.to_string().hash(&mut hasher);
+        }
+        for p in &last.proposals {
+            p.relative_path.hash(&mut hasher);
+            p.proposed_content.hash(&mut hasher);
+        }
+    }
+    (msgs.len(), hasher.finish())
+}
+
+fn push_history_message_lines(
+    lines: &mut Vec<Line<'static>>,
+    md_cache: &mut HashMap<u64, (String, Vec<Line<'static>>)>,
+    msg: &crate::provider::Message,
+) {
+    if msg.role == Role::Tool {
+        let tname = msg.tool_name.as_deref().unwrap_or("tool");
+        let is_err = msg.text.trim_start().starts_with("Error:");
+        let (icon, icon_color) = if is_err {
+            ("✗", Color::Red)
+        } else {
+            ("✓", Color::Green)
+        };
+        let total_lines = msg.text.lines().count();
+        let first_line: String = msg
+            .text
+            .lines()
+            .next()
+            .unwrap_or("selesai")
+            .chars()
+            .take(86)
+            .collect();
+        let suffix = if total_lines > 1 {
+            format!(" (+{} baris)", total_lines - 1)
+        } else {
+            String::new()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
+            Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
+            Span::styled(
+                format!(" — {first_line}{suffix}"),
+                Style::default().fg(SLATE_BASE),
+            ),
+        ]));
+        return;
+    }
+    if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
+        if !msg.text.trim().is_empty() {
+            let label = msg.model_ref.as_deref().unwrap_or("Dalang");
+            lines.push(Line::from(Span::styled(
+                format!("● {label}"),
+                Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+            )));
+            lines.extend(cached_markdown_lines(md_cache, &msg.text));
+        }
+        for tc in &msg.tool_calls {
+            lines.push(Line::from(vec![
+                Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+                Span::styled(
+                    format_tool_call_summary(tc),
+                    Style::default().fg(SLATE_LIGHT),
+                ),
+            ]));
+        }
+        if !msg.text.trim().is_empty() {
+            lines.push(Line::from(""));
+        }
+        return;
+    }
+    let (label, color) = match msg.role {
+        Role::User => ("Kamu", TERRACOTTA),
+        Role::Assistant => (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD),
+        Role::System => ("Sistem", SLATE_BASE),
+        Role::Tool => ("Tool", Color::Cyan),
+    };
+    lines.push(Line::from(Span::styled(
+        format!("● {label}"),
+        Style::default().fg(color).add_modifier(Modifier::BOLD),
+    )));
+    if msg.role == Role::Assistant {
+        lines.extend(cached_markdown_lines(md_cache, &msg.text));
+    } else {
+        for l in msg.text.lines() {
+            lines.push(Line::from(format!("  {l}")));
+        }
+    }
+    lines.push(Line::from(""));
+}
+
 pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
     let slash_matches = if state.view == ActiveView::Chat
         && state.pending_switch.is_none()
@@ -340,83 +462,21 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         ]));
                         lines.push(Line::from(""));
                     }
-                    for msg in state.runner.history.messages() {
-                        if msg.role == Role::Tool {
-                            let tname = msg.tool_name.as_deref().unwrap_or("tool");
-                            let is_err = msg.text.trim_start().starts_with("Error:");
-                            let (icon, icon_color) = if is_err {
-                                ("✗", Color::Red)
-                            } else {
-                                ("✓", Color::Green)
-                            };
-                            let total_lines = msg.text.lines().count();
-                            let first_line: String = msg
-                                .text
-                                .lines()
-                                .next()
-                                .unwrap_or("selesai")
-                                .chars()
-                                .take(86)
-                                .collect();
-                            let suffix = if total_lines > 1 {
-                                format!(" (+{} baris)", total_lines - 1)
-                            } else {
-                                String::new()
-                            };
-                            lines.push(Line::from(vec![
-                                Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
-                                Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
-                                Span::styled(
-                                    format!(" — {first_line}{suffix}"),
-                                    Style::default().fg(SLATE_BASE),
-                                ),
-                            ]));
-                            continue;
+                    let fp = history_fingerprint(&state.runner.history);
+                    let history_lines: Vec<Line<'static>> = match &state.chat_history_cache {
+                        Some((len, hash, cached)) if *len == fp.0 && *hash == fp.1 => {
+                            cached.clone()
                         }
-                        if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
-                            if !msg.text.trim().is_empty() {
-                                let label = msg.model_ref.as_deref().unwrap_or("Dalang");
-                                lines.push(Line::from(Span::styled(
-                                    format!("● {label}"),
-                                    Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
-                                )));
-                                lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
+                        _ => {
+                            let mut built: Vec<Line<'static>> = Vec::new();
+                            for msg in state.runner.history.messages() {
+                                push_history_message_lines(&mut built, &mut state.md_cache, msg);
                             }
-                            for tc in &msg.tool_calls {
-                                lines.push(Line::from(vec![
-                                    Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
-                                    Span::styled(
-                                        format_tool_call_summary(tc),
-                                        Style::default().fg(SLATE_LIGHT),
-                                    ),
-                                ]));
-                            }
-                            if !msg.text.trim().is_empty() {
-                                lines.push(Line::from(""));
-                            }
-                            continue;
+                            state.chat_history_cache = Some((fp.0, fp.1, built.clone()));
+                            built
                         }
-                        let (label, color) = match msg.role {
-                            Role::User => ("Kamu", TERRACOTTA),
-                            Role::Assistant => {
-                                (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD)
-                            }
-                            Role::System => ("Sistem", SLATE_BASE),
-                            Role::Tool => ("Tool", Color::Cyan),
-                        };
-                        lines.push(Line::from(Span::styled(
-                            format!("● {label}"),
-                            Style::default().fg(color).add_modifier(Modifier::BOLD),
-                        )));
-                        if msg.role == Role::Assistant {
-                            lines.extend(cached_markdown_lines(&mut state.md_cache, &msg.text));
-                        } else {
-                            for l in msg.text.lines() {
-                                lines.push(Line::from(format!("  {l}")));
-                            }
-                        }
-                        lines.push(Line::from(""));
-                    }
+                    };
+                    lines.extend(history_lines);
 
                     if state.shell_call_running {
                         let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
@@ -447,7 +507,10 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                                 ),
                                 Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                             )));
-                            lines.extend(render_markdown_lines(&state.streaming_text));
+                            lines.extend(cached_streaming_markdown(
+                                &mut state.streaming_md_cache,
+                                &state.streaming_text,
+                            ));
                             lines.push(Line::from(Span::styled(
                                 "  ▍",
                                 Style::default().fg(TERRACOTTA),
@@ -576,12 +639,19 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         state.sessions_cursor.min(state.sessions_list.len() - 1),
                     ));
                 }
+                let sessions_title = if let Some(armed_id) = state.pending_session_delete {
+                    format!(
+                        "Riwayat Sesi Proyek — Ctrl+D lagi = hapus permanen sesi #{armed_id} (tombol lain batal)"
+                    )
+                } else {
+                    "Riwayat Sesi Proyek (Enter muat · Ctrl+D 2x hapus · Esc kembali)".to_string()
+                };
                 frame.render_stateful_widget(
                     list.block(
                         Block::default()
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(TERRACOTTA))
-                            .title("Riwayat Sesi Proyek (Enter muat · Ctrl+D hapus · Esc kembali)"),
+                            .title(sessions_title),
                     ),
                     root_layout[1],
                     &mut list_state,

@@ -476,8 +476,10 @@ impl SessionStore {
     pub fn list_sessions(&self, project_root: &Path) -> Result<Vec<SessionSummary>, StoreError> {
         let policy = ContextPolicy::new(project_root)?;
         let root_key = display_root(policy.root());
+        // `updated_at` is stored in UTC (`datetime('now')`); convert to the machine's local time
+        // for display so users do not see timestamps shifted by their UTC offset.
         let mut stmt = self.conn.prepare(
-            "SELECT s.id, s.updated_at,
+            "SELECT s.id, datetime(s.updated_at, 'localtime'),
                     (SELECT COUNT(*) FROM message m WHERE m.session_id = s.id) AS msg_cnt,
                     (SELECT m.content_json FROM message m WHERE m.session_id = s.id AND m.role = 'user' ORDER BY m.id ASC LIMIT 1) AS first_msg
              FROM session s
