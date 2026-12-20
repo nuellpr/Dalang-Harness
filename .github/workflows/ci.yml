@@ -37,8 +37,9 @@ jobs:
       - name: Run Web API self-check tests
         if: runner.os == 'Linux'
         run: python3 website/backend/test_server.py
-      - name: Check frontend JS & shell scripts syntax
+      - name: Check frontend JS, tooling & shell scripts syntax
         if: runner.os == 'Linux'
         run: |
           node --check website/app.js website/auth.js website/plugins.js website/site.js website/theme.js
+          python3 -m py_compile scripts/review_metrics.py
           bash -n install.sh website/deploy-vps.sh

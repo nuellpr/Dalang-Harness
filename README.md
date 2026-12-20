@@ -269,11 +269,16 @@ cargo audit
 # Tes self-check Web API (OTP, Google OAuth, plugins)
 python3 website/backend/test_server.py
 
+# Metrik efektivitas review (butuh GITHUB_TOKEN; lihat CODE_REVIEW.md §9)
+python3 scripts/review_metrics.py --repo nuellpr/Dalang-Harness --since 2026-12-01
+
 # Build release
 cargo build --locked --release
 ```
 
 CI di GitHub Actions menjalankan seluruh pemeriksaan di atas pada Linux, Windows, dan macOS, ditambah CodeQL. Branch `main` dilindungi ruleset: wajib PR, check hijau, riwayat linear, tanpa force-push.
+
+**Standar & proses code review:** lihat **[CODE_REVIEW.md](CODE_REVIEW.md)** — cakupan & pemicu review, peran & tanggung jawab, checklist (correctness, readability, maintainability, security, performance), kriteria persetujuan, alur feedback & eskalasi, serta metrik efektivitas review (`scripts/review_metrics.py`, baseline di `docs/review-metrics-baseline.md`). Setiap PR otomatis memakai template `.github/pull_request_template.md` dan rute reviewer `.github/CODEOWNERS`.
 
 ---
 
@@ -294,8 +299,11 @@ CI di GitHub Actions menjalankan seluruh pemeriksaan di atas pada Linux, Windows
 ├── tests/                 # Integration tests
 ├── migrations/            # Skema SQLite
 ├── website/               # Landing page, /docs, direktori plugin, Web API
+├── scripts/               # Utilitas repo (review_metrics.py)
+├── docs/                  # Baseline metrik review
+├── .github/               # CI, CodeQL, Dependabot, template PR, CODEOWNERS
 ├── install.ps1 / install.sh
-└── SECURITY.md · SECURITY_AUDIT.md · LICENSE
+└── CODE_REVIEW.md · SECURITY.md · SECURITY_AUDIT.md · LICENSE
 ```
 
 ---

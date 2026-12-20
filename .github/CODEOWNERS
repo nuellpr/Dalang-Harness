@@ -1,0 +1,31 @@
+# Default owner for everything not matched below.
+*                       @nuellpr
+
+# Security-critical core — requires security reviewer (see CODE_REVIEW.md §2.2).
+/src/context/          @nuellpr
+/src/change/           @nuellpr
+/src/tools/            @nuellpr
+/src/provider/         @nuellpr
+/src/session/restore.rs @nuellpr
+/src/extensions/oauth.rs @nuellpr
+/src/extensions/mcp.rs @nuellpr
+/src/extensions/mod.rs @nuellpr
+/src/main.rs           @nuellpr
+
+# TUI state machine, approvals, budget enforcement.
+/src/ui/app/           @nuellpr
+
+# Web API: auth, OTP, OAuth, CSRF, rate limits, plugin export/sync.
+/website/backend/      @nuellpr
+
+# Installers, CI, deploy and repository security settings.
+/install.sh            @nuellpr
+/install.ps1           @nuellpr
+/website/deploy-vps.sh @nuellpr
+/.github/              @nuellpr
+/Cargo.toml            @nuellpr
+/Cargo.lock            @nuellpr
+
+# Review process artifacts.
+/CODE_REVIEW.md        @nuellpr
+/SECURITY.md           @nuellpr
