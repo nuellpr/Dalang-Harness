@@ -184,6 +184,22 @@ impl SessionRunner {
         self
     }
 
+    /// Lightweight copy used by the TUI to run one request off the UI thread. `last_snapshots`
+    /// is intentionally not cloned: `submit_agent_step_streaming` re-captures it from the policy
+    /// before building the request.
+    pub fn fork_for_request(&self) -> Self {
+        Self {
+            active_model: self.active_model.clone(),
+            active_effort: self.active_effort,
+            system_preamble: self.system_preamble.clone(),
+            history: self.history.clone(),
+            policy: self.policy.clone(),
+            last_snapshots: Vec::new(),
+            timeout: self.timeout,
+            request_seq: self.request_seq,
+        }
+    }
+
     pub fn effective_timeout(&self) -> Duration {
         if self.timeout == DEFAULT_REQUEST_TIMEOUT
             && matches!(

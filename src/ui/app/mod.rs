@@ -288,6 +288,7 @@ struct AppState {
     ext_view: ExtensionsViewState,
     sessions_list: Vec<SessionSummary>,
     sessions_cursor: usize,
+    pending_session_delete: Option<i64>,
     pending_switch: Option<(SwitchConfirmation, Option<ReasoningEffort>)>,
     pending_mcp_call: Option<(McpServerConfig, McpToolCallRequest)>,
     pending_mcp_native_call: Option<(String, String)>,
@@ -323,6 +324,8 @@ struct AppState {
     probe_gen: u64,
     cached_payload_preview: Option<PayloadPreview>,
     md_cache: HashMap<u64, (String, Vec<Line<'static>>)>,
+    streaming_md_cache: Option<(String, Vec<Line<'static>>)>,
+    chat_history_cache: Option<(usize, u64, Vec<Line<'static>>)>,
     tick: usize,
     delta_rx: mpsc::UnboundedReceiver<String>,
     delta_tx: mpsc::UnboundedSender<String>,
@@ -486,6 +489,7 @@ impl AppState {
             ext_view,
             sessions_list: Vec::new(),
             sessions_cursor: 0,
+            pending_session_delete: None,
             pending_switch: None,
             pending_mcp_call: None,
             pending_mcp_native_call: None,
@@ -533,6 +537,8 @@ impl AppState {
             probe_gen: 0,
             cached_payload_preview: None,
             md_cache: HashMap::new(),
+            streaming_md_cache: None,
+            chat_history_cache: None,
             tick: 0,
             delta_rx,
             delta_tx,
@@ -848,6 +854,8 @@ impl AppState {
         self.mcp_call_running = false;
         self.active_tool_calls.clear();
         self.streaming_text.clear();
+        self.streaming_md_cache = None;
+        self.chat_history_cache = None;
         self.pending_tool_queue.clear();
         self.queued_prompts.clear();
         self.pending_tool_approval = None;
@@ -858,6 +866,7 @@ impl AppState {
         self.agent_step_count = 0;
         self.review = None;
         self.pending_switch = None;
+        self.pending_session_delete = None;
         self.undo_stack.clear();
         self.picker = ContextPickerState::from_policy(&self.runner.policy);
         self.refresh_payload_preview();
@@ -942,6 +951,15 @@ impl AppState {
         if self.in_flight.is_some() {
             return true;
         }
+        // Enforce the project budget like the CLI: once the known spend reaches the configured
+        // limit, stop dispatching further model requests until the user raises the budget.
+        if self.budget_view.alert_level == BudgetAlertLevel::BudgetExceeded {
+            self.status_notice = format!(
+                "Anggaran proyek terlampaui ({} / {}). Naikkan dengan /budget <usd> untuk melanjutkan.",
+                self.budget_view.spent_label, self.budget_view.budget_label
+            );
+            return false;
+        }
         self.sync_preamble();
         let adapter = match self.registry.resolve_adapter(&self.runner.active_model) {
             Ok(a) => a,
@@ -975,7 +993,7 @@ impl AppState {
         self.delta_tx = delta_tx;
         self.delta_rx = delta_rx;
 
-        let mut cloned_runner = self.runner.clone();
+        let mut cloned_runner = self.runner.fork_for_request();
         let tx = self.result_tx.clone();
         let dtx = self.delta_tx.clone();
         let mut tools = builtin_tool_definitions_for_mode(self.agent_mode);

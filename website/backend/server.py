@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -111,25 +112,39 @@ CURATED_BY_ID = {item["id"]: item for item in CURATED_CATALOG}
 _RATE_LOCK = threading.Lock()
 _RATE_BUCKETS: dict[str, list[float]] = {}
 _OTP_EMAIL_LOCKS_GUARD = threading.Lock()
-_OTP_EMAIL_LOCKS: dict[str, threading.Lock] = {}
+# email -> [threading.Lock, refcount]; entries are removed only when no thread references them.
+_OTP_EMAIL_LOCKS: dict[str, list[Any]] = {}
 # Bound concurrent scrypt work so login floods cannot exhaust CPU/memory.
 _SCRYPT_SEM = threading.BoundedSemaphore(
     max(1, int(os.environ.get("DALANG_SCRYPT_MAX_CONCURRENCY", "4")))
 )
+# Minimum response time for forgot-password so unknown emails are not trivially distinguishable
+# by response latency from registered ones (which synchronously call the email provider).
+FORGOT_PASSWORD_MIN_SECS = 0.35
 
 
-def _otp_email_lock(email: str) -> threading.Lock:
+@contextmanager
+def _otp_email_lock(email: str):
+    """Per-email mutex with reference counting (safe against eviction races)."""
     key = email.strip().lower()
     with _OTP_EMAIL_LOCKS_GUARD:
-        if len(_OTP_EMAIL_LOCKS) > 2000:
-            stale = [k for k, lk in _OTP_EMAIL_LOCKS.items() if not lk.locked()]
-            for k in stale:
-                _OTP_EMAIL_LOCKS.pop(k, None)
-        lk = _OTP_EMAIL_LOCKS.get(key)
-        if lk is None:
-            lk = threading.Lock()
-            _OTP_EMAIL_LOCKS[key] = lk
-        return lk
+        entry = _OTP_EMAIL_LOCKS.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _OTP_EMAIL_LOCKS[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    lock.acquire()
+    try:
+        yield
+    finally:
+        lock.release()
+        with _OTP_EMAIL_LOCKS_GUARD:
+            cur = _OTP_EMAIL_LOCKS.get(key)
+            if cur is entry:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    _OTP_EMAIL_LOCKS.pop(key, None)
 
 
 def _check_rate_limit(key: str, limit: int = 25, window_secs: int = 60) -> bool:
@@ -453,10 +468,14 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
         print(f"[dalang-api] {self.client_address[0]} {self.command} {safe_path} :: {detail}")
 
     def _client_ip(self) -> str:
-        real_ip = self.headers.get("X-Real-IP", "").strip()
-        if real_ip:
-            return real_ip
-        return self.client_address[0]
+        # Only trust the proxy header when the request arrives from the local reverse proxy
+        # (nginx on loopback); direct clients can never spoof their IP for rate limits/lockouts.
+        peer = self.client_address[0]
+        if peer in ("127.0.0.1", "::1"):
+            real_ip = self.headers.get("X-Real-IP", "").strip()
+            if real_ip:
+                return real_ip
+        return peer
 
     def _is_https(self) -> bool:
         return self.headers.get("X-Forwarded-Proto", "").lower() == "https"
@@ -1407,6 +1426,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 if not _check_rate_limit(f"auth:{self._client_ip()}", limit=15, window_secs=60):
                     self._send_json(429, {"error": "Terlalu banyak permintaan. Coba lagi nanti."})
                     return
+                started_at = time.monotonic()
                 email = str(data.get("email", "")).strip().lower()
                 if not EMAIL_RE.match(email):
                     self._send_json(400, {"error": "Format email tidak valid."})
@@ -1416,7 +1436,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     (email,),
                 ).fetchone()
                 if not row:
-                    # Uniform response to avoid leaking which emails are registered.
+                    # Uniform response (and padded latency) to avoid leaking which emails are registered.
+                    elapsed = time.monotonic() - started_at
+                    if elapsed < FORGOT_PASSWORD_MIN_SECS:
+                        time.sleep(FORGOT_PASSWORD_MIN_SECS - elapsed)
                     self._send_json(
                         200,
                         {
@@ -1641,7 +1664,10 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     200,
                     {
                         "token": token,
-                        "login_command": f"dalang --login-web --web-token {token}",
+                        # Prefer the environment variable so the token never appears in the
+                        # process list or shell history.
+                        "login_command": f"DALANG_WEB_TOKEN={token} dalang --login-web",
+                        "login_command_powershell": f"$env:DALANG_WEB_TOKEN='{token}'; dalang --login-web",
                         "sync_command": "dalang --sync-plugins",
                     },
                 )
@@ -1654,21 +1680,29 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                 new_name = str(data.get("name", "")).strip()
                 current_pw = str(data.get("current_password", ""))
                 new_pw = str(data.get("new_password", ""))
-                if new_name:
-                    if len(new_name) < 2 or len(new_name) > 60:
-                        self._send_json(400, {"error": "Nama harus 2–60 karakter."})
-                        return
-                    conn.execute("UPDATE users SET name = ? WHERE id = ?", (new_name, user["id"]))
+                # Validate every field BEFORE mutating anything so a rejected password change
+                # never silently rolls back a valid name update.
+                if new_name and (len(new_name) < 2 or len(new_name) > 60):
+                    self._send_json(400, {"error": "Nama harus 2–60 karakter."})
+                    return
                 if new_pw:
                     if len(new_pw) < 8 or len(new_pw) > 128:
                         self._send_json(400, {"error": "Kata sandi baru minimal 8 karakter."})
                         return
-                    pw_row = conn.execute("SELECT password_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+                    pw_row = conn.execute(
+                        "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
+                    ).fetchone()
                     if pw_row and pw_row["password_hash"]:
                         if not _verify_password(current_pw, pw_row["password_hash"]):
                             self._send_json(401, {"error": "Kata sandi saat ini tidak cocok."})
                             return
-                    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (_hash_password(new_pw), user["id"]))
+                if new_name:
+                    conn.execute("UPDATE users SET name = ? WHERE id = ?", (new_name, user["id"]))
+                if new_pw:
+                    conn.execute(
+                        "UPDATE users SET password_hash = ? WHERE id = ?",
+                        (_hash_password(new_pw), user["id"]),
+                    )
                     cur_tok = self._session_token()
                     if cur_tok:
                         conn.execute(
@@ -1824,24 +1858,35 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                     return
 
                 slug_base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:32] or "custom"
-                plugin_id = f"custom-{slug_base}-{secrets.token_hex(2)}"
                 now = int(time.time())
-                conn.execute(
-                    """
-                    INSERT INTO custom_plugins(id, user_id, name, kind, category, summary, transport, endpoint, oauth_provider, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (plugin_id, user["id"], name, kind, category, summary, transport, endpoint, oauth_provider, now),
-                )
+                created_id: str | None = None
+                for _ in range(4):
+                    candidate_id = f"custom-{slug_base}-{secrets.token_hex(4)}"
+                    try:
+                        conn.execute(
+                            """
+                            INSERT INTO custom_plugins(id, user_id, name, kind, category, summary, transport, endpoint, oauth_provider, created_at)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (candidate_id, user["id"], name, kind, category, summary, transport, endpoint, oauth_provider, now),
+                        )
+                    except sqlite3.IntegrityError:
+                        conn.rollback()
+                        continue
+                    created_id = candidate_id
+                    break
+                if created_id is None:
+                    self._send_json(500, {"error": "Gagal membuat ID plugin unik. Coba lagi."})
+                    return
                 conn.execute(
                     """
                     INSERT INTO user_plugins(user_id, plugin_id, enabled, oauth_connected, connected_account, installed_at)
                     VALUES (?, ?, 1, 0, NULL, ?)
                     """,
-                    (user["id"], plugin_id, now),
+                    (user["id"], created_id, now),
                 )
                 conn.commit()
-                self._send_json(201, {"ok": True, "plugin_id": plugin_id})
+                self._send_json(201, {"ok": True, "plugin_id": created_id})
                 return
 
             self._send_json(404, {"error": "Endpoint tidak ditemukan."})

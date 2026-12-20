@@ -691,7 +691,10 @@
   document.getElementById('btn-gen-cli-token')?.addEventListener('click', async () => {
     try {
       const data = await apiJson('/api/auth/cli-token', { method: 'POST', body: '{}' });
-      const cmd = `${data.login_command}\n${data.sync_command}`;
+      const isWindows = /Win/i.test(navigator.platform || navigator.userAgent || '');
+      const loginCmd =
+        isWindows && data.login_command_powershell ? data.login_command_powershell : data.login_command;
+      const cmd = `${loginCmd}\n${data.sync_command}`;
       document.getElementById('cli-token-cmd').textContent = cmd;
       document.getElementById('cli-token-wrap').hidden = false;
       showToast('Token CLI siap disalin (berlaku 30 hari).');

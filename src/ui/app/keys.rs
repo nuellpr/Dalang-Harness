@@ -397,6 +397,13 @@ impl AppState {
                                 "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.",
                             ));
                         self.process_next_queued_tool();
+                    } else {
+                        // Legacy (non-native) MCP flow: tell the model the call was denied so the
+                        // turn can conclude instead of hanging.
+                        self.start_user_task(format!(
+                            "Pengguna menolak eksekusi tool MCP `{}.{}`. Jangan mengulanginya tanpa izin; jelaskan singkat dan lanjutkan.",
+                            req.server_id, req.tool_name
+                        ));
                     }
                 }
                 _ => {}
@@ -435,6 +442,13 @@ impl AppState {
                 }
                 _ => {}
             }
+            return;
+        }
+
+        // Overlays (help / command palette) capture all keys before global F-key shortcuts so a
+        // keypress can never switch views behind a visible overlay and desync the UI state.
+        if self.overlay.is_some() {
+            self.handle_overlay_key(code, modifiers);
             return;
         }
 
@@ -528,6 +542,7 @@ impl AppState {
                     self.ext_view.loading_label = None;
                     self.market_gen = self.market_gen.wrapping_add(1);
                     self.probe_gen = self.probe_gen.wrapping_add(1);
+                    self.overlay = None;
                     self.view = ActiveView::Chat;
                 }
                 ExtensionsAction::SyncPreamble(msg) => {
@@ -617,6 +632,7 @@ impl AppState {
             match action {
                 ProviderAction::None => {}
                 ProviderAction::Close => {
+                    self.overlay = None;
                     self.view = ActiveView::Chat;
                 }
                 ProviderAction::CancelLoading => {
@@ -640,11 +656,6 @@ impl AppState {
             return;
         }
 
-        if self.overlay.is_some() {
-            self.handle_overlay_key(code, modifiers);
-            return;
-        }
-
         if code == KeyCode::Esc {
             if let Some((handle, _)) = self.in_flight.take() {
                 handle.cancel();
@@ -662,7 +673,15 @@ impl AppState {
                 self.drain_pending_tool_queue_cancelled();
                 self.status_notice = "Permintaan dibatalkan oleh pengguna".into();
             } else if self.view != ActiveView::Chat {
+                let left_review = self.view == ActiveView::Review;
+                self.pending_session_delete = None;
                 self.view = ActiveView::Chat;
+                if left_review {
+                    // Leaving the review panel closes the pending review so queued prompts
+                    // (which are blocked while a review is open) can proceed.
+                    self.review = None;
+                    self.try_dequeue_next_prompt();
+                }
             } else if self.show_callout {
                 self.show_callout = false;
             } else if !self.input.is_empty() {
@@ -883,6 +902,7 @@ impl AppState {
                     if applied_now {
                         self.review = None;
                         self.view = ActiveView::Chat;
+                        self.try_dequeue_next_prompt();
                     }
                 }
             }
@@ -894,6 +914,15 @@ impl AppState {
             ActiveView::Sessions => {
                 if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('d') {
                     if let Some(s) = self.sessions_list.get(self.sessions_cursor).cloned() {
+                        if self.pending_session_delete != Some(s.id) {
+                            self.pending_session_delete = Some(s.id);
+                            self.status_notice = format!(
+                                "Tekan Ctrl+D sekali lagi untuk menghapus permanen sesi #{} ({} pesan). Tombol lain membatalkan.",
+                                s.id, s.message_count
+                            );
+                            return;
+                        }
+                        self.pending_session_delete = None;
                         let root = self.runner.policy.root().to_path_buf();
                         if self.store.delete_session(&root, s.id).unwrap_or(false) {
                             if self.session_id == Some(s.id) {
@@ -909,6 +938,7 @@ impl AppState {
                     }
                     return;
                 }
+                self.pending_session_delete = None;
                 match code {
                     KeyCode::Up => {
                         self.sessions_cursor = self.sessions_cursor.saturating_sub(1);

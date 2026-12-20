@@ -355,10 +355,13 @@ fn validate_stdio_command(command: &str, args: &[String]) -> Result<(), String> 
             "Perintah MCP stdio '{command}' mengandung karakter tidak diizinkan."
         ));
     }
+    // Arguments are passed directly to the child process (no shell interpolation), so shell
+    // metacharacters such as `&` or `%` in URLs/encoded values are legitimate here. Only reject
+    // control characters that can never appear in a valid argv entry.
     for a in args {
-        if has_shell_metachars(a) {
+        if a.contains(['\0', '\n', '\r']) {
             return Err(format!(
-                "Argumen MCP stdio '{a}' mengandung karakter shell tidak diizinkan."
+                "Argumen MCP stdio '{a}' mengandung karakter kontrol yang tidak diizinkan."
             ));
         }
     }
@@ -1522,6 +1525,20 @@ rl.on("close",()=>process.exit(3));"#,
             "postgresql://user:pass@127.0.0.1:5432/appdb;whoami",
         );
         assert!(resolve_stdio_runtime_args(&base_args, &req_env).is_err());
+    }
+
+    #[test]
+    fn stdio_validation_allows_url_metachars_in_args_but_rejects_control_chars() {
+        let ok_args = vec![
+            "-y".to_string(),
+            "some-mcp".to_string(),
+            "postgresql://user:p%40ss@127.0.0.1:5432/app?sslmode=require&connect_timeout=10"
+                .to_string(),
+        ];
+        assert!(validate_stdio_command("npx", &ok_args).is_ok());
+        assert!(validate_stdio_command("npx", &["bad\narg".to_string()]).is_err());
+        assert!(validate_stdio_command("npx", &["bad\rarg".to_string()]).is_err());
+        assert!(validate_stdio_command("npx; rm -rf /", &[]).is_err());
     }
 
     #[tokio::test]

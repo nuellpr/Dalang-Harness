@@ -1230,6 +1230,19 @@ pub fn exec_read_file(
     out
 }
 
+/// ASCII case-insensitive substring check without allocating a lowercased copy of `haystack`.
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let n = needle_lower.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
 fn matches_simple_glob(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.to_ascii_lowercase().chars().collect();
     let t: Vec<char> = text.to_ascii_lowercase().chars().collect();
@@ -1321,7 +1334,7 @@ pub fn exec_search_files(policy: &ContextPolicy, args: &Value) -> String {
         };
         let lines: Vec<&str> = raw.lines().collect();
         for (idx, line) in lines.iter().enumerate() {
-            if line.to_ascii_lowercase().contains(&query_lower) {
+            if contains_ascii_case_insensitive(line, &query_lower) {
                 hit_count += 1;
                 if context_lines == 0 {
                     let clipped: String = line.chars().take(160).collect();
@@ -1898,7 +1911,7 @@ pub fn exec_git_status(policy: &ContextPolicy) -> String {
 }
 
 pub fn exec_git_diff(policy: &ContextPolicy, args: &Value) -> String {
-    const SENSITIVE_DIFF_EXCLUDES: [&str; 12] = [
+    const SENSITIVE_DIFF_EXCLUDES: [&str; 22] = [
         ":(exclude,icase,glob).env",
         ":(exclude,icase,glob)**/.env",
         ":(exclude,icase,glob)*.env",
@@ -1911,6 +1924,16 @@ pub fn exec_git_diff(policy: &ContextPolicy, args: &Value) -> String {
         ":(exclude,icase,glob).dalang/**",
         ":(exclude,icase,glob)**/.dalang",
         ":(exclude,icase,glob)**/.dalang/**",
+        ":(exclude,icase,glob)*.pem",
+        ":(exclude,icase,glob)**/*.pem",
+        ":(exclude,icase,glob)*.key",
+        ":(exclude,icase,glob)**/*.key",
+        ":(exclude,icase,glob)id_rsa*",
+        ":(exclude,icase,glob)**/id_rsa*",
+        ":(exclude,icase,glob).npmrc",
+        ":(exclude,icase,glob)**/.npmrc",
+        ":(exclude,icase,glob).netrc",
+        ":(exclude,icase,glob)**/.netrc",
     ];
 
     let staged = args.get("staged").and_then(Value::as_bool).unwrap_or(false);

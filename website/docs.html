@@ -197,7 +197,7 @@ dalang -p -m openai:gpt-4o-mini "ringkas README"
 dalang --yolo --new-session
 
 # Sinkronisasi plugin dari akun https://dalangharness.web.id/plugins
-dalang --login-web --web-token &lt;TOKEN_CLI&gt;
+DALANG_WEB_TOKEN=&lt;TOKEN_CLI&gt; dalang --login-web
 dalang --sync-plugins
 dalang --logout-web</code></pre>
             </div>
@@ -319,7 +319,7 @@ dalang --logout-web</code></pre>
                 <span>Terminal</span>
                 <button type="button" class="copy-btn" data-copy-target="doc-sync">Salin</button>
               </div>
-              <pre><code id="doc-sync">dalang --login-web --web-token &lt;TOKEN_CLI&gt;
+              <pre><code id="doc-sync">DALANG_WEB_TOKEN=&lt;TOKEN_CLI&gt; dalang --login-web
 dalang --sync-plugins
 # atau di TUI: /sync</code></pre>
             </div>
@@ -387,7 +387,7 @@ dalang --sync-plugins
                   <tr><td><code>--budget-usd &lt;USD&gt;</code></td><td>Batas anggaran kumulatif proyek dalam USD.</td></tr>
                   <tr><td><code>--warn-pct &lt;PCT&gt;</code></td><td>Persentase ambang peringatan anggaran.</td></tr>
                   <tr><td><code>--login-web</code></td><td>Simpan token login dari website Dalang.</td></tr>
-                  <tr><td><code>--web-token &lt;TOKEN&gt;</code></td><td>Token sesi CLI dari website untuk <code>--login-web</code>.</td></tr>
+                  <tr><td><code>--web-token &lt;TOKEN&gt;</code></td><td>Token sesi CLI dari website untuk <code>--login-web</code> (lebih aman lewat env <code>DALANG_WEB_TOKEN</code> agar tidak terlihat di daftar proses/riwayat shell).</td></tr>
                   <tr><td><code>--web-url &lt;URL&gt;</code></td><td>URL server website (default <code>https://dalangharness.web.id</code>).</td></tr>
                   <tr><td><code>--sync-plugins</code></td><td>Sinkronkan plugin &amp; MCP aktif dari akun website ke CLI lokal.</td></tr>
                   <tr><td><code>--logout-web</code></td><td>Hapus sesi login website lokal (<code>~/.dalang/web_sync.json</code>).</td></tr>
@@ -547,7 +547,7 @@ dan cakupan tes. Ringkas temuan per prioritas lalu usulkan perbaikan.</code></pr
             </div>
             <div class="docs-card">
               <h3>Sesi web kedaluwarsa / plugin tidak muncul</h3>
-              <p>Login ulang lewat <code>dalang --login-web --web-token &lt;TOKEN&gt;</code>, lalu <code>dalang --sync-plugins</code> atau <code>/sync</code> di TUI.</p>
+              <p>Login ulang lewat <code>DALANG_WEB_TOKEN=&lt;TOKEN&gt; dalang --login-web</code>, lalu <code>dalang --sync-plugins</code> atau <code>/sync</code> di TUI.</p>
             </div>
             <div class="docs-card">
               <h3>Model lokal (Ollama / LM Studio)</h3>

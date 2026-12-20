@@ -91,8 +91,9 @@ pub struct Cli {
     #[arg(long = "login-web")]
     pub login_web: bool,
 
-    /// Token sesi CLI dari website Dalang untuk --login-web
-    #[arg(long = "web-token")]
+    /// Token sesi CLI dari website Dalang untuk --login-web (atau env DALANG_WEB_TOKEN;
+    /// lebih aman karena tidak muncul di daftar proses maupun riwayat shell)
+    #[arg(long = "web-token", env = "DALANG_WEB_TOKEN", hide_env_values = true)]
     pub web_token: Option<String>,
 
     /// URL server website Dalang (default: https://dalangharness.web.id)
@@ -145,6 +146,12 @@ fn is_blocked_project_env_key(key: &str) -> bool {
         || upper.starts_with("ANTHROPIC_")
         || upper.starts_with("RESEND_")
         || upper.starts_with("SSH_")
+        || upper.starts_with("NPM_CONFIG_")
+        || upper.starts_with("CLOUDSDK_")
+        || upper.starts_with("AZURE_")
+        || upper.starts_with("KUBE")
+        || upper.starts_with("GEM_")
+        || upper.starts_with("BUNDLE_")
         || matches!(
             upper.as_str(),
             "PATH"
@@ -160,6 +167,11 @@ fn is_blocked_project_env_key(key: &str) -> bool {
                 | "ZDOTDIR"
                 | "SHELLOPTS"
                 | "RUSTFLAGS"
+                | "DOCKER_HOST"
+                | "DOCKER_CONFIG"
+                | "MAVEN_OPTS"
+                | "GRADLE_OPTS"
+                | "COMPOSER_HOME"
                 | "HTTP_PROXY"
                 | "HTTPS_PROXY"
                 | "ALL_PROXY"
@@ -216,7 +228,11 @@ fn load_dotenv_file(path: &std::path::Path, filter_sensitive_keys: bool) {
             continue;
         }
         if let Some((k, v)) = trimmed.split_once('=') {
-            let key = k.trim();
+            let raw_key = k.trim();
+            let key = raw_key
+                .strip_prefix("export ")
+                .map(str::trim)
+                .unwrap_or(raw_key);
             if key.is_empty() || key.contains('\0') {
                 continue;
             }
@@ -386,7 +402,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     ),
                     Ok(_) => {
                         eprintln!(
-                            "Akun website belum tertaut dengan Google. Masuk menggunakan Google di {} atau jalankan `dalang --login-web` tanpa --web-token.",
+                            "Akun website belum tertaut dengan Google. Masuk menggunakan Google di {} atau jalankan `dalang --login-web` tanpa token.",
                             cli.web_url
                         );
                         std::process::exit(1);
@@ -432,7 +448,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
             std::process::exit(1);
         };
         let Some(cfg) = dalang::extensions::load_web_sync_config(&cfg_dir) else {
-            eprintln!("Belum login ke Dalang Web. Jalankan `dalang --login-web --web-token <TOKEN>` terlebih dahulu.");
+            eprintln!("Belum login ke Dalang Web. Jalankan `DALANG_WEB_TOKEN=<TOKEN> dalang --login-web` (atau `dalang --login-web` untuk login Google) terlebih dahulu.");
             std::process::exit(1);
         };
         match dalang::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token)
@@ -656,7 +672,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
         Ok(a) => a,
         Err(err) => {
             eprintln!("{err}");
-            eprintln!("Draf tugas Anda tetap utuh: {task}");
+            eprintln!(
+                "Draf tugas Anda tetap utuh: {}",
+                sanitize_terminal_text(&task)
+            );
             std::process::exit(1);
         }
     };
@@ -865,7 +884,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             eprintln!(
                                 "▸ MCP {}.{}{}",
                                 srv.id,
-                                req.tool_name,
+                                sanitize_terminal_text(&req.tool_name),
                                 if cli.yolo { " (YOLO)" } else { "" }
                             );
                             let mcp_res = tokio::select! {
@@ -891,7 +910,8 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 Err(err) => {
                                     eprintln!(
                                         "Tool MCP '{}.{}' gagal: {err}",
-                                        srv.id, req.tool_name
+                                        srv.id,
+                                        sanitize_terminal_text(&req.tool_name)
                                     );
                                     runner.history.push(Message::user(
                                         format!(
@@ -939,7 +959,11 @@ async fn async_main(cli: Cli, root: PathBuf) {
             }
             if let Some((srv, orig_tool)) = extensions.resolve_native_mcp_tool(&tc.name) {
                 let output = if cli.yolo {
-                    eprintln!("▸ MCP {}.{} (YOLO)", srv.id, orig_tool);
+                    eprintln!(
+                        "▸ MCP {}.{} (YOLO)",
+                        srv.id,
+                        sanitize_terminal_text(&orig_tool)
+                    );
                     let mcp_res = tokio::select! {
                         biased;
                         _ = cancel_signal.cancelled() => {
@@ -960,7 +984,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                         serde_json::to_string_pretty(&tc.arguments).unwrap_or_else(|_| "{}".into());
                     println!(
                         "\n[Persetujuan MCP] Server: {} ({}) | Tool: {}\nArgumen:\n{}",
-                        srv.name, srv.id, orig_tool, pretty_args
+                        srv.name,
+                        srv.id,
+                        sanitize_terminal_text(&orig_tool),
+                        pretty_args
                     );
                     let ans = read_line_prompt("Izinkan eksekusi tool MCP ini? [y/N]: ")
                         .unwrap_or_default()
@@ -989,15 +1016,35 @@ async fn async_main(cli: Cli, root: PathBuf) {
             }
             let output = match classify_tool(&tc.name) {
                 ToolKind::ReadOnly => {
-                    eprintln!("▸ {} {}", tc.name, tc.arguments);
+                    eprintln!(
+                        "▸ {} {}",
+                        sanitize_terminal_text(&tc.name),
+                        sanitize_terminal_text(&tc.arguments.to_string())
+                    );
                     match tc.name.as_str() {
-                        "list_files" => exec_list_files(&runner.policy, &tc.arguments),
+                        "list_files" => {
+                            let policy_clone = runner.policy.clone();
+                            let args_clone = tc.arguments.clone();
+                            tokio::task::spawn_blocking(move || {
+                                exec_list_files(&policy_clone, &args_clone)
+                            })
+                            .await
+                            .unwrap_or_else(|e| format!("Error menjalankan list_files: {e}"))
+                        }
                         "read_file" => exec_read_file(
                             &mut runner.policy,
                             &mut runner.last_snapshots,
                             &tc.arguments,
                         ),
-                        "search_files" => exec_search_files(&runner.policy, &tc.arguments),
+                        "search_files" => {
+                            let policy_clone = runner.policy.clone();
+                            let args_clone = tc.arguments.clone();
+                            tokio::task::spawn_blocking(move || {
+                                exec_search_files(&policy_clone, &args_clone)
+                            })
+                            .await
+                            .unwrap_or_else(|e| format!("Error menjalankan search_files: {e}"))
+                        }
                         "git_status" => {
                             let policy_clone = runner.policy.clone();
                             tokio::task::spawn_blocking(move || exec_git_status(&policy_clone))
@@ -1042,7 +1089,9 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             } else {
                                 println!(
                                     "\n=== Diff ({}): {} ===\n{}",
-                                    tc.name, rel, action.proposal.unified_diff
+                                    sanitize_terminal_text(&tc.name),
+                                    sanitize_terminal_text(&rel),
+                                    sanitize_terminal_text(&action.proposal.unified_diff)
                                 );
                                 let ans = read_line_prompt(
                                     "Terapkan perubahan ini? (y=ya / a=auto-edit / N=tolak): ",
@@ -1058,7 +1107,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             if allow {
                                 match action.apply(&mut runner.policy) {
                                     Ok((msg, _)) => {
-                                        info_println!("Perubahan diterapkan: {rel}");
+                                        info_println!(
+                                            "Perubahan diterapkan: {}",
+                                            sanitize_terminal_text(&rel)
+                                        );
                                         msg
                                     }
                                     Err(err) => {
@@ -1098,7 +1150,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                             "Ditolak (-p): perintah berisiko tinggi ({reason})."
                                         )
                                     } else {
-                                        println!("\n=== Peringatan Perintah Shell ({reason}) ===\n$ {cmd}");
+                                        println!(
+                                            "\n=== Peringatan Perintah Shell ({reason}) ===\n$ {}",
+                                            sanitize_terminal_text(cmd)
+                                        );
                                         let ans = read_line_prompt(
                                             "Perintah ini berisiko tinggi. Tetap jalankan? (y/N): ",
                                         )
@@ -1132,7 +1187,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                         "Ditolak: run_command tidak diizinkan otomatis pada mode -p."
                                             .to_string()
                                     } else {
-                                        println!("\n=== Perintah Shell ===\n$ {cmd}");
+                                        println!(
+                                            "\n=== Perintah Shell ===\n$ {}",
+                                            sanitize_terminal_text(cmd)
+                                        );
                                         let ans =
                                             read_line_prompt("Jalankan perintah ini? (y/N): ")
                                                 .unwrap_or_default();
@@ -1201,7 +1259,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     true,
                 );
                 for (path, err) in &blocked {
-                    eprintln!("Usulan ditolak untuk '{path}': {err}");
+                    eprintln!(
+                        "Usulan ditolak untuk '{}': {err}",
+                        sanitize_terminal_text(path)
+                    );
                 }
                 let mut panel = ReviewPanelState::new(valid, blocked);
                 for item in &mut panel.items {
@@ -1215,7 +1276,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     }
                     println!(
                         "\n=== Diff: {} ===\n{}",
-                        item.proposal.relative_path,
+                        sanitize_terminal_text(&item.proposal.relative_path),
                         sanitize_terminal_text(&item.proposal.unified_diff)
                     );
                     let ans =
@@ -1234,7 +1295,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     info_println!("Tidak ada perubahan diterapkan.");
                 }
                 for (path, err) in report.failed_files() {
-                    eprintln!("Gagal menerapkan '{path}': {err}");
+                    eprintln!("Gagal menerapkan '{}': {err}", sanitize_terminal_text(path));
                 }
                 if let Some(sid) = existing_session_id {
                     let _ = store.record_diff_decisions(
@@ -1335,6 +1396,14 @@ mod tests {
             "AWS_PROFILE",
             "GITHUB_TOKEN",
             "FIGMA_API_KEY",
+            "KUBECONFIG",
+            "DOCKER_HOST",
+            "DOCKER_CONFIG",
+            "NPM_CONFIG_REGISTRY",
+            "MAVEN_OPTS",
+            "GRADLE_OPTS",
+            "CLOUDSDK_CORE_PROJECT",
+            "AZURE_TENANT_ID",
         ] {
             assert!(
                 is_blocked_project_env_key(key),

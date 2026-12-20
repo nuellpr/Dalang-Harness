@@ -82,12 +82,18 @@ impl AppState {
                         let mut policy = self.runner.policy.clone();
                         let mut snapshots = self.runner.last_snapshots.clone();
                         tokio::task::spawn_blocking(move || {
-                            let output = exec_readonly_tool_sync(
-                                &mut policy,
-                                &mut snapshots,
-                                &single.name,
-                                &single.arguments,
-                            );
+                            let output =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    exec_readonly_tool_sync(
+                                        &mut policy,
+                                        &mut snapshots,
+                                        &single.name,
+                                        &single.arguments,
+                                    )
+                                }))
+                                .unwrap_or_else(|_| {
+                                    "Error: tool gagal dijalankan (panic internal).".to_string()
+                                });
                             let _ = tx.send(ReadOnlyToolResult {
                                 gen_id: session_gen,
                                 items: vec![(single.id, single.name, output)],
@@ -109,34 +115,57 @@ impl AppState {
                         tokio::spawn(async move {
                             let mut handles = Vec::with_capacity(batch.len());
                             for item in batch {
+                                let fallback_id = item.id.clone();
+                                let fallback_name = item.name.clone();
                                 let mut p = base_policy.clone();
                                 let mut s = base_snapshots.clone();
-                                handles.push(tokio::task::spawn_blocking(move || {
-                                    let output = exec_readonly_tool_sync(
-                                        &mut p,
-                                        &mut s,
-                                        &item.name,
-                                        &item.arguments,
-                                    );
+                                let handle = tokio::task::spawn_blocking(move || {
+                                    let output = std::panic::catch_unwind(
+                                        std::panic::AssertUnwindSafe(|| {
+                                            exec_readonly_tool_sync(
+                                                &mut p,
+                                                &mut s,
+                                                &item.name,
+                                                &item.arguments,
+                                            )
+                                        }),
+                                    )
+                                    .unwrap_or_else(|_| {
+                                        "Error: tool gagal dijalankan (panic internal).".to_string()
+                                    });
                                     (item.id, item.name, output, p.granted_paths(), s)
-                                }));
+                                });
+                                handles.push((fallback_id, fallback_name, handle));
                             }
                             let mut items = Vec::with_capacity(handles.len());
                             let mut granted_paths = Vec::new();
                             let mut merged_snaps = base_snapshots;
-                            for h in handles {
-                                if let Ok((id, name, output, grants, snaps)) = h.await {
-                                    items.push((id, name, output));
-                                    granted_paths.extend(grants);
-                                    for sn in snaps {
-                                        if let Some(ex) = merged_snaps
-                                            .iter_mut()
-                                            .find(|e| e.relative_path == sn.relative_path)
-                                        {
-                                            *ex = sn;
-                                        } else {
-                                            merged_snaps.push(sn);
+                            for (fallback_id, fallback_name, h) in handles {
+                                match h.await {
+                                    Ok((id, name, output, grants, snaps)) => {
+                                        items.push((id, name, output));
+                                        granted_paths.extend(grants);
+                                        for sn in snaps {
+                                            if let Some(ex) = merged_snaps
+                                                .iter_mut()
+                                                .find(|e| e.relative_path == sn.relative_path)
+                                            {
+                                                *ex = sn;
+                                            } else {
+                                                merged_snaps.push(sn);
+                                            }
                                         }
+                                    }
+                                    Err(join_err) => {
+                                        // Never drop a tool result: the provider requires a
+                                        // tool_result for every tool_call in the assistant turn.
+                                        items.push((
+                                            fallback_id,
+                                            fallback_name,
+                                            format!(
+                                                "Error: tool gagal dijalankan (task error: {join_err})."
+                                            ),
+                                        ));
                                     }
                                 }
                             }
@@ -606,6 +635,13 @@ impl AppState {
                         "Tool MCP '{}.{}' gagal: {err}",
                         call_res.server_id, call_res.tool_name
                     );
+                    // Keep the legacy (non-native) MCP flow moving: let the model explain the
+                    // failure instead of stalling the turn silently.
+                    let followup = format!(
+                        "Tool MCP `{}.{}` gagal: {err}\nJelaskan error ini secara singkat ke pengguna.",
+                        call_res.server_id, call_res.tool_name
+                    );
+                    self.start_user_task(followup);
                 }
             }
         }

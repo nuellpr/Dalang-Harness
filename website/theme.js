@@ -58,7 +58,14 @@
   if (window.matchMedia) {
     var mq = window.matchMedia('(prefers-color-scheme: light)');
     var onChange = function (ev) {
-      if (!saved()) apply(ev.matches ? 'light' : 'dark');
+      if (!saved()) {
+        apply(ev.matches ? 'light' : 'dark');
+        try {
+          window.dispatchEvent(new CustomEvent('dalang:theme-changed', { detail: window.DalangTheme.get() }));
+        } catch (e) {
+          /* CustomEvent tidak didukung */
+        }
+      }
     };
     if (typeof mq.addEventListener === 'function') {
       mq.addEventListener('change', onChange);

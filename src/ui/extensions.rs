@@ -799,6 +799,10 @@ impl ExtensionsViewState {
                     self.notice = Some(msg.clone());
                     return ExtensionsAction::SyncPreamble(msg);
                 }
+                self.notice = Some(format!(
+                    "Skill '{}' dikelola oleh plugin — ubah statusnya lewat tab Plugins.",
+                    item.name
+                ));
                 ExtensionsAction::None
             }
         }
@@ -952,7 +956,14 @@ impl ExtensionsViewState {
                         self.modal = Some(modal);
                         return ExtensionsAction::None;
                     }
-                    let id = sanitize_skill_slug(name);
+                    // Prefix with `custom-` so a user-named server ("GitHub", etc.) can never
+                    // collide with or shadow a curated catalog id.
+                    let slug = sanitize_skill_slug(name);
+                    let id = if slug.is_empty() {
+                        String::new()
+                    } else {
+                        format!("custom-{slug}")
+                    };
                     if id.is_empty() || target.trim().is_empty() {
                         self.notice = Some("Nama dan URL/Command MCP wajib diisi.".into());
                         self.modal = Some(modal);

@@ -40,5 +40,5 @@ jobs:
       - name: Check frontend JS & shell scripts syntax
         if: runner.os == 'Linux'
         run: |
-          node --check website/app.js website/auth.js website/plugins.js
+          node --check website/app.js website/auth.js website/plugins.js website/site.js website/theme.js
           bash -n install.sh website/deploy-vps.sh

@@ -327,19 +327,23 @@ impl ConversationHistory {
         self.messages.len()
     }
 
-    /// Rough character footprint used for explicit context capacity guards.
+    /// Character footprint (Unicode scalar values, not UTF-8 bytes) used for context guards.
     pub fn estimated_chars(&self) -> usize {
         self.messages
             .iter()
             .map(|m| {
-                m.text.len()
+                m.text.chars().count()
                     + m.proposals
                         .iter()
-                        .map(|p| p.relative_path.len() + p.proposed_content.len())
+                        .map(|p| {
+                            p.relative_path.chars().count() + p.proposed_content.chars().count()
+                        })
                         .sum::<usize>()
                     + m.tool_calls
                         .iter()
-                        .map(|tc| tc.name.len() + tc.arguments.to_string().len())
+                        .map(|tc| {
+                            tc.name.chars().count() + tc.arguments.to_string().chars().count()
+                        })
                         .sum::<usize>()
             })
             .sum()
@@ -375,31 +379,42 @@ pub struct ProviderRequest {
 impl ProviderRequest {
     /// Total character footprint of system preamble, history, plus selected context files.
     pub fn estimated_chars(&self) -> usize {
-        let preamble_chars = self.system_preamble.as_ref().map_or(0, String::len);
+        let preamble_chars = self
+            .system_preamble
+            .as_ref()
+            .map_or(0, |s| s.chars().count());
         let history_chars: usize = self
             .history
             .iter()
             .map(|m| {
-                m.text.len()
+                m.text.chars().count()
                     + m.proposals
                         .iter()
-                        .map(|p| p.relative_path.len() + p.proposed_content.len())
+                        .map(|p| {
+                            p.relative_path.chars().count() + p.proposed_content.chars().count()
+                        })
                         .sum::<usize>()
                     + m.tool_calls
                         .iter()
-                        .map(|tc| tc.name.len() + tc.arguments.to_string().len())
+                        .map(|tc| {
+                            tc.name.chars().count() + tc.arguments.to_string().chars().count()
+                        })
                         .sum::<usize>()
             })
             .sum();
         let file_chars: usize = self
             .context_files
             .iter()
-            .map(|f| f.relative_path.len() + f.content.len())
+            .map(|f| f.relative_path.chars().count() + f.content.chars().count())
             .sum();
         let tool_chars: usize = self
             .tools
             .iter()
-            .map(|t| t.name.len() + t.description.len() + t.parameters.to_string().len())
+            .map(|t| {
+                t.name.chars().count()
+                    + t.description.chars().count()
+                    + t.parameters.to_string().chars().count()
+            })
             .sum();
         preamble_chars + history_chars + file_chars + tool_chars
     }

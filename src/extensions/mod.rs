@@ -527,7 +527,9 @@ impl ExtensionManager {
     pub fn toggle_skill(&mut self, skill_id: &str) -> Option<bool> {
         let skill = self.skills.iter().find(|s| s.id == skill_id)?;
         if matches!(skill.origin, SkillOrigin::Plugin(_)) {
-            return Some(true);
+            // Plugin-managed skills are toggled through their plugin; report "not toggleable"
+            // instead of pretending the skill was enabled.
+            return None;
         }
         let now = if self.enabled_skills.contains(skill_id) {
             self.enabled_skills.remove(skill_id);
@@ -863,7 +865,12 @@ pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::
     for line in existing.lines() {
         let trimmed = line.trim();
         if let Some((k, _)) = trimmed.split_once('=') {
-            if k.trim() == key {
+            let raw_key = k.trim();
+            let existing_key = raw_key
+                .strip_prefix("export ")
+                .map(str::trim)
+                .unwrap_or(raw_key);
+            if existing_key == key {
                 lines.push(format!("{key}={value}"));
                 replaced = true;
                 continue;
@@ -1291,8 +1298,24 @@ pub async fn sync_plugins_from_web(
                 .filter(|s| !s.is_empty())
             {
                 if (item.kind == "mcp" || item.kind == "plugin") && is_safe_web_url(ep) {
-                    if mgr.is_mcp_installed(&item.id) {
+                    let raw_id = item.id.trim();
+                    let valid_id = !raw_id.is_empty()
+                        && raw_id.len() <= 64
+                        && raw_id
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+                    if !valid_id {
                         summary.skipped.push(item.id);
+                        continue;
+                    }
+                    let mut clean_id = raw_id.to_string();
+                    if market_mcps.iter().any(|e| e.id == clean_id)
+                        || mgr.plugins.iter().any(|p| p.manifest.id == clean_id)
+                    {
+                        clean_id = format!("custom-{clean_id}");
+                    }
+                    if mgr.is_mcp_installed(&clean_id) {
+                        summary.skipped.push(clean_id);
                     } else {
                         // Security: never inherit `oauth_provider` from the web export payload and
                         // never auto-enable third-party endpoints. A synced personal MCP stays
@@ -1300,8 +1323,8 @@ pub async fn sync_plugins_from_web(
                         // OAuth binding so stored provider tokens can never be attached to it.
                         mgr.add_custom_mcp(
                             McpServerConfig {
-                                id: item.id.clone(),
-                                name: item.name.unwrap_or_else(|| item.id.clone()),
+                                id: clean_id.clone(),
+                                name: item.name.unwrap_or_else(|| clean_id.clone()),
                                 description: item.summary.unwrap_or_default(),
                                 transport: mcp::McpTransport::Http {
                                     url: ep.to_string(),
@@ -1314,7 +1337,7 @@ pub async fn sync_plugins_from_web(
                             },
                             &[],
                         );
-                        summary.installed_mcps.push(item.id);
+                        summary.installed_mcps.push(clean_id);
                     }
                     continue;
                 } else if item.kind == "skill" {
