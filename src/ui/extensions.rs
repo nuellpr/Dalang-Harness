@@ -773,7 +773,7 @@ impl ExtensionsViewState {
                     match mgr.install_starter_skill(&item.id) {
                         Ok(true) => {
                             let msg = format!(
-                                "Starter skill '{}' terpasang ke ~/.dalang/skills/ & aktif.",
+                                "Starter skill '{}' terpasang ke ~/.harness/skills/ & aktif.",
                                 item.name
                             );
                             self.notice = Some(msg.clone());
@@ -892,7 +892,7 @@ impl ExtensionsViewState {
                         let installed_name = entry.name.clone();
                         let srv = mgr.install_mcp_from_market(entry, collected).clone();
                         let msg = format!(
-                            "MCP '{}' terpasang (kredensial disimpan di ~/.dalang/.env). Memindai tool...",
+                            "MCP '{}' terpasang (kredensial disimpan di ~/.harness/.env). Memindai tool...",
                             installed_name
                         );
                         self.notice = Some(msg);
@@ -1086,7 +1086,7 @@ impl ExtensionsViewState {
                     match mgr.create_skill(slug, description, instructions) {
                         Ok(()) => {
                             let msg = format!(
-                                "Skill '{}' dibuat di ~/.dalang/skills/ & aktif.",
+                                "Skill '{}' dibuat di ~/.harness/skills/ & aktif.",
                                 slug.trim()
                             );
                             self.notice = Some(msg.clone());
@@ -1164,7 +1164,7 @@ pub fn render_extensions_panel(
         Block::default()
             .borders(Borders::ALL)
             .border_style(Style::default().fg(SLATE_BASE))
-            .title("Ekstensi Dalang (←/→ atau Tab ganti tab · Esc kembali)"),
+            .title("Ekstensi Harness (←/→ atau Tab ganti tab · Esc kembali)"),
     );
     frame.render_widget(tab_bar, rows[0]);
 
@@ -1304,7 +1304,7 @@ pub fn render_extensions_panel(
                         )));
                     } else {
                         lines.push(Line::from(Span::styled(
-                            "Env yang dibutuhkan (tersimpan di ~/.dalang/.env):",
+                            "Env yang dibutuhkan (tersimpan di ~/.harness/.env):",
                             Style::default().fg(SLATE_LIGHT),
                         )));
                         for var in &e.required_env {
@@ -1678,7 +1678,7 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
                         Style::default().fg(SLATE_LIGHT),
                     )),
                     Line::from(Span::styled(
-                        "  Nilai akan disimpan HANYA di ~/.dalang/.env (tidak pernah di DB proyek/mcp.json).",
+                        "  Nilai akan disimpan HANYA di ~/.harness/.env (tidak pernah di DB proyek/mcp.json).",
                         Style::default().fg(SLATE_BASE),
                     )),
                     Line::from(""),
@@ -1750,7 +1750,7 @@ fn render_modal(frame: &mut Frame, area: Rect, modal: &ExtensionsModal, notice: 
                 ])
             };
             (
-                "Buat Skill Baru (~/.dalang/skills/<slug>/SKILL.md)".to_string(),
+                "Buat Skill Baru (~/.harness/skills/<slug>/SKILL.md)".to_string(),
                 vec![
                     f(0, "Slug", slug),
                     f(1, "Deskripsi", description),

@@ -1,10 +1,14 @@
 pub mod activity;
+pub mod auth_cli;
+pub mod brand;
 pub mod change;
 pub mod context;
 pub mod doctor;
 pub mod extensions;
+pub mod gui;
 pub mod provider;
 pub mod session;
+pub mod settings;
 pub mod tools;
 pub mod ui;
 pub mod usage;

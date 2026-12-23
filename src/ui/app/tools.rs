@@ -23,6 +23,8 @@ impl AppState {
                     self.active_tool_calls
                         .push((tc.id.clone(), tc.name.clone()));
                     self.mcp_call_running = true;
+                    self.activity_detail = Some(format!("{server_id}.{orig_tool}"));
+                    self.activity_started = Some(std::time::Instant::now());
                     self.status_notice =
                         format!("Menjalankan tool MCP '{server_id}.{orig_tool}' (YOLO)...");
                     self.monitor
@@ -109,6 +111,8 @@ impl AppState {
                         EventLevel::Info,
                         format!("Tool dimulai: {batch_label}"),
                     );
+                    self.activity_detail = Some(batch_label.clone());
+                    self.activity_started = Some(std::time::Instant::now());
                     if batch.len() == 1 {
                         let single = batch.remove(0);
                         self.active_tool_calls
@@ -301,24 +305,49 @@ impl AppState {
                     }
                 }
                 ToolKind::Shell => {
-                    let cmd = tc
-                        .arguments
-                        .get("command")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
+                    let tool_name = tc.name.clone();
+                    let is_stop = tool_name == "stop_background_command";
+                    let job_id = if is_stop {
+                        tc.arguments
+                            .get("job_id")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                    } else {
+                        None
+                    };
+                    let cmd = if is_stop {
+                        format!(
+                            "stop_background_command({})",
+                            job_id.clone().unwrap_or_default()
+                        )
+                    } else {
+                        tc.arguments
+                            .get("command")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string()
+                    };
                     let timeout_secs = tc.arguments.get("timeout_secs").and_then(|v| v.as_u64());
-                    if cmd.is_empty() {
+                    let missing_job = is_stop && job_id.as_deref().unwrap_or("").is_empty();
+                    if cmd.is_empty() || missing_job {
                         self.runner
                             .history
                             .push(crate::provider::Message::tool_result(
                                 tc.id,
                                 tc.name,
-                                "Error: argumen 'command' wajib diisi.",
+                                if missing_job {
+                                    "Error: argumen 'job_id' wajib diisi."
+                                } else {
+                                    "Error: argumen 'command' wajib diisi."
+                                },
                             ));
                     } else {
-                        let verdict = assess_shell_command(&cmd);
+                        let verdict = if is_stop {
+                            CommandSafetyVerdict::Allow
+                        } else {
+                            assess_shell_command(&cmd)
+                        };
                         if let CommandSafetyVerdict::Block(reason) = &verdict {
                             self.status_notice = format!("Perintah shell diblokir: {reason}");
                             self.runner.history.push(crate::provider::Message::tool_result(
@@ -350,20 +379,28 @@ impl AppState {
                             self.approval_armed_at = Some(std::time::Instant::now());
                             self.pending_tool_approval = Some(PendingToolApproval::Shell {
                                 tool_call_id: tc.id,
+                                tool_name,
                                 command: cmd,
                                 timeout_secs,
+                                job_id,
                             });
                             return;
                         } else if self.auto_approve_all {
                             self.active_tool_calls
-                                .push((tc.id.clone(), "run_command".to_string()));
+                                .push((tc.id.clone(), tool_name.clone()));
                             self.shell_call_running = true;
-                            self.status_notice = format!("Menjalankan shell (YOLO): {cmd}");
+                            self.activity_detail = Some(cmd.clone());
+                            self.activity_started = Some(std::time::Instant::now());
+                            self.status_notice = if is_stop {
+                                format!("Menghentikan job latar belakang (YOLO): {cmd}")
+                            } else {
+                                format!("Menjalankan shell (YOLO): {cmd}")
+                            };
                             self.monitor
-                                .record_tool_start(&format!("run_command({cmd})"));
+                                .record_tool_start(&format!("{tool_name}({cmd})"));
                             self.monitor.set_main(
                                 AgentState::Tool,
-                                format!("Menjalankan shell (YOLO): {cmd}"),
+                                format!("Menjalankan {tool_name}: {cmd}"),
                             );
                             self.monitor_event(
                                 "main",
@@ -375,22 +412,29 @@ impl AppState {
                             let session_gen = self.session_gen;
                             let tool_call_id = tc.id;
                             let args = tc.arguments;
+                            let exec_name = tool_name.clone();
                             tokio::spawn(async move {
-                                let output = exec_run_command(&root, &args).await;
+                                let output = exec_shell_tool(&exec_name, &root, &args).await;
                                 let _ = tx.send(ShellCallResult {
                                     gen_id: session_gen,
                                     tool_call_id,
+                                    tool_name: exec_name,
                                     output,
                                 });
                             });
                             return;
                         } else {
-                            self.status_notice =
+                            self.status_notice = if is_stop {
+                                format!(
+                                    "Perlu persetujuan menghentikan job latar belakang {cmd} ([y] jalankan, [n] tolak)"
+                                )
+                            } else {
                                 "Perlu persetujuan menjalankan perintah shell ([y] jalankan, [n] tolak)"
-                                    .into();
+                                    .into()
+                            };
                             self.monitor.set_main(
                                 AgentState::WaitingApproval,
-                                format!("Menunggu persetujuan perintah shell: {cmd}"),
+                                format!("Menunggu persetujuan {tool_name}: {cmd}"),
                             );
                             self.monitor_event(
                                 "main",
@@ -401,8 +445,10 @@ impl AppState {
                             self.approval_armed_at = Some(std::time::Instant::now());
                             self.pending_tool_approval = Some(PendingToolApproval::Shell {
                                 tool_call_id: tc.id,
+                                tool_name,
                                 command: cmd,
                                 timeout_secs,
+                                job_id,
                             });
                             return;
                         }
@@ -465,11 +511,16 @@ impl AppState {
                         .push((tool_call_id.clone(), tool_name.clone()));
                     self.monitor
                         .record_tool_start(&format!("delegate_task({})", args.label));
+                    let sub_limit_label = if args.max_steps > 0 {
+                        format!("maks {} langkah", args.max_steps)
+                    } else {
+                        "tanpa batas langkah".to_string()
+                    };
                     self.monitor.set_main(
                         AgentState::Working,
                         format!(
-                            "Menunggu subagent '{agent_id}' ({}) — maks {} langkah",
-                            args.label, args.max_steps
+                            "Menunggu subagent '{agent_id}' ({}) — {sub_limit_label}",
+                            args.label
                         ),
                     );
                     self.monitor_event(
@@ -484,8 +535,8 @@ impl AppState {
                         handle,
                     });
                     self.status_notice = format!(
-                        "▸ Subagent '{agent_id}' ({}) berjalan (maks {} langkah)...",
-                        args.label, args.max_steps
+                        "▸ Subagent '{agent_id}' ({}) berjalan ({sub_limit_label})...",
+                        args.label
                     );
                     let policy = self.runner.policy.clone();
                     let model = self.runner.active_model.clone();
@@ -541,25 +592,26 @@ impl AppState {
             }
         }
 
-        // Queue drained: continue agent loop or prompt user to continue at step limit.
-        let step_limit = if self.auto_approve_all {
-            MAX_YOLO_STEPS
+        // Queue drained: continue agent loop. OpenCode parity: unlimited steps by default;
+        // only prompt when an explicit HARNESS_MAX_STEPS override is configured.
+        if let Some(step_limit) = agent_step_limit() {
+            if self.agent_step_count < step_limit {
+                self.agent_step_count += 1;
+                self.dispatch_agent_step();
+            } else {
+                let _ = self.store.save_session(&self.runner, self.session_id);
+                self.pending_continue_steps = true;
+                self.status_notice = format!(
+                    "Batas {step_limit} langkah tool tercapai — tekan [y] lanjut {step_limit} langkah lagi atau [n] berhenti."
+                );
+                self.monitor.set_main(
+                    AgentState::WaitingApproval,
+                    format!("Batas {step_limit} langkah — menunggu [y] lanjut / [n] berhenti"),
+                );
+            }
         } else {
-            MAX_AGENT_STEPS
-        };
-        if self.agent_step_count < step_limit {
             self.agent_step_count += 1;
             self.dispatch_agent_step();
-        } else {
-            let _ = self.store.save_session(&self.runner, self.session_id);
-            self.pending_continue_steps = true;
-            self.status_notice = format!(
-                "Batas {step_limit} langkah tool tercapai — tekan [y] lanjut {step_limit} langkah lagi atau [n] berhenti."
-            );
-            self.monitor.set_main(
-                AgentState::WaitingApproval,
-                format!("Batas {step_limit} langkah — menunggu [y] lanjut / [n] berhenti"),
-            );
         }
     }
 
@@ -839,6 +891,8 @@ impl AppState {
                 .readonly_tool_running
                 .take()
                 .unwrap_or_else(|| "tool".into());
+            self.activity_detail = None;
+            self.activity_started = None;
             for rel in res.granted_paths {
                 let _ = self.runner.policy.grant_file(Path::new(&rel));
             }
@@ -878,15 +932,17 @@ impl AppState {
                 continue;
             }
             self.shell_call_running = false;
+            self.activity_detail = None;
+            self.activity_started = None;
             self.active_tool_calls
                 .retain(|(id, _)| id != &sh_res.tool_call_id);
             let ok = !sh_res.output.trim_start().starts_with("Error");
-            self.monitor.record_tool_end("run_command", ok);
+            self.monitor.record_tool_end(&sh_res.tool_name, ok);
             self.runner
                 .history
                 .push(crate::provider::Message::tool_result(
                     sh_res.tool_call_id,
-                    "run_command",
+                    sh_res.tool_name,
                     sh_res.output,
                 ));
             self.process_next_queued_tool();
@@ -898,6 +954,16 @@ impl AppState {
                 continue;
             }
             self.mcp_call_running = false;
+            self.activity_detail = None;
+            self.activity_started = None;
+            let usage_ok = call_res.result.is_ok();
+            self.mcp_usage
+                .entry(crate::ui::mcp_inspect::usage_key(
+                    &call_res.server_id,
+                    &call_res.tool_name,
+                ))
+                .or_default()
+                .record(usage_ok);
             if let Some((tc_id, tc_name)) = call_res.native_tool_call {
                 self.active_tool_calls.retain(|(id, _)| id != &tc_id);
                 let content = match call_res.result {
@@ -908,7 +974,7 @@ impl AppState {
                             &format!("mcp {}.{}", call_res.server_id, call_res.tool_name),
                             true,
                         );
-                        output.chars().take(6000).collect()
+                        crate::tools::finalize_mcp_output(output)
                     }
                     Err(err) => {
                         self.status_notice = format!(
@@ -932,7 +998,7 @@ impl AppState {
             }
             match call_res.result {
                 Ok(output) => {
-                    let snippet: String = output.chars().take(6000).collect();
+                    let snippet: String = crate::tools::finalize_mcp_output(output);
                     let followup = format!(
                         "Hasil eksekusi tool MCP `{}.{}` (disetujui pengguna):\n```\n{}\n```\nLanjutkan jawaban berdasarkan hasil di atas.",
                         call_res.server_id, call_res.tool_name, snippet
@@ -1125,6 +1191,9 @@ impl AppState {
                             if let Some(srv) = active_srv {
                                 if self.auto_approve_all {
                                     self.mcp_call_running = true;
+                                    self.activity_detail =
+                                        Some(format!("{}.{}", req.server_id, req.tool_name));
+                                    self.activity_started = Some(std::time::Instant::now());
                                     self.status_notice = format!(
                                         "Menjalankan tool MCP '{}.{}' (YOLO)...",
                                         req.server_id, req.tool_name

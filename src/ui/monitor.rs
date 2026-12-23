@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::ui::icons::WorkStage;
 use crate::ui::logo::{FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
 use crate::ui::SPINNER_FRAMES;
 
@@ -158,7 +159,7 @@ impl MonitorState {
     pub fn new(model: &str) -> Self {
         let main = AgentCard {
             id: "main".into(),
-            name: "Dalang".into(),
+            name: "Harness".into(),
             role: "Main agent".into(),
             kind: AgentKind::Main,
             state: AgentState::Idle,
@@ -363,9 +364,27 @@ impl MonitorState {
 fn status_glyph(state: AgentState, tick: usize) -> &'static str {
     match state {
         AgentState::Idle => "○",
-        AgentState::Working | AgentState::Streaming | AgentState::Tool => {
-            SPINNER_FRAMES[tick % SPINNER_FRAMES.len()]
-        }
+        AgentState::Working => match tick % 8 {
+            0 => "✢",
+            1 => "✳",
+            2 => "✶",
+            3 => "✻",
+            4 => "✽",
+            5 => "✻",
+            6 => "✶",
+            _ => "✳",
+        },
+        AgentState::Streaming => match tick % 8 {
+            0 => "✢",
+            1 => "✳",
+            2 => "✶",
+            3 => "✻",
+            4 => "✽",
+            5 => "✻",
+            6 => "✶",
+            _ => "✳",
+        },
+        AgentState::Tool => WorkStage::Running.glyph(),
         AgentState::WaitingApproval => "⏸",
         AgentState::Done => "✓",
         AgentState::Failed => "✗",

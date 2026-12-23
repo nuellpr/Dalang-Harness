@@ -1,4 +1,4 @@
-# Kebijakan Keamanan — Dalang Harness
+# Kebijakan Keamanan — Harness
 
 ## Melaporkan Kerentanan
 
@@ -19,14 +19,14 @@ Mohon beri waktu wajar sebelum melakukan pengungkapan publik.
 ## Model Keamanan (Ringkas)
 
 - **Batas workspace**: semua akses file dibatasi ke root proyek hasil kanonisasi; symlink keluar root,
-  `.git/`, `.dalang/`, dan `.env*` ditolak. Bukan sandbox OS — jalankan di direktori yang Anda percaya.
+  `.git/`, `.harness/`, dan `.env*` ditolak. Bukan sandbox OS — jalankan di direktori yang Anda percaya.
 - **Persetujuan manusia**: `edit_file`/`write_file` diverifikasi SHA-256 dan ditampilkan sebagai diff;
   `run_command` memakai guard dua tahap. Mode `--yolo`/`/yolo` mengotomatiskan persetujuan; perintah
   berisiko tinggi tetap meminta konfirmasi. Guard shell berbasis denylist adalah pertahanan berlapis,
   bukan jaminan.
-- **Rahasia**: API key provider disimpan di `~/.dalang/.env` (Unix `0600`); token OAuth dan sesi web
+- **Rahasia**: API key provider disimpan di `~/.harness/.env` (Unix `0600`); token OAuth dan sesi web
   memakai Windows DPAPI di Windows dan file `0600` di Unix. Rahasia di-scrub dari proses anak.
-  `.dalang/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi.
+  `.harness/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi.
 - **Gerbang login web**: login Google ke `dalangharness.web.id` adalah mekanisme onboarding/revokasi
   sesi, bukan batas keamanan kriptografis (file sesi lokal dapat dimodifikasi oleh pemilik akun OS).
 - **Tautan akun Google (W-9)**: login Google dengan email yang sudah terdaftar otomatis menautkan
@@ -34,7 +34,7 @@ Mohon beri waktu wajar sebelum melakukan pengungkapan publik.
   belum ada tombol putus tautan mandiri — hubungi pemelihara bila perlu memutusnya.
 - **Web API**: cookie sesi `HttpOnly` + `SameSite=Lax` (+ `Secure` di HTTPS), cek Origin untuk request
   ber-cookie, OTP 6 digit dengan lockout 5x/24 jam, scrypt berbatas konkurensi, rate limit per IP.
-  Produksi: set `DALANG_OTP_PEPPER` di `/etc/dalang-web/api.env` dan sajikan hanya melalui HTTPS.
+  Produksi: set `HARNESS_OTP_PEPPER` di `/etc/harness-web/api.env` dan sajikan hanya melalui HTTPS.
 - **Konten tidak tepercaya**: instruksi repo (`AGENTS.md`, `CLAUDE.md`, `DALANG.md`) dan output model
   diperlakukan sebagai data tidak tepercaya; escape terminal disaring sebelum dicetak.
 

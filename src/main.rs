@@ -2,38 +2,39 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use clap::Parser;
-use dalang::activity::{ProgressEmitter, Timings};
-use dalang::change::apply::apply_reviewed_changes;
-use dalang::change::proposal::validate_batch_with_options;
-use dalang::context::policy::ContextPolicy;
-use dalang::extensions::mcp::call_mcp_tool;
-use dalang::extensions::ExtensionManager;
-use dalang::provider::registry::ProviderRegistry;
-use dalang::provider::{Message, ModelRef, ReasoningEffort};
-use dalang::session::restore::SessionStore;
-use dalang::session::run::{cancel_pair, SessionRunner};
-use dalang::session::subagent::{
+use harness::activity::{ProgressEmitter, Timings};
+use harness::change::apply::apply_reviewed_changes;
+use harness::change::proposal::validate_batch_with_options;
+use harness::context::policy::ContextPolicy;
+use harness::extensions::mcp::call_mcp_tool;
+use harness::extensions::ExtensionManager;
+use harness::provider::registry::ProviderRegistry;
+use harness::provider::{Message, ModelRef, ReasoningEffort};
+use harness::session::restore::SessionStore;
+use harness::session::run::{cancel_pair, SessionRunner};
+use harness::session::subagent::{
     parse_delegate_task_args, run_readonly_subagent, SubagentProgress, SubagentProgressFn,
 };
-use dalang::session::switch::{apply_model_switch, prepare_model_switch};
-use dalang::tools::{
+use harness::session::switch::{apply_model_switch, prepare_model_switch};
+use harness::tools::{
     assess_shell_command, build_agent_system_prompt_for_mode, builtin_tool_definitions_for_mode,
     classify_tool, exec_git_diff, exec_git_status, exec_list_files, exec_read_file,
-    exec_run_command, exec_search_files, prepare_edit_file, prepare_write_file,
-    resolve_at_file_mentions, AgentMode, CommandSafetyVerdict, ToolKind,
+    exec_search_files, exec_shell_tool, finalize_mcp_output, finalize_tool_output,
+    prepare_edit_file, prepare_write_file, resolve_at_file_mentions, AgentMode,
+    CommandSafetyVerdict, ToolKind,
 };
-use dalang::ui::app::run_interactive_tui;
-use dalang::ui::budget::evaluate_budget_view;
-use dalang::ui::review::{ReviewDecision, ReviewPanelState};
-use dalang::usage::meter::{PricingTable, UsageMeter};
-use dalang::{display_root, resolve_project_root, sanitize_terminal_text};
+use harness::ui::app::run_interactive_tui;
+use harness::ui::budget::evaluate_budget_view;
+use harness::ui::review::{ReviewDecision, ReviewPanelState};
+use harness::usage::meter::{PricingTable, UsageMeter};
+use harness::{display_root, resolve_project_root, sanitize_terminal_text};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "dalang",
+    name = "harness",
     version,
-    about = "Satu Dalang, semua model — jalankan tugas AI di folder proyek aktif",
-    before_help = dalang::ui::logo::CLI_LOGO
+    about = "Harness — satu harness, semua model: jalankan tugas AI di folder proyek aktif",
+    before_help = harness::ui::logo::CLI_LOGO
 )]
 pub struct Cli {
     /// Tugas yang ingin dikerjakan AI pada proyek di direktori aktif
@@ -67,7 +68,7 @@ pub struct Cli {
     #[arg(short = 'p', long = "print")]
     pub print_mode: bool,
 
-    /// Lokasi database lokal SQLite (default: .dalang/state.db di root proyek)
+    /// Lokasi database lokal SQLite (default: .harness/state.db di root proyek; fallback .dalang/state.db)
     #[arg(long)]
     pub db: Option<PathBuf>,
 
@@ -91,24 +92,24 @@ pub struct Cli {
     #[arg(long = "plan")]
     pub plan_mode: bool,
 
-    /// Simpan token login dari website Dalang (https://dalangharness.web.id/plugins -> Ekspor Config)
+    /// Simpan token login dari website Harness (https://dalangharness.web.id/plugins -> Ekspor Config)
     #[arg(long = "login-web")]
     pub login_web: bool,
 
-    /// Token sesi CLI dari website Dalang untuk --login-web (atau env DALANG_WEB_TOKEN;
+    /// Token sesi CLI dari website Harness untuk --login-web (atau env HARNESS_WEB_TOKEN / DALANG_WEB_TOKEN;
     /// lebih aman karena tidak muncul di daftar proses maupun riwayat shell)
-    #[arg(long = "web-token", env = "DALANG_WEB_TOKEN", hide_env_values = true)]
+    #[arg(long = "web-token", env = "HARNESS_WEB_TOKEN", hide_env_values = true)]
     pub web_token: Option<String>,
 
-    /// URL server website Dalang (default: https://dalangharness.web.id)
+    /// URL server website Harness (default: https://dalangharness.web.id)
     #[arg(long = "web-url", default_value = "https://dalangharness.web.id")]
     pub web_url: String,
 
-    /// Sinkronkan plugin & MCP aktif dari akun website Dalang ke CLI lokal
+    /// Sinkronkan plugin & MCP aktif dari akun website Harness ke CLI lokal
     #[arg(long = "sync-plugins")]
     pub sync_plugins: bool,
 
-    /// Hapus sesi login website Dalang lokal (~/.dalang/web_sync.json)
+    /// Hapus sesi login website Harness lokal (~/.harness/web_sync.json)
     #[arg(long = "logout-web")]
     pub logout_web: bool,
 
@@ -120,11 +121,15 @@ pub struct Cli {
     #[arg(long = "list-tools")]
     pub list_tools: bool,
 
+    /// Inspeksi server MCP aktif: transport, env/OAuth, tools, dan konteks yang disuntikkan
+    #[arg(long = "inspect-mcp")]
+    pub inspect_mcp: bool,
+
     /// Ekspor sesi tersimpan (terbaru, atau --session-id) ke bundel JSON lalu keluar
     #[arg(long = "export-session", value_name = "FILE")]
     pub export_session: Option<PathBuf>,
 
-    /// Impor bundel sesi JSON sebagai sesi baru lalu keluar (lanjutkan dengan `dalang -c`)
+    /// Impor bundel sesi JSON sebagai sesi baru lalu keluar (lanjutkan dengan `harness -c`)
     #[arg(long = "import-session", value_name = "FILE")]
     pub import_session: Option<PathBuf>,
 
@@ -136,11 +141,11 @@ pub struct Cli {
     #[arg(long = "output-format", value_enum, default_value_t = OutputFormat::Text)]
     pub output_format: OutputFormat,
 
-    /// Tulis event progres JSON Lines ke stderr ({"dalang_progress":{...}})
+    /// Tulis event progres JSON Lines ke stderr ({"harness_progress":{...}})
     #[arg(long = "progress")]
     pub progress: bool,
 
-    /// Tulis ringkasan timing JSON ke stderr di akhir eksekusi ({"dalang_timings":{...}})
+    /// Tulis ringkasan timing JSON ke stderr di akhir eksekusi ({"harness_timings":{...}})
     #[arg(long = "timings")]
     pub timings: bool,
 }
@@ -170,6 +175,7 @@ fn is_blocked_project_env_key(key: &str) -> bool {
         || upper.contains("PASSWD")
         || upper.contains("CREDENTIAL")
         || upper.ends_with("_CLIENT_ID")
+        || upper.starts_with("HARNESS_")
         || upper.starts_with("DALANG_")
         || upper.starts_with("GIT_")
         || upper.starts_with("LD_")
@@ -290,11 +296,18 @@ fn load_dotenv_file(path: &std::path::Path, filter_sensitive_keys: bool) {
     }
 }
 
-fn load_dotenv_if_present(root: &std::path::Path) {
-    // Load user-owned global ~/.dalang/.env FIRST, then project .env with blocklist.
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        load_dotenv_file(&PathBuf::from(home).join(".dalang").join(".env"), false);
+fn load_global_dotenv() {
+    // User-owned global ~/.harness/.env first, then legacy ~/.dalang/.env (first value wins).
+    if let Some(dir) = harness::brand::config_dir() {
+        load_dotenv_file(&dir.join(".env"), false);
     }
+    if let Some(legacy) = harness::brand::legacy_config_dir() {
+        load_dotenv_file(&legacy.join(".env"), false);
+    }
+}
+
+fn load_dotenv_if_present(root: &std::path::Path) {
+    load_global_dotenv();
     load_dotenv_file(&root.join(".env"), true);
 }
 
@@ -305,7 +318,28 @@ fn build_pricing(registry: &ProviderRegistry) -> PricingTable {
 }
 
 fn main() {
-    let cli = Cli::parse();
+    harness::brand::mark_process_start();
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|a| a == "auth" || a == "login")
+    {
+        // `harness auth ...` needs stored keys from the global .env files immediately.
+        load_global_dotenv();
+        if let Some(code) = harness::auth_cli::maybe_run_from_env() {
+            std::process::exit(code);
+        }
+    }
+    if std::env::args().nth(1).as_deref() == Some("gui") {
+        load_global_dotenv();
+        if let Some(code) = harness::gui::maybe_run_from_env() {
+            std::process::exit(code);
+        }
+    }
+    let mut cli = Cli::parse();
+    harness::brand::startup_trace("cli parsed");
+    if cli.web_token.is_none() {
+        cli.web_token = harness::brand::env_var("HARNESS_WEB_TOKEN");
+    }
 
     if let Some(usd) = cli.budget_usd {
         if !usd.is_finite() || usd <= 0.0 {
@@ -343,71 +377,251 @@ fn main() {
     rt.block_on(async_main(cli, root));
 }
 
-async fn ensure_google_web_login(cli: &Cli) -> Result<(), String> {
-    let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
-        return Err("Direktori konfigurasi ~/.dalang tidak ditemukan.".into());
-    };
-    if let Some(mut cfg) = dalang::extensions::load_web_sync_config(&cfg_dir) {
-        if cfg.google_linked {
-            // Revalidate the cached session with the server so revoked/logged-out tokens stop
-            // working; fall back to the cached session only when the server is unreachable.
-            match dalang::extensions::check_web_login(&cfg.base_url, &cfg.token).await {
-                dalang::extensions::WebLoginCheck::Valid(info) if info.google_linked => {
-                    return Ok(());
-                }
-                dalang::extensions::WebLoginCheck::Valid(_) => {
-                    let _ = dalang::extensions::remove_web_sync_config(&cfg_dir);
-                }
-                dalang::extensions::WebLoginCheck::Rejected(reason) => {
-                    eprintln!("Sesi login web tidak lagi valid ({reason}). Silakan login ulang.");
-                    let _ = dalang::extensions::remove_web_sync_config(&cfg_dir);
-                }
-                dalang::extensions::WebLoginCheck::Unreachable(_) => {
-                    // Offline grace: server unreachable, keep using cached Google-linked session.
-                    return Ok(());
-                }
-            }
-        } else if let Ok(info) =
-            dalang::extensions::verify_web_login_details(&cfg.base_url, &cfg.token).await
-        {
-            if info.google_linked {
-                cfg.google_linked = true;
-                cfg.email = Some(info.email);
-                let _ = dalang::extensions::save_web_sync_config(&cfg_dir, &cfg);
-                return Ok(());
-            }
+fn activity_truncate(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn count_diff_stats(unified_diff: &str) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut removed = 0usize;
+    for line in unified_diff.lines() {
+        if line.starts_with("+++") || line.starts_with("---") {
+            continue;
+        }
+        if line.starts_with('+') {
+            added += 1;
+        } else if line.starts_with('-') {
+            removed += 1;
         }
     }
-    if cli.print_mode {
-        return Err(
-            "Masuk pertama kali ke Dalang Harness wajib login menggunakan akun Google yang terkait dengan website. Jalankan `dalang --login-web` terlebih dahulu."
-                .into(),
-        );
+    (added, removed)
+}
+
+/// Builds structured activity details for a tool call start (shown in the GUI timeline).
+fn tool_start_details(name: &str, args: &serde_json::Value) -> serde_json::Value {
+    let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("");
+    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let job_id = args.get("job_id").and_then(|v| v.as_str()).unwrap_or("");
+    let is_bg_cmd = name == "run_command"
+        && (args
+            .get("background")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || harness::tools::background::is_long_running_server_command(command));
+    let kind = match name {
+        "read_file" => "read",
+        "list_files" => "list",
+        "search_files" => "search",
+        "edit_file" => "edit",
+        "write_file" => "write",
+        "run_command" => {
+            if is_bg_cmd {
+                "background"
+            } else {
+                "command"
+            }
+        }
+        "stop_background_command" | "check_background_command" | "list_background_commands" => {
+            "background"
+        }
+        "delegate_task" => "agent",
+        "git_status" | "git_diff" => "git",
+        other if other.starts_with("mcp__") => "mcp",
+        _ => "tool",
+    };
+    let title = match name {
+        "read_file" => format!("Membaca {path}"),
+        "list_files" => {
+            if path.is_empty() {
+                "Melihat daftar file".to_string()
+            } else {
+                format!("Melihat daftar file: {path}")
+            }
+        }
+        "search_files" => format!("Mencari \"{query}\""),
+        "edit_file" => format!("Ubah: {path}"),
+        "write_file" => format!("Buat/Tulis: {path}"),
+        "run_command" => {
+            if is_bg_cmd {
+                format!("Menjalankan di latar belakang: {command}")
+            } else {
+                format!("Menjalankan perintah: {command}")
+            }
+        }
+        "stop_background_command" => format!("Menghentikan job {job_id}"),
+        "check_background_command" => format!("Cek output job {job_id}"),
+        "list_background_commands" => "Melihat daftar background job".to_string(),
+        "delegate_task" => {
+            let label = args
+                .get("label")
+                .and_then(|v| v.as_str())
+                .unwrap_or("riset");
+            format!("Subagent: {label}")
+        }
+        "git_status" => "Memeriksa status Git".to_string(),
+        "git_diff" => "Melihat diff Git".to_string(),
+        other if other.starts_with("mcp__") => {
+            format!(
+                "MCP: {}",
+                other.trim_start_matches("mcp__").replace("__", ".")
+            )
+        }
+        other => format!("Menjalankan {other}"),
+    };
+    let mut details = serde_json::json!({
+        "tool": name,
+        "kind": kind,
+        "title": title,
+        "path": path,
+        "query": query,
+        "command": command,
+        "job_id": job_id,
+    });
+    if name == "delegate_task" {
+        details["label"] = serde_json::json!(args
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or("riset"));
+        details["max_steps"] =
+            serde_json::json!(args.get("max_steps").and_then(|v| v.as_u64()).unwrap_or(6));
     }
-    println!("\n=== Login Google Wajib (Pertama Kali) ===");
-    println!(
-        "Masuk ke Dalang Harness memerlukan akun Google yang terhubung dengan {}.",
-        cli.web_url
-    );
-    let (cfg, email) = dalang::extensions::run_web_google_login_with_hook(
-        &cli.web_url,
-        true,
-        |url| {
-            println!(
-                "Membuka browser untuk login Google...\nJika browser tidak terbuka otomatis, buka URL berikut:\n  {url}\nMenunggu konfirmasi login Google..."
-            );
-        },
-    )
-    .await?;
-    dalang::extensions::save_web_sync_config(&cfg_dir, &cfg)
-        .map_err(|e| format!("Gagal menyimpan sesi login Google: {e}"))?;
-    println!("Berhasil masuk dengan Google sebagai {email}.\n");
-    Ok(())
+    if name == "search_files" {
+        if let Some(glob) = args.get("file_glob").and_then(|v| v.as_str()) {
+            details["file_glob"] = serde_json::json!(glob);
+        }
+    }
+    details
+}
+
+/// Enriches a tool-end progress event with result summary, diff stats, and output preview.
+fn tool_end_details(
+    name: &str,
+    args: &serde_json::Value,
+    output: &str,
+    duration_ms: u64,
+    extra: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let mut details = tool_start_details(name, args);
+    let trimmed = output.trim_start();
+    let ok = !trimmed.starts_with("Error") && !trimmed.starts_with("Ditolak");
+    details["ok"] = serde_json::json!(ok);
+    details["duration_ms"] = serde_json::json!(duration_ms);
+    details["output_preview"] = serde_json::json!(activity_truncate(output, 700));
+    match name {
+        "read_file" => {
+            let mut lines = output.lines().count().saturating_sub(1);
+            if let Some(first) = output.lines().next() {
+                if let Some(start) = first.find('(') {
+                    let num: String = first[start + 1..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_digit())
+                        .collect();
+                    if let Ok(n) = num.parse::<usize>() {
+                        lines = n;
+                    }
+                }
+            }
+            details["summary"] = serde_json::json!(format!("{lines} baris"));
+            details["lines"] = serde_json::json!(lines);
+        }
+        "list_files" => {
+            let count = output
+                .lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty() && !t.starts_with("... (") && !t.starts_with("Tidak ada file")
+                })
+                .count();
+            details["summary"] = serde_json::json!(format!("{count} file"));
+            details["count"] = serde_json::json!(count);
+        }
+        "search_files" => {
+            let count = output
+                .lines()
+                .filter(|l| {
+                    let t = l.trim();
+                    !t.is_empty()
+                        && !t.starts_with("... (")
+                        && !t.starts_with("Tidak ditemukan")
+                        && t.contains(':')
+                })
+                .count();
+            details["summary"] = serde_json::json!(format!("{count} hasil"));
+            details["count"] = serde_json::json!(count);
+        }
+        "edit_file" | "write_file" => {
+            if let Some(extra) = extra {
+                if let (Some(dst), Some(src)) = (details.as_object_mut(), extra.as_object()) {
+                    for (k, v) in src {
+                        dst.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        "run_command" => {
+            if output.starts_with("Job bg-") {
+                details["kind"] = serde_json::json!("background");
+                if let Some(id) = output
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                {
+                    details["job_id"] = serde_json::json!(id);
+                }
+                let cmd = details
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                details["title"] =
+                    serde_json::json!(format!("Dijalankan di latar belakang: {cmd}"));
+                details["summary"] = serde_json::json!("job berjalan di latar belakang");
+            } else if let Some(rest) = output.strip_prefix("Exit code: ") {
+                let code = rest.lines().next().unwrap_or("").trim().to_string();
+                details["exit_code"] = serde_json::json!(code);
+                details["summary"] = serde_json::json!(format!("exit code {code}"));
+            }
+        }
+        "check_background_command" | "stop_background_command" => {
+            if let Some(first) = output.lines().next() {
+                details["summary"] = serde_json::json!(activity_truncate(first, 120));
+            }
+        }
+        "delegate_task" => {
+            let max = details
+                .get("max_steps")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            details["summary"] = serde_json::json!(if max > 0 {
+                format!("maks {max} langkah")
+            } else {
+                "tanpa batas langkah".to_string()
+            });
+        }
+        _ => {}
+    }
+    if !ok {
+        details["error"] = serde_json::json!(activity_truncate(output, 300));
+    }
+    details
 }
 
 async fn async_main(cli: Cli, root: PathBuf) {
     let registry = ProviderRegistry::load_default();
+    harness::brand::startup_trace("provider registry loaded");
     let mut extensions = ExtensionManager::load_default(Some(&root));
+    harness::brand::startup_trace("extensions loaded");
 
     // REA-style readiness diagnostics and tool catalog: local-only, no login required.
     if cli.doctor {
@@ -416,7 +630,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
             .as_deref()
             .and_then(|raw| ModelRef::parse(raw).ok())
             .unwrap_or_else(|| registry.default_model());
-        let report = dalang::doctor::run_doctor(&root, &registry, &extensions, &model, None);
+        let report = harness::doctor::run_doctor(&root, &registry, &extensions, &model, None);
         match cli.output_format {
             OutputFormat::Json => {
                 println!(
@@ -432,7 +646,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
         return;
     }
     if cli.list_tools {
-        let builtin = dalang::tools::builtin_tool_definitions();
+        let builtin = harness::tools::builtin_tool_definitions();
         let mcp = extensions.native_mcp_tool_definitions();
         match cli.output_format {
             OutputFormat::Json => {
@@ -467,14 +681,94 @@ async fn async_main(cli: Cli, root: PathBuf) {
         return;
     }
 
+    if cli.inspect_mcp {
+        let report = extensions.inspect_mcp();
+        match cli.output_format {
+            OutputFormat::Json => {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_default()
+                );
+            }
+            _ => {
+                println!(
+                    "MCP Inspector — {}/{} server aktif · {} tool aktif ({} total) · konteks MCP {} char",
+                    report.active_servers,
+                    report.total_servers,
+                    report.active_tools,
+                    report.total_tools,
+                    report.context_chars
+                );
+                for srv in &report.servers {
+                    println!(
+                        "\n{} [{}] {} ({}) · {} · sumber: {}",
+                        if srv.enabled { "●" } else { "○" },
+                        srv.id,
+                        srv.name,
+                        if srv.enabled { "AKTIF" } else { "nonaktif" },
+                        srv.transport_kind,
+                        srv.source
+                    );
+                    println!("    Endpoint : {}", srv.endpoint);
+                    if !srv.description.trim().is_empty() {
+                        println!("    Deskripsi: {}", srv.description);
+                    }
+                    if !srv.required_env.is_empty() {
+                        let envs: Vec<String> = srv
+                            .required_env
+                            .iter()
+                            .map(|k| {
+                                if srv.missing_env.contains(k) {
+                                    format!("{k} (belum diatur)")
+                                } else {
+                                    format!("{k} ✓")
+                                }
+                            })
+                            .collect();
+                        println!("    Env      : {}", envs.join(" · "));
+                    }
+                    if let Some(provider) = &srv.oauth_provider {
+                        println!(
+                            "    OAuth    : {} ({})",
+                            provider,
+                            if srv.oauth_connected.unwrap_or(false) {
+                                "terhubung"
+                            } else {
+                                "belum login"
+                            }
+                        );
+                    }
+                    println!(
+                        "    Konteks  : {} char · {} tool",
+                        srv.context_chars, srv.tool_count
+                    );
+                    for tool in &srv.tools {
+                        let desc: String = tool.description.chars().take(90).collect();
+                        println!(
+                            "      - {} → {} ({} param) {}",
+                            tool.name, tool.native_name, tool.parameter_count, desc
+                        );
+                    }
+                }
+                if !report.preamble.trim().is_empty() {
+                    println!(
+                        "\nKonteks MCP yang disuntikkan ke system prompt ({} char):\n{}",
+                        report.context_chars, report.preamble
+                    );
+                }
+            }
+        }
+        return;
+    }
+
     if cli.logout_web {
         let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
-            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            eprintln!("Direktori konfigurasi ~/.harness tidak ditemukan.");
             std::process::exit(1);
         };
-        match dalang::extensions::remove_web_sync_config(&cfg_dir) {
-            Ok(true) => println!("Sesi login Dalang Web lokal telah dihapus."),
-            Ok(false) => println!("Belum ada sesi login Dalang Web yang tersimpan."),
+        match harness::extensions::remove_web_sync_config(&cfg_dir) {
+            Ok(true) => println!("Sesi login Harness Web lokal telah dihapus."),
+            Ok(false) => println!("Belum ada sesi login Harness Web yang tersimpan."),
             Err(err) => {
                 eprintln!("Gagal menghapus sesi login web: {err}");
                 std::process::exit(1);
@@ -485,15 +779,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
 
     if cli.login_web {
         let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
-            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            eprintln!("Direktori konfigurasi ~/.harness tidak ditemukan.");
             std::process::exit(1);
         };
         let (cfg, email) = match cli.web_token.clone().filter(|t| !t.trim().is_empty()) {
             Some(raw_token) => {
                 let token = raw_token.trim().to_string();
-                match dalang::extensions::verify_web_login_details(&cli.web_url, &token).await {
+                match harness::extensions::verify_web_login_details(&cli.web_url, &token).await {
                     Ok(info) if info.google_linked => (
-                        dalang::extensions::WebSyncConfig {
+                        harness::extensions::WebSyncConfig {
                             base_url: cli.web_url.clone(),
                             token,
                             email: Some(info.email.clone()),
@@ -503,7 +797,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     ),
                     Ok(_) => {
                         eprintln!(
-                            "Akun website belum tertaut dengan Google. Masuk menggunakan Google di {} atau jalankan `dalang --login-web` tanpa token.",
+                            "Akun website belum tertaut dengan Google. Masuk menggunakan Google di {} atau jalankan `harness --login-web` tanpa token.",
                             cli.web_url
                         );
                         std::process::exit(1);
@@ -514,7 +808,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     }
                 }
             }
-            None => match dalang::extensions::run_web_google_login_with_hook(
+            None => match harness::extensions::run_web_google_login_with_hook(
                 &cli.web_url,
                 true,
                 |url| {
@@ -532,27 +826,27 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 }
             },
         };
-        if let Err(err) = dalang::extensions::save_web_sync_config(&cfg_dir, &cfg) {
+        if let Err(err) = harness::extensions::save_web_sync_config(&cfg_dir, &cfg) {
             eprintln!("Gagal menyimpan token sinkronisasi: {err}");
             std::process::exit(1);
         }
-        println!("Berhasil masuk ke Dalang Web dengan Google sebagai {email}.");
+        println!("Berhasil masuk ke Harness Web dengan Google sebagai {email}.");
         if !cli.sync_plugins {
-            println!("Jalankan `dalang --sync-plugins` untuk menyinkronkan plugin akun Anda.");
+            println!("Jalankan `harness --sync-plugins` untuk menyinkronkan plugin akun Anda.");
             return;
         }
     }
 
     if cli.sync_plugins {
         let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
-            eprintln!("Direktori konfigurasi ~/.dalang tidak ditemukan.");
+            eprintln!("Direktori konfigurasi ~/.harness tidak ditemukan.");
             std::process::exit(1);
         };
-        let Some(cfg) = dalang::extensions::load_web_sync_config(&cfg_dir) else {
-            eprintln!("Belum login ke Dalang Web. Jalankan `DALANG_WEB_TOKEN=<TOKEN> dalang --login-web` (atau `dalang --login-web` untuk login Google) terlebih dahulu.");
+        let Some(cfg) = harness::extensions::load_web_sync_config(&cfg_dir) else {
+            eprintln!("Belum login ke Harness Web. Jalankan `HARNESS_WEB_TOKEN=<TOKEN> harness --login-web` (atau `harness --login-web` untuk login Google) terlebih dahulu.");
             std::process::exit(1);
         };
-        match dalang::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token)
+        match harness::extensions::sync_plugins_from_web(&mut extensions, &cfg.base_url, &cfg.token)
             .await
         {
             Ok(summary) => {
@@ -590,7 +884,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
     let db_path = cli
         .db
         .clone()
-        .unwrap_or_else(|| root.join(".dalang").join("state.db"));
+        .unwrap_or_else(|| harness::brand::project_state_db_path(&root));
     let mut store = match SessionStore::open(&db_path) {
         Ok(s) => s,
         Err(err) => {
@@ -598,6 +892,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
             std::process::exit(1);
         }
     };
+    harness::brand::startup_trace("session store opened");
 
     // Session bundle export/import are local-only operations and bypass the web login gate.
     if let Some(export_path) = &cli.export_session {
@@ -612,7 +907,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             root.join(export_path)
                         };
                         if let Err(err) =
-                            dalang::extensions::atomic_write_file(&target, json.as_bytes(), false)
+                            harness::extensions::atomic_write_file(&target, json.as_bytes(), false)
                         {
                             eprintln!("Gagal menulis bundel sesi: {err}");
                             std::process::exit(1);
@@ -657,7 +952,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
             eprintln!("Bundel sesi melebihi batas 64 MB.");
             std::process::exit(1);
         }
-        let bundle: dalang::session::restore::SessionBundle = match serde_json::from_str(&raw) {
+        let bundle: harness::session::restore::SessionBundle = match serde_json::from_str(&raw) {
             Ok(bundle) => bundle,
             Err(err) => {
                 eprintln!("Bundel sesi tidak valid: {err}");
@@ -667,7 +962,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
         match store.import_session_bundle(&root, &bundle) {
             Ok(meta) => {
                 println!(
-                    "Sesi diimpor sebagai #{} ({} pesan). Lanjutkan dengan `dalang -c` atau buka TUI `dalang`.",
+                    "Sesi diimpor sebagai #{} ({} pesan). Lanjutkan dengan `harness -c` atau buka TUI `harness`.",
                     meta.session_id,
                     bundle.messages.len()
                 );
@@ -680,18 +975,18 @@ async fn async_main(cli: Cli, root: PathBuf) {
         return;
     }
 
-    if let Err(err) = ensure_google_web_login(&cli).await {
-        eprintln!("{err}");
-        std::process::exit(1);
-    }
-
     let (mut runner, mut existing_session_id, mut project_id) =
         if cli.continue_session && !cli.new_session {
-            match store.restore_latest(&root) {
+            let restored_result = match cli.session_id {
+                Some(sid) => store.restore_by_id(&root, sid),
+                None => store.restore_latest(&root),
+            };
+            match restored_result {
                 Ok(Some(restored)) => {
                     if cli.task.is_some() {
                         let msg = format!(
-                            "Melanjutkan sesi terakhir proyek ({} pesan tersimpan).",
+                            "Melanjutkan sesi #{} ({} pesan tersimpan).",
+                            restored.session_id,
                             restored.runner.history.len()
                         );
                         if cli.print_mode {
@@ -827,6 +1122,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     }
                 }
             }
+            harness::brand::startup_trace("launching TUI");
             if let Err(err) = run_interactive_tui(
                 runner,
                 store,
@@ -916,7 +1212,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
         };
     }
 
-    info_println!("Dalang — Satu Dalang, semua model");
+    info_println!("Harness — Satu Harness, semua model");
     match runner.preview() {
         Ok(preview) => info_println!("{}", preview.summary_text()),
         Err(_) => info_println!("Root proyek : {}", display_root(&root)),
@@ -964,24 +1260,33 @@ async fn async_main(cli: Cli, root: PathBuf) {
         tools.extend(extensions.native_mcp_tool_definitions());
     }
     let mut final_response = None;
-    let max_cli_steps: usize = if cli.yolo { 48 } else { 12 };
+    // OpenCode parity: no default agent step cap; optional override via HARNESS_MAX_STEPS.
+    let max_cli_steps: Option<usize> = harness::brand::env_var("HARNESS_MAX_STEPS")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0);
     let progress = std::sync::Arc::new(ProgressEmitter::new(cli.progress));
     let mut timings = Timings::default();
     let run_started = std::time::Instant::now();
     let output_format = cli.output_format;
 
     info_println!("\n--- Jawaban ({}) ---", runner.active_model);
-    for step in 0..max_cli_steps {
+    for step in 0..usize::MAX {
+        if let Some(max) = max_cli_steps {
+            if step >= max {
+                eprintln!("Batas {max} langkah tool tercapai (HARNESS_MAX_STEPS).");
+                break;
+            }
+        }
+        let step_progress = max_cli_steps.map(|m| (step + 1, m));
+        let step_label = match max_cli_steps {
+            Some(max) => format!("langkah {}/{}", step + 1, max),
+            None => format!("langkah {}", step + 1),
+        };
         progress.emit(
             "request",
             "main",
-            format!(
-                "Mengirim ke {} (langkah {}/{})",
-                runner.active_model,
-                step + 1,
-                max_cli_steps
-            ),
-            Some((step + 1, max_cli_steps)),
+            format!("Mengirim ke {} ({step_label})", runner.active_model),
+            step_progress,
         );
         let request_started = std::time::Instant::now();
         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -1045,7 +1350,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 "Respons diterima ({} karakter)",
                 response.text.chars().count()
             ),
-            Some((step + 1, max_cli_steps)),
+            step_progress,
         );
 
         let printed_stream = printer.await.unwrap_or(false);
@@ -1059,7 +1364,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
 
         if response.native_tool_calls.is_empty() {
             runner.history.push(Message {
-                role: dalang::provider::Role::Assistant,
+                role: harness::provider::Role::Assistant,
                 text: response.text.clone(),
                 context_paths: Vec::new(),
                 proposals: response.proposals.clone(),
@@ -1134,7 +1439,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             };
                             match mcp_res {
                                 Ok(output) => {
-                                    let snippet: String = output.chars().take(6000).collect();
+                                    let snippet = finalize_mcp_output(output);
                                     runner.history.push(Message::user(
                                         format!(
                                             "Hasil eksekusi tool MCP `{}.{}`:\n```\n{}\n```\nLanjutkan jawaban berdasarkan hasil di atas.",
@@ -1198,6 +1503,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 continue;
             }
             if let Some((srv, orig_tool)) = extensions.resolve_native_mcp_tool(&tc.name) {
+                let mcp_started = std::time::Instant::now();
+                let mcp_start_details = tool_start_details(&tc.name, &tc.arguments);
+                progress.emit_details(
+                    "tool_start",
+                    "main",
+                    format!("Menjalankan {}", sanitize_terminal_text(&tc.name)),
+                    step_progress,
+                    mcp_start_details,
+                );
                 let output = if cli.yolo {
                     eprintln!(
                         "▸ MCP {}.{} (YOLO)",
@@ -1210,10 +1524,10 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             eprintln!("\nEksekusi tool MCP dibatalkan oleh pengguna.");
                             std::process::exit(130);
                         }
-                        res = call_mcp_tool(&srv, &orig_tool, tc.arguments) => res,
+                        res = call_mcp_tool(&srv, &orig_tool, tc.arguments.clone()) => res,
                     };
                     match mcp_res {
-                        Ok(res) => res.chars().take(6000).collect(),
+                        Ok(res) => finalize_mcp_output(res),
                         Err(err) => format!("Error: {err}"),
                     }
                 } else if cli.print_mode {
@@ -1239,16 +1553,30 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 eprintln!("\nEksekusi tool MCP dibatalkan oleh pengguna.");
                                 std::process::exit(130);
                             }
-                            res = call_mcp_tool(&srv, &orig_tool, tc.arguments) => res,
+                            res = call_mcp_tool(&srv, &orig_tool, tc.arguments.clone()) => res,
                         };
                         match mcp_res {
-                            Ok(res) => res.chars().take(6000).collect(),
+                            Ok(res) => finalize_mcp_output(res),
                             Err(err) => format!("Error: {err}"),
                         }
                     } else {
                         "Ditolak pengguna: eksekusi tool MCP tidak diizinkan.".to_string()
                     }
                 };
+                let mcp_end_details = tool_end_details(
+                    &tc.name,
+                    &tc.arguments,
+                    &output,
+                    mcp_started.elapsed().as_millis() as u64,
+                    None,
+                );
+                progress.emit_details(
+                    "tool_end",
+                    "main",
+                    format!("{} selesai", sanitize_terminal_text(&tc.name)),
+                    None,
+                    mcp_end_details,
+                );
                 runner
                     .history
                     .push(Message::tool_result(tc.id, tc.name, output));
@@ -1256,12 +1584,15 @@ async fn async_main(cli: Cli, root: PathBuf) {
             }
             timings.tool_calls += 1;
             let tool_started = std::time::Instant::now();
-            progress.emit(
+            let start_details = tool_start_details(&tc.name, &tc.arguments);
+            progress.emit_details(
                 "tool_start",
                 "main",
                 format!("Menjalankan {}", sanitize_terminal_text(&tc.name)),
-                Some((step + 1, max_cli_steps)),
+                step_progress,
+                start_details,
             );
+            let mut activity_extra: Option<serde_json::Value> = None;
             let output = match classify_tool(&tc.name) {
                 ToolKind::ReadOnly => {
                     eprintln!(
@@ -1308,6 +1639,22 @@ async fn async_main(cli: Cli, root: PathBuf) {
                             .await
                             .unwrap_or_else(|e| format!("Error menjalankan git_diff: {e}"))
                         }
+                        "check_background_command" => {
+                            let job_id = tc
+                                .arguments
+                                .get("job_id")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            let max_chars = tc
+                                .arguments
+                                .get("max_chars")
+                                .and_then(|v| v.as_u64())
+                                .map(|v| v as usize);
+                            harness::tools::background::background_job_report(job_id, max_chars)
+                        }
+                        "list_background_commands" => {
+                            harness::tools::background::list_background_jobs()
+                        }
                         other => format!("Error: tool '{other}' tidak dikenal."),
                     }
                 }
@@ -1330,6 +1677,23 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     match prepared {
                         Ok(action) => {
                             let rel = action.proposal.relative_path.clone();
+                            let (added, removed) = count_diff_stats(&action.proposal.unified_diff);
+                            let is_new = action.proposal.is_new_file;
+                            let diff_preview: String =
+                                action.proposal.unified_diff.chars().take(2600).collect();
+                            let mut write_extra = serde_json::json!({
+                                "kind": if is_new { "write" } else { "edit" },
+                                "path": rel,
+                                "added": added,
+                                "removed": removed,
+                                "diff": diff_preview,
+                                "action": if is_new { "create" } else { "edit" },
+                                "title": if is_new {
+                                    format!("Buat: {rel}")
+                                } else {
+                                    format!("Ubah: {rel}")
+                                },
+                            });
                             let allow = if auto_edit {
                                 true
                             } else if cli.print_mode {
@@ -1352,31 +1716,82 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                     ans.eq_ignore_ascii_case("y")
                                 }
                             };
-                            if allow {
+                            let applied_output = if allow {
                                 match action.apply(&mut runner.policy) {
                                     Ok((msg, _)) => {
                                         info_println!(
                                             "Perubahan diterapkan: {}",
                                             sanitize_terminal_text(&rel)
                                         );
+                                        write_extra["applied"] = serde_json::json!(true);
                                         msg
                                     }
                                     Err(err) => {
                                         eprintln!("Gagal menerapkan '{rel}': {err}");
+                                        write_extra["applied"] = serde_json::json!(false);
+                                        write_extra["title"] =
+                                            serde_json::json!(format!("Gagal: {rel}"));
                                         format!("Error menerapkan '{rel}': {err}")
                                     }
                                 }
                             } else if cli.print_mode && !auto_edit {
+                                write_extra["applied"] = serde_json::json!(false);
+                                write_extra["title"] = serde_json::json!(format!("Ditolak: {rel}"));
                                 "Ditolak: mode non-interaktif (-p) tanpa --yes.".to_string()
                             } else {
+                                write_extra["applied"] = serde_json::json!(false);
+                                write_extra["title"] = serde_json::json!(format!("Ditolak: {rel}"));
                                 format!("Ditolak oleh pengguna untuk '{rel}'.")
-                            }
+                            };
+                            activity_extra = Some(write_extra);
+                            applied_output
                         }
-                        Err(err) => err,
+                        Err(err) => {
+                            activity_extra = Some(serde_json::json!({
+                                "kind": "write",
+                                "error": activity_truncate(&err, 300),
+                            }));
+                            err
+                        }
                     }
                 }
                 ToolKind::Shell => {
-                    if tc.name != "run_command" {
+                    if tc.name == "stop_background_command" {
+                        let job_id = tc
+                            .arguments
+                            .get("job_id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if job_id.is_empty() {
+                            "Error: argumen 'job_id' wajib diisi.".to_string()
+                        } else if cli.yolo {
+                            eprintln!("▸ stop_background_command {job_id} (YOLO)");
+                            exec_shell_tool(
+                                "stop_background_command",
+                                runner.policy.root(),
+                                &tc.arguments,
+                            )
+                            .await
+                        } else if cli.print_mode {
+                            "Ditolak: stop_background_command tidak diizinkan otomatis pada mode -p.".to_string()
+                        } else {
+                            println!("\n=== Hentikan Background Job ===\nJob: {job_id}");
+                            let ans = read_line_prompt("Hentikan job latar belakang ini? (y/N): ")
+                                .unwrap_or_default();
+                            if ans.eq_ignore_ascii_case("y") {
+                                exec_shell_tool(
+                                    "stop_background_command",
+                                    runner.policy.root(),
+                                    &tc.arguments,
+                                )
+                                .await
+                            } else {
+                                "Ditolak oleh pengguna.".to_string()
+                            }
+                        }
+                    } else if tc.name != "run_command" {
                         format!("Error: tool '{}' tidak dikenal.", tc.name)
                     } else {
                         let cmd = tc
@@ -1413,7 +1828,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                                     eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
                                                     std::process::exit(130);
                                                 }
-                                                out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                                out = exec_shell_tool(&tc.name, runner.policy.root(), &tc.arguments) => out,
                                             }
                                         } else {
                                             "Ditolak oleh pengguna.".to_string()
@@ -1429,7 +1844,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                                 eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
                                                 std::process::exit(130);
                                             }
-                                            out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                            out = exec_shell_tool(&tc.name, runner.policy.root(), &tc.arguments) => out,
                                         }
                                     } else if cli.print_mode {
                                         "Ditolak: run_command tidak diizinkan otomatis pada mode -p."
@@ -1449,7 +1864,7 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                                     eprintln!("\nPerintah shell dibatalkan oleh pengguna.");
                                                     std::process::exit(130);
                                                 }
-                                                out = exec_run_command(runner.policy.root(), &tc.arguments) => out,
+                                                out = exec_shell_tool(&tc.name, runner.policy.root(), &tc.arguments) => out,
                                             }
                                         } else {
                                             "Ditolak oleh pengguna.".to_string()
@@ -1473,19 +1888,27 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                 Ok(sub_adapter) => {
                                     let sub_started = std::time::Instant::now();
                                     timings.subagent_calls += 1;
+                                    let sub_limit_label = if args.max_steps > 0 {
+                                        format!("maks {} langkah", args.max_steps)
+                                    } else {
+                                        "tanpa batas langkah".to_string()
+                                    };
                                     progress.emit(
                                         "subagent_start",
                                         "main",
                                         format!(
-                                            "Subagent '{}' dimulai (maks {} langkah)",
-                                            args.label, args.max_steps
+                                            "Subagent '{}' dimulai ({sub_limit_label})",
+                                            args.label
                                         ),
-                                        Some((1, args.max_steps)),
+                                        if args.max_steps > 0 {
+                                            Some((1, args.max_steps))
+                                        } else {
+                                            None
+                                        },
                                     );
                                     eprintln!(
-                                        "▸ Subagent '{}' berjalan (maks {} langkah)...",
-                                        sanitize_terminal_text(&args.label),
-                                        args.max_steps
+                                        "▸ Subagent '{}' berjalan ({sub_limit_label})...",
+                                        sanitize_terminal_text(&args.label)
                                     );
                                     let prog = progress.clone();
                                     let label = args.label.clone();
@@ -1494,11 +1917,19 @@ async fn async_main(cli: Cli, root: PathBuf) {
                                             prog.emit(
                                                 "subagent_update",
                                                 &label,
-                                                format!(
-                                                    "{} (langkah {}/{})",
-                                                    p.detail, p.step, p.max_steps
-                                                ),
-                                                Some((p.step, p.max_steps)),
+                                                if p.max_steps > 0 {
+                                                    format!(
+                                                        "{} (langkah {}/{})",
+                                                        p.detail, p.step, p.max_steps
+                                                    )
+                                                } else {
+                                                    format!("{} (langkah {})", p.detail, p.step)
+                                                },
+                                                if p.max_steps > 0 {
+                                                    Some((p.step, p.max_steps))
+                                                } else {
+                                                    None
+                                                },
                                             );
                                         });
                                     let result = run_readonly_subagent(
@@ -1549,11 +1980,21 @@ async fn async_main(cli: Cli, root: PathBuf) {
                 }
             };
             Timings::add_ms(&mut timings.tool_ms, tool_started.elapsed());
-            progress.emit(
+            let output = finalize_tool_output(output);
+            let duration_ms = tool_started.elapsed().as_millis() as u64;
+            let end_details = tool_end_details(
+                &tc.name,
+                &tc.arguments,
+                &output,
+                duration_ms,
+                activity_extra,
+            );
+            progress.emit_details(
                 "tool_end",
                 "main",
                 format!("{} selesai", sanitize_terminal_text(&tc.name)),
                 None,
+                end_details,
             );
             runner
                 .history
@@ -1579,10 +2020,6 @@ async fn async_main(cli: Cli, root: PathBuf) {
                     }
                 }
             }
-        }
-
-        if step + 1 == max_cli_steps {
-            eprintln!("Batas {max_cli_steps} langkah tool tercapai.");
         }
     }
 
@@ -1736,7 +2173,7 @@ mod tests {
 
     #[test]
     fn cli_parses_task_without_project_path() {
-        let cli = Cli::try_parse_from(["dalang", "Perbaiki bug parser"]).expect("parse cli");
+        let cli = Cli::try_parse_from(["harness", "Perbaiki bug parser"]).expect("parse cli");
         assert_eq!(cli.task.as_deref(), Some("Perbaiki bug parser"));
         assert!(!cli.new_session);
         assert!(!cli.continue_session);
@@ -1745,16 +2182,16 @@ mod tests {
 
     #[test]
     fn cli_requires_explicit_continue_to_resume() {
-        let def = Cli::try_parse_from(["dalang"]).expect("default cli");
+        let def = Cli::try_parse_from(["harness"]).expect("default cli");
         assert!(!def.continue_session);
-        let cont = Cli::try_parse_from(["dalang", "-c"]).expect("continue cli");
+        let cont = Cli::try_parse_from(["harness", "-c"]).expect("continue cli");
         assert!(cont.continue_session);
     }
 
     #[test]
     fn cli_parses_effort_and_print_flags() {
         let cli = Cli::try_parse_from([
-            "dalang",
+            "harness",
             "-p",
             "--model",
             "bangunweb:gpt-6.2-sol",
@@ -1770,13 +2207,13 @@ mod tests {
 
     #[test]
     fn cli_parses_yolo_and_auto_all_aliases() {
-        let cli1 = Cli::try_parse_from(["dalang", "--yolo"]).expect("parse --yolo");
+        let cli1 = Cli::try_parse_from(["harness", "--yolo"]).expect("parse --yolo");
         assert!(cli1.yolo);
         let cli2 =
-            Cli::try_parse_from(["dalang", "--auto-all", "refactor"]).expect("parse --auto-all");
+            Cli::try_parse_from(["harness", "--auto-all", "refactor"]).expect("parse --auto-all");
         assert!(cli2.yolo);
         let cli3 =
-            Cli::try_parse_from(["dalang", "--plan", "audit arsitektur"]).expect("parse --plan");
+            Cli::try_parse_from(["harness", "--plan", "audit arsitektur"]).expect("parse --plan");
         assert!(cli3.plan_mode);
         assert_eq!(cli3.task.as_deref(), Some("audit arsitektur"));
     }
@@ -1794,6 +2231,8 @@ mod tests {
             "PSMODULEPATH",
             "OPENAI_API_BASE",
             "OLLAMA_HOST",
+            "HARNESS_API_KEY",
+            "HARNESS_CUSTOM_FOO",
             "DALANG_API_KEY",
             "DALANG_CUSTOM_FOO",
             "ZDOTDIR",

@@ -105,7 +105,7 @@ class GitHub:
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "dalang-review-metrics/1.0",
+            "User-Agent": "harness-review-metrics/1.0",
         }
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"

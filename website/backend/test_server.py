@@ -211,9 +211,9 @@ def main() -> None:
 
             st, cli_tok_res, _ = _request(base, "POST", "/api/auth/cli-token", {}, cookie=sid)
             assert st == 200 and cli_tok_res["token"]
-            assert cli_tok_res["login_command"].startswith("DALANG_WEB_TOKEN=")
+            assert cli_tok_res["login_command"].startswith("HARNESS_WEB_TOKEN=")
             assert "--web-token" not in cli_tok_res["login_command"]
-            assert cli_tok_res["login_command_powershell"].startswith("$env:DALANG_WEB_TOKEN=")
+            assert cli_tok_res["login_command_powershell"].startswith("$env:HARNESS_WEB_TOKEN=")
             req = urllib.request.Request(
                 f"{base}/api/plugins/export",
                 headers={"Authorization": f"Bearer {cli_tok_res['token']}"},

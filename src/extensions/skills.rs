@@ -204,24 +204,35 @@ fn scan_skills_dir(dir: &Path, origin: SkillOrigin, out: &mut BTreeMap<String, S
 /// Discovers `SKILL.md` directories across project workspace (highest priority) and global roots.
 pub fn discover_skills(
     project_root: Option<&Path>,
-    global_dalang_dir: Option<&Path>,
+    global_config_dir: Option<&Path>,
     extra_global_roots: &[PathBuf],
 ) -> Vec<SkillEntry> {
     let mut map = BTreeMap::new();
     if let Some(root) = project_root {
         scan_skills_dir(
-            &root.join(".dalang").join("skills"),
+            &root.join(crate::brand::PROJECT_DIR_NAME).join("skills"),
             SkillOrigin::Project,
             &mut map,
         );
+        let legacy_skills = root
+            .join(crate::brand::LEGACY_PROJECT_DIR_NAME)
+            .join("skills");
+        if legacy_skills.exists() {
+            scan_skills_dir(&legacy_skills, SkillOrigin::Project, &mut map);
+        }
         scan_skills_dir(
             &root.join(".agents").join("skills"),
             SkillOrigin::Project,
             &mut map,
         );
     }
-    if let Some(gdir) = global_dalang_dir {
+    if let Some(gdir) = global_config_dir {
         scan_skills_dir(&gdir.join("skills"), SkillOrigin::Global, &mut map);
+        if crate::brand::is_default_config_dir(gdir) {
+            if let Some(legacy) = crate::brand::legacy_config_dir() {
+                scan_skills_dir(&legacy.join("skills"), SkillOrigin::Global, &mut map);
+            }
+        }
     }
     for extra in extra_global_roots {
         scan_skills_dir(extra, SkillOrigin::Global, &mut map);
@@ -229,7 +240,7 @@ pub fn discover_skills(
     map.into_values().collect()
 }
 
-/// Starter skill templates users can install into `~/.dalang/skills/` with one key.
+/// Starter skill templates users can install into `~/.harness/skills/` with one key.
 pub fn starter_skill_templates() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         (
@@ -397,7 +408,7 @@ mod tests {
         )
         .unwrap();
         write_skill_file(
-            &proj.path().join(".dalang").join("skills"),
+            &proj.path().join(".harness").join("skills"),
             "code-review",
             "Project Review",
             "Project desc",

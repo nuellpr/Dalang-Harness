@@ -78,7 +78,9 @@ struct MessageContentJson {
 
 /// Portable session bundle schema (REA-style evidence/session bundle): a single JSON file with
 /// everything needed to restore a conversation on another machine or project checkout.
-pub const SESSION_BUNDLE_SCHEMA: &str = "dalang.session.bundle.v1";
+pub const SESSION_BUNDLE_SCHEMA: &str = "harness.session.bundle.v1";
+/// Legacy bundle schema emitted by Dalang Harness <= 0.1.1 (still accepted on import).
+pub const LEGACY_SESSION_BUNDLE_SCHEMA: &str = "dalang.session.bundle.v1";
 pub const MAX_BUNDLE_MESSAGES: usize = 10_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -589,7 +591,7 @@ impl SessionStore {
         project_root: &Path,
         bundle: &SessionBundle,
     ) -> Result<SavedSessionMeta, StoreError> {
-        if bundle.schema != SESSION_BUNDLE_SCHEMA {
+        if bundle.schema != SESSION_BUNDLE_SCHEMA && bundle.schema != LEGACY_SESSION_BUNDLE_SCHEMA {
             return Err(StoreError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(

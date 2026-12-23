@@ -1,4 +1,4 @@
-# Rencana Kapabilitas & Mentoring Engineering — Dalang Harness
+# Rencana Kapabilitas & Mentoring Engineering — Harness
 
 | Field | Nilai |
 | :--- | :--- |

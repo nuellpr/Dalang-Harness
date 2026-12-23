@@ -13,6 +13,97 @@ use crate::ui::context::{build_payload_preview, PayloadPreview};
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
 pub const HIGH_EFFORT_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 
+/// OpenCode v2.6.7 session-compaction defaults: auto=true, keep=15000 tokens, background=true.
+pub const COMPACTION_KEEP_TOKENS: usize = 15_000;
+/// OpenCode reserve floor: max(15% of context limit, 16000 tokens when limit >= 32000).
+pub const COMPACTION_RESERVE_MIN_TOKENS: usize = 16_000;
+pub const COMPACTION_RESERVE_PCT: usize = 15;
+
+/// OpenCode auto-compaction trigger threshold (in characters, 4 chars ≈ 1 token):
+/// `limit - max(floor(limit * 15%), 16000 if limit >= 32000 else 0)` tokens.
+pub fn auto_compact_threshold_chars(max_context_chars: usize) -> usize {
+    let limit_tokens = max_context_chars / 4;
+    let pct_reserve = limit_tokens * COMPACTION_RESERVE_PCT / 100;
+    let min_reserve = if limit_tokens >= 32_000 {
+        COMPACTION_RESERVE_MIN_TOKENS
+    } else {
+        0
+    };
+    let reserve = pct_reserve.max(min_reserve).min(limit_tokens);
+    limit_tokens.saturating_sub(reserve) * 4
+}
+
+fn message_footprint_chars(msg: &Message) -> usize {
+    msg.text.chars().count()
+        + msg
+            .proposals
+            .iter()
+            .map(|p| p.relative_path.chars().count() + p.proposed_content.chars().count())
+            .sum::<usize>()
+        + msg
+            .tool_calls
+            .iter()
+            .map(|tc| tc.name.chars().count() + tc.arguments.to_string().chars().count())
+            .sum::<usize>()
+}
+
+fn build_compaction_summary(older: &[Message], reason: &str) -> Message {
+    const MAX_SUMMARY_BULLETS: usize = 30;
+    const MAX_SUMMARY_CHARS: usize = 4_000;
+    let mut bullets = Vec::with_capacity(older.len());
+    for msg in older {
+        if msg.role == Role::System && msg.text.starts_with("Ringkasan ") {
+            for line in msg.text.lines().skip(1) {
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && !trimmed.starts_with("Ringkasan ")
+                    && !trimmed.starts_with("- (...")
+                {
+                    bullets.push(trimmed.to_string());
+                }
+            }
+            continue;
+        }
+        let preview: String = msg
+            .text
+            .lines()
+            .next()
+            .unwrap_or("")
+            .chars()
+            .take(120)
+            .collect();
+        bullets.push(format!("- [{}] {}", msg.role.as_str(), preview));
+    }
+    let mut summary_lines = Vec::new();
+    summary_lines.push(format!(
+        "Ringkasan {} pesan sebelumnya ({reason}):",
+        older.len()
+    ));
+    if bullets.len() > MAX_SUMMARY_BULLETS {
+        let dropped = bullets.len() - MAX_SUMMARY_BULLETS;
+        summary_lines.push(format!("- (... {dropped} entri lama diringkas ...)"));
+        bullets = bullets.split_off(dropped);
+    }
+    summary_lines.extend(bullets);
+    let mut summary_text = summary_lines.join("\n");
+    if summary_text.chars().count() > MAX_SUMMARY_CHARS {
+        summary_text = summary_text.chars().take(MAX_SUMMARY_CHARS).collect();
+        summary_text.push_str("\n- (... ringkasan dipotong ...)");
+    }
+    Message {
+        role: Role::System,
+        text: summary_text,
+        context_paths: Vec::new(),
+        proposals: Vec::new(),
+        decisions: Vec::new(),
+        model_ref: None,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        tool_name: None,
+        thinking_blocks: Vec::new(),
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum SessionError {
     #[error("Tugas tidak boleh kosong.")]
@@ -95,7 +186,7 @@ impl SessionRunner {
     }
 
     /// Explicitly compacts older messages into one summary message while preserving the most recent
-    /// `keep_last_messages`. Never invoked automatically (respects context transparency).
+    /// `keep_last_messages`. Also used by `/compact`.
     pub fn compact_history(&mut self, keep_last_messages: usize) -> usize {
         let len = self.history.len();
         if len <= keep_last_messages || len == 0 {
@@ -112,71 +203,65 @@ impl SessionRunner {
         }
         let older = &messages[..split_at];
         let recent = messages[split_at..].to_vec();
-
-        const MAX_SUMMARY_BULLETS: usize = 30;
-        const MAX_SUMMARY_CHARS: usize = 4_000;
-
-        let mut bullets = Vec::with_capacity(older.len());
-        for msg in older {
-            if msg.role == Role::System && msg.text.starts_with("Ringkasan ") {
-                for line in msg.text.lines().skip(1) {
-                    let trimmed = line.trim();
-                    if !trimmed.is_empty()
-                        && !trimmed.starts_with("Ringkasan ")
-                        && !trimmed.starts_with("- (...")
-                    {
-                        bullets.push(trimmed.to_string());
-                    }
-                }
-                continue;
-            }
-            let preview: String = msg
-                .text
-                .lines()
-                .next()
-                .unwrap_or("")
-                .chars()
-                .take(120)
-                .collect();
-            bullets.push(format!("- [{}] {}", msg.role.as_str(), preview));
-        }
-
-        let mut summary_lines = Vec::new();
-        summary_lines.push(format!(
-            "Ringkasan {} pesan sebelumnya (dipadatkan eksplisit oleh pengguna):",
-            older.len()
-        ));
-        if bullets.len() > MAX_SUMMARY_BULLETS {
-            let dropped = bullets.len() - MAX_SUMMARY_BULLETS;
-            summary_lines.push(format!("- (... {dropped} entri lama diringkas ...)"));
-            bullets = bullets.split_off(dropped);
-        }
-        summary_lines.extend(bullets);
-
-        let mut summary_text = summary_lines.join("\n");
-        if summary_text.chars().count() > MAX_SUMMARY_CHARS {
-            summary_text = summary_text.chars().take(MAX_SUMMARY_CHARS).collect();
-            summary_text.push_str("\n- (... ringkasan dipotong ...)");
-        }
-
-        let summary_msg = Message {
-            role: Role::System,
-            text: summary_text,
-            context_paths: Vec::new(),
-            proposals: Vec::new(),
-            decisions: Vec::new(),
-            model_ref: None,
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            tool_name: None,
-            thinking_blocks: Vec::new(),
-        };
-
+        let summary_msg = build_compaction_summary(older, "dipadatkan eksplisit oleh pengguna");
         let mut next = Vec::with_capacity(recent.len() + 1);
         next.push(summary_msg);
         next.extend(recent);
         self.history = ConversationHistory::from_messages(next);
         split_at
+    }
+
+    /// OpenCode-style token-budget compaction: keeps the recent tail whose estimated footprint is
+    /// ≤ `keep_tokens` (4 chars ≈ 1 token) and summarizes the older turns into one system message.
+    /// Never splits an assistant(tool_calls)->tool_result group and never starts recent on Tool/Assistant.
+    pub fn compact_history_to_token_budget(&mut self, keep_tokens: usize) -> usize {
+        let len = self.history.len();
+        if len == 0 {
+            return 0;
+        }
+        let messages = self.history.messages();
+        let budget_chars = keep_tokens.saturating_mul(4);
+        let mut used = 0usize;
+        let mut split_at = 0usize;
+        for idx in (0..len).rev() {
+            let chars = message_footprint_chars(&messages[idx]);
+            if used + chars > budget_chars && idx < len - 1 {
+                split_at = idx + 1;
+                break;
+            }
+            used = used.saturating_add(chars);
+            split_at = idx;
+        }
+        if split_at == 0 {
+            return 0;
+        }
+        while split_at > 0 && messages[split_at].role != Role::User {
+            split_at -= 1;
+        }
+        if split_at == 0 {
+            return 0;
+        }
+        let older = &messages[..split_at];
+        let recent = messages[split_at..].to_vec();
+        let summary_msg = build_compaction_summary(
+            older,
+            "dipadatkan otomatis karena batas konteks; keep 15000 token (OpenCode)",
+        );
+        let mut next = Vec::with_capacity(recent.len() + 1);
+        next.push(summary_msg);
+        next.extend(recent);
+        self.history = ConversationHistory::from_messages(next);
+        split_at
+    }
+
+    /// Triggers automatic compaction when the request estimate exceeds OpenCode's threshold
+    /// (`limit - max(15%, 16000 if limit >= 32000)`). Returns true when history was compacted.
+    pub fn maybe_auto_compact(&mut self, estimated_chars: usize, max_context_chars: usize) -> bool {
+        let threshold = auto_compact_threshold_chars(max_context_chars);
+        if estimated_chars <= threshold {
+            return false;
+        }
+        self.compact_history_to_token_budget(COMPACTION_KEEP_TOKENS) > 0
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -227,10 +312,10 @@ impl SessionRunner {
         build_payload_preview(&self.policy, &self.active_model)
     }
 
-    /// Standard system instruction teaching the model Dalang's structured diff proposal format.
+    /// Standard system instruction teaching the model Harness's structured diff proposal format.
     pub fn default_proposal_guidance() -> &'static str {
         "Jika pengguna meminta mengubah atau membuat file proyek, sertakan usulan perubahan menggunakan blok markdown:\n\
-         ```dalang-proposal\n\
+         ```harness-proposal\n\
          {\"relative_path\":\"path/relatif/file\",\"proposed_content\":\"isi lengkap file baru\",\"rationale\":\"alasan singkat\"}\n\
          ```\n\
          Jangan mengubah file di luar yang diminta; setiap usulan akan ditinjau sebagai diff oleh pengguna sebelum ditulis."
@@ -280,7 +365,7 @@ impl SessionRunner {
         let mut outgoing_history = self.history.messages().to_vec();
         outgoing_history.push(user_msg.clone());
 
-        let request = ProviderRequest {
+        let mut request = ProviderRequest {
             request_ref: self.next_request_ref(),
             model: self.active_model.clone(),
             history: outgoing_history,
@@ -290,8 +375,14 @@ impl SessionRunner {
             tools: Vec::new(),
         };
 
-        let estimated = request.estimated_chars();
+        let mut estimated = request.estimated_chars();
         let max_chars = adapter.max_context_chars();
+        if self.maybe_auto_compact(estimated, max_chars) {
+            let mut outgoing_history = self.history.messages().to_vec();
+            outgoing_history.push(user_msg.clone());
+            request.history = outgoing_history;
+            estimated = request.estimated_chars();
+        }
         if estimated > max_chars {
             return Err(SessionError::Provider(
                 ProviderError::ContextLimitExceeded {
@@ -352,7 +443,7 @@ impl SessionRunner {
         delta_tx: tokio::sync::mpsc::UnboundedSender<String>,
     ) -> Result<ProviderResponse, SessionError> {
         let snapshots = self.policy.read_all_granted()?;
-        let request = ProviderRequest {
+        let mut request = ProviderRequest {
             request_ref: self.next_request_ref(),
             model: self.active_model.clone(),
             history: self.history.messages().to_vec(),
@@ -362,8 +453,12 @@ impl SessionRunner {
             tools,
         };
 
-        let estimated = request.estimated_chars();
+        let mut estimated = request.estimated_chars();
         let max_chars = adapter.max_context_chars();
+        if self.maybe_auto_compact(estimated, max_chars) {
+            request.history = self.history.messages().to_vec();
+            estimated = request.estimated_chars();
+        }
         if estimated > max_chars {
             return Err(SessionError::Provider(
                 ProviderError::ContextLimitExceeded {
@@ -483,6 +578,74 @@ mod tests {
         ));
         assert!(runner.history.is_empty());
         assert_eq!(fs::read_to_string(&file).unwrap(), "asli");
+    }
+
+    #[test]
+    fn auto_compact_threshold_matches_opencode_formula() {
+        // OpenCode: limit - max(floor(limit * 15%), 16000 if limit >= 32000 else 0)
+        let threshold_tokens =
+            |limit_tokens: usize| auto_compact_threshold_chars(limit_tokens * 4) / 4;
+        assert_eq!(threshold_tokens(128_000), 108_800);
+        assert_eq!(threshold_tokens(200_000), 170_000);
+        assert_eq!(threshold_tokens(32_000), 16_000);
+        assert_eq!(threshold_tokens(16_000), 13_600);
+        assert_eq!(COMPACTION_KEEP_TOKENS, 15_000);
+        assert_eq!(COMPACTION_RESERVE_MIN_TOKENS, 16_000);
+    }
+
+    #[test]
+    fn token_budget_compaction_keeps_recent_tail_and_summarizes_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        for i in 0..6 {
+            runner
+                .history
+                .push_user(format!("pertanyaan {i} {}", "x".repeat(80)), vec![]);
+            runner.history.push_assistant(
+                format!("jawaban {i} {}", "y".repeat(80)),
+                vec![],
+                "openai:gpt-4o-mini",
+            );
+        }
+        let before = runner.history.len();
+        // Budget ~50 tokens (200 chars): only the most recent exchange should stay verbatim.
+        let compacted = runner.compact_history_to_token_budget(50);
+        assert!(compacted > 0);
+        assert!(runner.history.len() < before);
+        let msgs = runner.history.messages();
+        assert_eq!(msgs[0].role, Role::System);
+        assert!(msgs[0].text.contains("Ringkasan"));
+        assert!(msgs[0].text.contains("keep 15000 token"));
+        assert!(msgs.last().unwrap().text.contains("jawaban 5"));
+        assert!(msgs[0].text.chars().count() <= 4_100);
+    }
+
+    #[test]
+    fn maybe_auto_compact_triggers_above_opencode_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = ContextPolicy::new(dir.path()).unwrap();
+        let mut runner = SessionRunner::new(ModelRef::new("openai", "gpt-4o-mini"), policy);
+        // 128k token context → threshold 108800 tokens (~435200 chars); keep budget 15000 tokens.
+        let max_chars = 128_000 * 4;
+        for i in 0..520 {
+            runner
+                .history
+                .push_user(format!("pesan {i} {}", "a".repeat(950)), vec![]);
+        }
+        let before = runner.history.len();
+        let estimated: usize = runner.history.estimated_chars();
+        assert!(estimated > auto_compact_threshold_chars(max_chars));
+        assert!(runner.maybe_auto_compact(estimated, max_chars));
+        assert!(runner.history.len() < before);
+        assert!(runner.history.estimated_chars() < estimated);
+        // Below threshold: no compaction.
+        let mut runner2 = SessionRunner::new(
+            ModelRef::new("openai", "gpt-4o-mini"),
+            ContextPolicy::new(dir.path()).unwrap(),
+        );
+        runner2.history.push_user("halo".to_string(), vec![]);
+        assert!(!runner2.maybe_auto_compact(10, max_chars));
     }
 
     #[test]

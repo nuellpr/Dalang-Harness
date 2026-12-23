@@ -1,11 +1,11 @@
 use std::fs;
 use std::path::Path;
 
-use dalang::change::apply::{apply_reviewed_changes, ApplyError};
-use dalang::change::proposal::validate_batch;
-use dalang::context::policy::ContextPolicy;
-use dalang::provider::FileProposal;
-use dalang::ui::review::{ReviewDecision, ReviewPanelState};
+use harness::change::apply::{apply_reviewed_changes, ApplyError};
+use harness::change::proposal::validate_batch;
+use harness::context::policy::ContextPolicy;
+use harness::provider::FileProposal;
+use harness::ui::review::{ReviewDecision, ReviewPanelState};
 
 #[test]
 fn partial_approval_modifies_only_accepted_file() {

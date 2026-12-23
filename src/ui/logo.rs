@@ -76,7 +76,7 @@ pub const CLI_LOGO: &str = "       ▄▀▀▄
   ██ ██ ▀▀ ██ ██
   ██ ██ ██ ██ ██
 
-Dalang Harness — Satu Dalang, semua model.
+Harness — Satu Harness, semua model.
 ";
 
 #[cfg(test)]
@@ -93,7 +93,7 @@ mod tests {
     #[test]
     fn cli_logo_banner_contains_logo_and_tagline() {
         assert!(CLI_LOGO.contains("██"));
-        assert!(CLI_LOGO.contains("Satu Dalang, semua model"));
+        assert!(CLI_LOGO.contains("Satu Harness, semua model"));
         assert!(CLI_LOGO.lines().count() >= 9);
     }
 }

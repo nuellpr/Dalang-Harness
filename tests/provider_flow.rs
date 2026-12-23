@@ -2,12 +2,12 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
-use dalang::context::policy::{ContextPolicy, PolicyError};
-use dalang::provider::primary::PrimaryProvider;
-use dalang::provider::secondary::SecondaryProvider;
-use dalang::provider::{ModelRef, ProviderError};
-use dalang::session::run::{cancel_pair, SessionError, SessionRunner};
-use dalang::session::switch::switch_and_continue;
+use harness::context::policy::{ContextPolicy, PolicyError};
+use harness::provider::primary::PrimaryProvider;
+use harness::provider::secondary::SecondaryProvider;
+use harness::provider::{ModelRef, ProviderError};
+use harness::session::run::{cancel_pair, SessionError, SessionRunner};
+use harness::session::switch::switch_and_continue;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 

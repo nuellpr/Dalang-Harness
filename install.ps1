@@ -1,4 +1,4 @@
-# Dalang Harness Windows Installer (downloads prebuilt binary + verifies SHA-256)
+# Harness Windows Installer (downloads prebuilt binary + verifies SHA-256)
 param(
     [string]$Version = "latest"
 )
@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 
 $Repo = "nuellpr/Dalang-Harness"
 $Target = "x86_64-pc-windows-msvc"
-$ArchiveName = "dalang-$Target.zip"
+$ArchiveName = "harness-$Target.zip"
 if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = "latest"
 }
@@ -20,9 +20,9 @@ if ($Version -eq "latest") {
     $Tag = if ($Version.StartsWith("v")) { $Version } else { "v$Version" }
     $BaseUrl = "https://github.com/$Repo/releases/download/$Tag"
 }
-$InstallDir = Join-Path $env:LOCALAPPDATA "dalang\bin"
+$InstallDir = Join-Path $env:LOCALAPPDATA "harness\bin"
 
-$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("dalang-install-" + [Guid]::NewGuid().ToString("N"))
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("harness-install-" + [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TmpDir | Out-Null
 
 try {
@@ -47,14 +47,14 @@ try {
     $ExtractDir = Join-Path $TmpDir "extract"
     New-Item -ItemType Directory -Force -Path $ExtractDir | Out-Null
     Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
-    $BinSrc = Join-Path $ExtractDir "dalang.exe"
+    $BinSrc = Join-Path $ExtractDir "harness.exe"
     if (-not (Test-Path $BinSrc)) {
-        throw "Binary dalang.exe tidak ditemukan di dalam arsip."
+        throw "Binary harness.exe tidak ditemukan di dalam arsip."
     }
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    $DestBin = Join-Path $InstallDir "dalang.exe"
-    $OldBin = Join-Path $InstallDir ("dalang.exe.old." + [Guid]::NewGuid().ToString("N"))
-    $StageBin = Join-Path $InstallDir ("dalang.exe.tmp." + [Guid]::NewGuid().ToString("N"))
+    $DestBin = Join-Path $InstallDir "harness.exe"
+    $OldBin = Join-Path $InstallDir ("harness.exe.old." + [Guid]::NewGuid().ToString("N"))
+    $StageBin = Join-Path $InstallDir ("harness.exe.tmp." + [Guid]::NewGuid().ToString("N"))
     Copy-Item -Path $BinSrc -Destination $StageBin -Force
     if (Test-Path $DestBin) {
         Move-Item -Path $DestBin -Destination $OldBin -Force
@@ -72,8 +72,8 @@ try {
         Write-Host "Menambahkan $InstallDir ke User PATH."
     }
 
-    Write-Host "Dalang Harness terpasang di: $(Join-Path $InstallDir 'dalang.exe')"
-    Write-Host "Jalankan 'dalang --version' (buka ulang terminal jika perintah belum dikenali)."
+    Write-Host "Harness terpasang di: $(Join-Path $InstallDir 'harness.exe')"
+    Write-Host "Jalankan 'harness --version' (buka ulang terminal jika perintah belum dikenali)."
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }

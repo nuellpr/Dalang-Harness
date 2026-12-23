@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Harness — AI Coding Harness</title>
+  <link rel="icon" href="/logo.png" />
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- Top bar -->
+    <header class="topbar">
+      <div class="tb-left">
+        <button id="menuBtn" class="icon-btn" title="Menu (Alt+M)">☰</button>
+        <button id="filesBtn" class="icon-btn" title="Panel berkas (Ctrl+B)">▤</button>
+        <button id="searchBtn" class="icon-btn" title="Cari sesi (Ctrl+K)">⌕</button>
+        <button id="historyBtn" class="icon-btn" title="Riwayat sesi">◷</button>
+      </div>
+      <div class="tabs" id="tabs"></div>
+      <div class="tb-right">
+        <button id="splitBtn" class="icon-btn" title="Panel samping (Ctrl+\)">◫</button>
+        <button id="extBtn" class="icon-btn" title="Ekstensi">◈</button>
+        <button id="ctxBtn" class="icon-btn" title="Konteks">◔</button>
+        <button id="settingsBtn" class="icon-btn" title="Pengaturan (Ctrl+,)">⚙</button>
+      </div>
+    </header>
+
+    <!-- Hamburger menu dropdown -->
+    <div id="menuDropdown" class="dropdown menu-dropdown hidden">
+      <div class="menu-brand"><img src="/logo.png" alt="" /> HARNESS <span>v0.1.2</span></div>
+      <div class="menu-item has-sub">
+        <span>▤ Berkas</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="new-tab">Sesi baru <kbd>Ctrl+T</kbd></button>
+          <button data-action="projects">Tambah / ganti project…</button>
+          <button data-action="panel-files">Buka panel berkas <kbd>Ctrl+B</kbd></button>
+          <button data-action="open-workspace">Info workspace</button>
+        </div>
+      </div>
+      <div class="menu-item has-sub">
+        <span>✎ Sunting</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="copy-last">Salin jawaban terakhir</button>
+          <button data-action="clear-input">Bersihkan input</button>
+        </div>
+      </div>
+      <div class="menu-item has-sub">
+        <span>◫ Tampilan</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="panel-context">Panel Konteks</button>
+          <button data-action="panel-mcp">Panel MCP Inspector</button>
+          <button data-action="panel-terminal">Panel Terminal / Jobs</button>
+          <button data-action="panel-review">Panel Tinjauan</button>
+          <button data-action="toggle-side">Tampilkan / sembunyikan panel samping <kbd>Ctrl+\</kbd></button>
+        </div>
+      </div>
+      <div class="menu-item has-sub">
+        <span>⇄ Navigasi</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="prev-tab">Sesi sebelumnya <kbd>Alt+↑</kbd></button>
+          <button data-action="next-tab">Sesi berikutnya <kbd>Alt+↓</kbd></button>
+          <button data-action="focus-input">Fokus ke input <kbd>Ctrl+I</kbd></button>
+        </div>
+      </div>
+      <div class="menu-item has-sub">
+        <span>▣ Jendela</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="new-tab">Sesi baru <kbd>Ctrl+T</kbd></button>
+          <button data-action="settings">Pengaturan <kbd>Ctrl+,</kbd></button>
+          <button data-action="close-tab">Tutup sesi aktif <kbd>Ctrl+W</kbd></button>
+          <button data-action="quit">Keluar dari GUI</button>
+        </div>
+      </div>
+      <div class="menu-item has-sub">
+        <span>? Bantuan</span><span class="arrow">▸</span>
+        <div class="submenu">
+          <button data-action="settings-shortcuts">Pintasan keyboard</button>
+          <button data-action="settings-about">Tentang Harness</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Extensions dropdown -->
+    <div id="extDropdown" class="dropdown ext-dropdown hidden">
+      <div class="menu-title">Ekstensi</div>
+      <button data-action="panel-mcp"><span>◈ MCP</span><small id="extMcpCount">0 aktif</small></button>
+      <button data-action="settings-extensions"><span>▣ Plugin</span><small id="extPlugCount">0 aktif</small></button>
+      <button data-action="settings-skills"><span>✦ Keahlian</span><small id="extSkillCount">0 aktif</small></button>
+    </div>
+
+    <!-- Workspace -->
+    <div class="workspace">
+      <main class="main" id="main">
+        <!-- Welcome -->
+        <section id="welcomeView" class="view welcome">
+          <div class="batik-glow"></div>
+          <div class="welcome-inner">
+            <div class="welcome-hero">
+              <div class="hero-logo"><img src="/logo.png" alt="Harness" /></div>
+              <div class="hero-wordmark" aria-label="HARNESS">HARNESS</div>
+              <div class="hero-sub">✦ wayang · batik · ai coding harness ✦</div>
+            </div>
+            <div class="composer-wrap">
+              <div class="composer" id="welcomeComposer">
+                <textarea id="welcomeInput" rows="2" placeholder="Tanyakan apa saja, / untuk perintah, @ untuk konteks..."></textarea>
+                <div class="composer-row">
+                  <div class="composer-left">
+                    <button class="pill-btn" id="welcomeAttachBtn" title="Sisipkan konteks @file">＋</button>
+                    <button class="pill-btn mode-pill" id="welcomeModeBtn" title="Mode kerja">Build ▾</button>
+                    <button class="pill-btn model-pill" id="welcomeModelBtn" title="Pilih model">Pilih model ▾</button>
+                    <button class="pill-btn effort-pill" id="welcomeEffortBtn" title="Reasoning effort">Auto ▾</button>
+                  </div>
+                  <button class="send-btn" id="welcomeSendBtn" title="Kirim (Enter)">↑</button>
+                </div>
+              </div>
+              <div class="welcome-meta">
+                <button class="workspace-chip" id="workspaceChip"><span class="ws-ico">▣</span> <span id="workspaceName">proyek</span> <span class="caret">▾</span></button>
+                <span class="workspace-path" id="workspacePath"></span>
+              </div>
+            </div>
+            <div class="quick-chips">
+              <button class="chip" data-prompt="Jelaskan arsitektur & alur utama proyek ini">◈ Jelaskan arsitektur proyek</button>
+              <button class="chip" data-prompt="/plan audit keamanan endpoint auth">◇ /plan audit keamanan</button>
+              <button class="chip" data-action="panel-mcp">◎ MCP Inspector</button>
+              <button class="chip" data-prompt="Jalankan project ini di latar belakang lalu cek outputnya">▶ Jalankan project di background</button>
+            </div>
+          </div>
+          <div class="welcome-footer">
+            <span><kbd>Ctrl+K</kbd> cari sesi</span>
+            <span><kbd>Ctrl+B</kbd> berkas</span>
+            <span><kbd>Ctrl+\</kbd> panel</span>
+            <span><kbd>Ctrl+,</kbd> pengaturan</span>
+          </div>
+        </section>
+
+        <!-- Chat -->
+        <section id="chatView" class="view chat hidden">
+          <div class="chat-header">
+            <div class="chat-crumb"><span id="chatWorkspace">proyek</span><span class="sep">›</span><span id="chatTitle">Sesi tanpa judul</span></div>
+            <div class="chat-header-actions">
+              <button class="ghost-btn" id="chatCtxBtn" title="Konteks">◔ <span id="chatCtxPct">0%</span></button>
+              <button class="ghost-btn" id="chatPanelBtn" title="Panel samping">◫</button>
+            </div>
+          </div>
+          <div class="chat-scroll" id="chatScroll">
+            <div class="messages" id="messages"></div>
+            <div class="live-activity hidden" id="liveActivity">
+              <div class="live-title"><span class="live-icon" id="liveIcon">✻</span> <span id="liveLabel">Bekerja</span><span class="live-elapsed" id="liveElapsed"></span></div>
+              <div class="live-detail" id="liveDetail"></div>
+              <div class="live-steps" id="liveSteps"></div>
+            </div>
+          </div>
+          <div class="composer-wrap dock">
+            <div class="composer" id="chatComposer">
+              <textarea id="chatInput" rows="1" placeholder="Tambahkan tindak lanjut, / untuk perintah, @ untuk konteks..."></textarea>
+              <div class="composer-row">
+                <div class="composer-left">
+                  <button class="pill-btn" id="chatAttachBtn" title="Sisipkan konteks @file">＋</button>
+                  <button class="pill-btn mode-pill" id="chatModeBtn" title="Mode kerja">Build ▾</button>
+                  <button class="pill-btn model-pill" id="chatModelBtn" title="Pilih model">Pilih model ▾</button>
+                  <button class="pill-btn effort-pill" id="chatEffortBtn" title="Reasoning effort">Auto ▾</button>
+                </div>
+                <button class="send-btn" id="chatSendBtn" title="Kirim (Enter)">↑</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings -->
+        <section id="settingsView" class="view settings hidden">
+          <div class="settings-shell">
+            <aside class="settings-nav">
+              <button class="back-btn" id="settingsBackBtn">← Kembali ke aplikasi</button>
+              <div class="settings-search"><span>⌕</span><input id="settingsSearch" placeholder="Cari" /></div>
+              <nav id="settingsNav">
+                <button data-sec="general" class="active">⚙ Umum</button>
+                <button data-sec="appearance">◐ Tampilan</button>
+                <button data-sec="notifications">◔ Notifikasi &amp; Suara</button>
+                <button data-sec="navigation">▤ Navigasi</button>
+                <button data-sec="permissions">⛨ Izin &amp; Keamanan</button>
+                <button data-sec="personalization">✎ Personalisasi</button>
+                <button data-sec="memory">◈ Memori</button>
+                <button data-sec="models">✦ Model</button>
+                <button data-sec="providers">◈ Penyedia</button>
+                <button data-sec="extensions">▣ Ekstensi</button>
+                <button data-sec="workspaces">◫ Ruang kerja</button>
+                <button data-sec="keybinds">⌨ Pintasan</button>
+                <button data-sec="advanced">⚗ Canggih</button>
+                <button data-sec="config">{ } Konfigurasi</button>
+                <button data-sec="about">ⓘ Tentang</button>
+              </nav>
+            </aside>
+            <div class="settings-content" id="settingsContent"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Side panel -->
+      <aside id="sidePanel" class="side-panel hidden">
+        <div class="panel-tabs" id="panelTabs">
+          <button data-panel="context" class="active">◔ Konteks</button>
+          <button data-panel="mcp">◈ MCP</button>
+          <button data-panel="terminal">▣ Terminal</button>
+          <button data-panel="files">▤ Berkas</button>
+          <button data-panel="review">◫ Tinjauan</button>
+          <button class="panel-close" id="panelCloseBtn" title="Tutup panel">×</button>
+        </div>
+        <div class="panel-body" id="panelBody"></div>
+      </aside>
+    </div>
+
+    <!-- Modal -->
+    <div id="modal" class="modal hidden">
+      <div class="modal-card" id="modalCard"></div>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

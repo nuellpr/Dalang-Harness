@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="logo.jpeg" width="170" alt="Logo Dalang Harness" />
+  <img src="logo.jpeg" width="170" alt="Logo Harness" />
 </p>
 
-<h1 align="center">Dalang Harness</h1>
+<h1 align="center">Harness</h1>
 
 <p align="center">
-  <strong>Satu Dalang, semua model.</strong><br />
+  <strong>Satu Harness, semua model.</strong><br />
   CLI &amp; TUI multi-provider AI coding harness berbasis Rust untuk bekerja langsung di folder proyek lokal — dengan kontrol konteks eksplisit, persetujuan diff atomik, dan pemantauan biaya.
 </p>
 
@@ -13,7 +13,7 @@
   <a href="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml"><img src="https://github.com/nuellpr/Dalang-Harness/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/lisensi-MIT-3da639?style=flat-square" alt="Lisensi: MIT" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-edition%202021-DEA584?logo=rust&logoColor=black&style=flat-square" alt="Rust edition 2021" /></a>
-  <img src="https://img.shields.io/badge/versi-0.1.1-F0A35E?style=flat-square" alt="Versi 0.1.1" />
+  <img src="https://img.shields.io/badge/versi-0.1.2-F0A35E?style=flat-square" alt="Versi 0.1.2" />
 </p>
 
 <p align="center">
@@ -26,10 +26,10 @@
 
 ---
 
-**Dalang Harness** adalah harness terminal untuk mengerjakan tugas coding dengan model AI apa pun. Anda memilih file konteks secara eksplisit, meninjau setiap perubahan file sebagai diff dengan verifikasi SHA-256, dan memantau biaya token — semuanya dari folder proyek lokal tanpa upload repositori ke mana pun.
+**Harness** adalah harness terminal untuk mengerjakan tugas coding dengan model AI apa pun. Anda memilih file konteks secara eksplisit, meninjau setiap perubahan file sebagai diff dengan verifikasi SHA-256, dan memantau biaya token — semuanya dari folder proyek lokal tanpa upload repositori ke mana pun.
 
 - **Binary native ringan** (±6 MB) — Rust, Ratatui, Tokio, SQLite WAL.
-- **Multi-provider** — OpenAI-compatible & Anthropic Messages API dalam satu sesi, bisa pindah model di tengah percakapan.
+- **Multi-provider ala opencode** — 318+ provider bawaan (models.dev + gateway lokal) lengkap dengan base URL; cukup `harness auth login` lalu tempel API key. OpenAI-compatible & Anthropic Messages API dalam satu sesi.
 - **Kendali penuh** — mode PLAN read-only, persetujuan diff atomik, `/undo`, shell guard dua tahap, dan scrubbing kredensial.
 
 ## Daftar Isi
@@ -55,14 +55,21 @@
 ### Model & Sesi
 - **Multi-provider dalam satu sesi** — OpenAI-compatible (`/provider`) dan Anthropic Messages API, lengkap dengan SSE streaming dan level reasoning effort (`low`–`max`).
 - **Pindah model tanpa kehilangan konteks** — riwayat diteruskan ke model tujuan dengan ringkasan kapasitas dan peringatan privasi.
-- **Memori proyek SQLite WAL** — riwayat sesi, izin baca file, dan pemakaian biaya tersimpan lokal di `.dalang/state.db` per root proyek.
+- **Memori proyek SQLite WAL** — riwayat sesi, izin baca file, dan pemakaian biaya tersimpan lokal di `.harness/state.db` per root proyek.
 - **Meter anggaran** — batas USD per proyek, peringatan persentase, deduplikasi `request_ref`, dan penanda jujur bila biaya tidak diketahui.
 
 ### Konteks & Perubahan File
 - **Konteks eksplisit & `.gitignore`-aware** — hanya file yang Anda pilih yang dikirim; menghormati `.gitignore` root maupun nested, melewati `target`, `node_modules`, `.venv`, `.env*`, dan menolak symlink keluar root.
-- **Auto-load instruksi proyek** — `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, dan `.dalang/AGENTS.md` dari root proyek otomatis masuk system prompt.
+- **Auto-load instruksi proyek** — `HARNESS.md`, `AGENTS.md`, `CLAUDE.md`, dan `.harness/AGENTS.md` (plus legacy `DALANG.md` / `.dalang/AGENTS.md`) dari root proyek otomatis masuk system prompt.
 - **Persetujuan diff atomik & `/undo`** — setiap `edit_file`/`write_file` terikat hash SHA-256 snapshot awal, ditulis atomik via `NamedTempFile`, dan bisa dibatalkan dengan `/undo`.
 - **Native workspace & Git tools** — `list_files`, `read_file`, `search_files`, `git_status`, `git_diff` berjalan otomatis; aksi tulis dan `run_command` selalu meminta izin.
+- **Ikon & animasi tahap kerja** — setiap fase punya ikon + animasi sendiri (gaya opencode): `✻ Berpikir`, `⬇ Install`, `◐ Membaca`, `✓ Dibaca`, `◎ Inspect`, `⌕ Mencari`, `▶ Menjalankan`, `◈ MCP` — tampil di transkrip, status bar, dan panel pemantauan.
+- **Konfigurasi pengaturan selaras OpenCode/WorkBuddy** (`~/.harness/settings.json`): struktur `settings.v3` (`general`, `appearance`, `keybinds`, `permissions`, `workspaces`, `notifications`, `sounds`, `navigation`), `rune.settings` (`rune.*`), `language`, `model`, plus `workbuddy.preferences` & `workbuddy.appConfig` — nama opsi & nilai default identik dengan referensi; preferensi lama (`gui_prefs.json`) dipetakan dua arah tanpa mengubah perilaku. Lihat [`docs/SETTINGS.md`](docs/SETTINGS.md) dan menu Pengaturan → Konfigurasi.
+- **Batas selaras OpenCode/WorkBuddy** — tanpa batas langkah agen/subagent default (override `HARNESS_MAX_STEPS`), output tool 2000 baris / 51200 byte (full output disimpan 7 hari), MCP 200000 karakter, read 2000 baris / 51200 byte, grep/glob 100 hasil & timeout 30s, shell default 120s (maks 600s) yang otomatis pindah ke background saat timeout, auto-compaction keep 15000 token, retry 2× dengan backoff 1s→2s. Rincian bukti & tabel: [`docs/LIMITS.md`](docs/LIMITS.md).
+- **Harness Desktop GUI (`harness gui`)** — aplikasi desktop ala opencode: tab sesi, composer terpusat, streaming + aktivitas live, panel Konteks, MCP Inspector + probe, Terminal/Background Jobs, Berkas, Tinjauan, pengaturan Penyedia/Model/Ekstensi. Dibuka lewat Edge app mode (`--app`), backend lokal 127.0.0.1.
+- **Splash screen "Dalang" batik/wayang** — animasi loading singkat saat TUI dibuka (gunungan wayang + wordmark DALANG bermotif batik berkilau + progress bar kawung); tekan tombol apa saja untuk melewati, matikan dengan `HARNESS_NO_SPLASH=1` atau atur dengan `HARNESS_SPLASH_MS`.
+- **Inspeksi MCP aktif (`F12` / `/mcp-inspect` / `harness --inspect-mcp`)** — melihat server MCP aktif/nonaktif, transport & endpoint teredaksi, status env/OAuth, daftar tools + nama native, jumlah pemakaian per tool/sesi, dan konteks persis yang disuntikkan ke system prompt.
+- **Perintah latar belakang (background jobs)** — `run_command` dengan `background: true` langsung mengembalikan `bg-N`; agen memantau lewat `check_background_command`, `list_background_commands`, dan menghentikan lewat `stop_background_command`. Di TUI: `/bg <perintah>`, `/jobs`, `/jobs kill <id>`, dan worker bg tampil di `/monitor`.
 - **Subagent read-only (`delegate_task`)** — agen utama dapat mendelegasikan riset terbatas (maks. 12 langkah, hanya tool baca, tanpa rekursi) ke subagent terpisah yang progresnya terlihat real-time di panel pemantauan.
 - **Transkrip yang dapat di-scroll saat agen berjalan** — gulir ke atas dengan `PgUp`/`PgDn`/`Shift+↑↓`/roda mouse/`Ctrl+Home`/`Ctrl+End`; mode ikuti-otomatis berhenti saat Anda menggulir dan kembali aktif ketika mencapai dasar transkrip (indikator "N baris baru di bawah").
 - **Panel Pemantauan Agen real-time (`F11` / `/monitor`)** — menampilkan status setiap agen (idle, berpikir, streaming, memanggil tool, menunggu persetujuan, selesai/gagal/dibatalkan), langkah, jumlah karakter, tool, waktu berjalan, worker aktif (tool, shell, MCP, sinkronisasi web), serta linimasa aktivitas.
@@ -71,8 +78,8 @@
 
 ### Keamanan
 - **Mode PLAN read-only** — hanya tool baca yang tersedia; tidak ada edit maupun shell.
-- **Two-stage shell guard & env scrubbing** — perintah destruktif diblokir sebelum spawn; variabel sensitif (`*_API_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `PRIVATE_KEY`, `DALANG_*`) dihapus dari proses anak.
-- **Isolasi secret** — API key di `~/.dalang/.env` dan token OAuth di `~/.dalang/oauth_tokens.json` (izin `0600` di Unix, Windows DPAPI di Windows), terpisah dari `providers.json`, `mcp.json`, dan SQLite.
+- **Two-stage shell guard & env scrubbing** — perintah destruktif diblokir sebelum spawn; variabel sensitif (`*_API_KEY`, `*_SECRET`, `*_TOKEN`, `*_PASSWORD`, `PRIVATE_KEY`, `HARNESS_*`) dihapus dari proses anak.
+- **Isolasi secret** — API key di `~/.harness/.env` dan token OAuth di `~/.harness/oauth_tokens.json` (izin `0600` di Unix, Windows DPAPI di Windows), terpisah dari `providers.json`, `mcp.json`, dan SQLite.
 
 ### Ekstensi & Integrasi
 - **MCP Marketplace** — katalog kurasi provider besar (GitHub, Google Workspace, Figma, Linear, Notion, Atlassian, Slack, Supabase, Vercel, Cloudflare, Stripe, dan lainnya) + pencarian Official MCP Registry.
@@ -81,9 +88,9 @@
 - **Sinkronisasi CLI ↔ Website** — kelola plugin di [dalangharness.web.id/plugins](https://dalangharness.web.id/plugins), lalu tarik ke CLI lewat `--login-web` dan `--sync-plugins`.
 
 ### Otomasi & Diagnostik
-- **Doctor siap-pakai** — `dalang --doctor` (atau `--doctor --output-format json`) memeriksa workspace, konfigurasi, database state, URL & auth provider, model, login web, ekstensi, kebijakan konteks, dan Git — lengkap dengan langkah perbaikan; exit code `1` bila ada yang gagal.
-- **Katalog tool** — `dalang --list-tools` (teks/JSON) menampilkan seluruh tool bawaan dan tool MCP native yang tersedia.
-- **Output terstruktur** — `--output-format text|json|ndjson` untuk pipeline; `--progress` menulis rekaman `{"dalang_progress":…}` JSON Lines ke stderr; `--timings` menulis `{"dalang_timings":…}` berisi total, request, tool, subagent, jumlah langkah, dan tool call.
+- **Doctor siap-pakai** — `harness --doctor` (atau `--doctor --output-format json`) memeriksa workspace, konfigurasi, database state, URL & auth provider, model, login web, ekstensi, kebijakan konteks, dan Git — lengkap dengan langkah perbaikan; exit code `1` bila ada yang gagal.
+- **Katalog tool** — `harness --list-tools` (teks/JSON) menampilkan seluruh tool bawaan dan tool MCP native yang tersedia.
+- **Output terstruktur** — `--output-format text|json|ndjson` untuk pipeline; `--progress` menulis rekaman `{"harness_progress":…}` JSON Lines ke stderr; `--timings` menulis `{"harness_timings":…}` berisi total, request, tool, subagent, jumlah langkah, dan tool call.
 - **Pilih sesi eksplisit** — `--session-id <ID>` untuk mengekspor sesi tertentu atau melanjutkannya.
 
 ---
@@ -97,7 +104,7 @@
 | Shell | Tidak tersedia | Two-stage shell guard |
 | Cocok untuk | Audit, arsitektur, eksplorasi codebase | Implementasi perubahan |
 
-Beralih dengan **`Tab`** di TUI, `/plan` · `/build`, atau `dalang --plan`.
+Beralih dengan **`Tab`** di TUI, `/plan` · `/build`, atau `harness --plan`.
 
 ---
 
@@ -131,36 +138,92 @@ Binary prebuilt (`.zip` / `.tar.gz`) beserta `SHA256SUMS.txt` tersedia di **[Git
 
 ```bash
 # Buka TUI interaktif di folder proyek aktif
-dalang
+harness
 
 # Satu tugas langsung lewat CLI
-dalang "jelaskan alur autentikasi proyek ini"
+harness "jelaskan alur autentikasi proyek ini"
 
 # Mode PLAN (read-only: audit & rencana tanpa edit/shell)
-dalang --plan "audit keamanan endpoint auth"
+harness --plan "audit keamanan endpoint auth"
 
 # Mode non-interaktif (print) untuk skrip/pipeline
-dalang -p -m openai:gpt-4o-mini "ringkas README"
+harness -p -m openai:gpt-4o-mini "ringkas README"
 
 # Mode full-auto: edit, shell aman, & MCP otomatis
-dalang --yolo --new-session
+harness --yolo --new-session
 
 # Diagnostik & otomasi
-dalang --doctor
-dalang --doctor --output-format json
-dalang --list-tools
-dalang --output-format ndjson --progress --timings -p "ringkas README"
-dalang --export-session sesi.json --session-id 3
-dalang --import-session sesi.json
+harness --doctor
+harness --doctor --output-format json
+harness --list-tools
+harness --output-format ndjson --progress --timings -p "ringkas README"
+harness --export-session sesi.json --session-id 3
+harness --import-session sesi.json
 
 # Sinkronisasi plugin dari akun https://dalangharness.web.id/plugins
 # (token lewat env agar tidak muncul di daftar proses/riwayat shell)
-DALANG_WEB_TOKEN=<TOKEN_CLI> dalang --login-web
-dalang --sync-plugins
-dalang --logout-web
+HARNESS_WEB_TOKEN=<TOKEN_CLI> harness --login-web
+harness --sync-plugins
+harness --logout-web
 ```
 
-Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) atau isi langsung di TUI via `F5 /provider`.
+### Harness Desktop (GUI ala opencode)
+
+Selain TUI terminal, Harness punya **aplikasi desktop** bergaya opencode dengan identitas
+batik/wayang sendiri (tema gelap, aksen emas & terakota):
+
+```bash
+harness gui                 # buka jendela Harness Desktop (Microsoft Edge app mode)
+harness gui --no-open       # hanya jalankan server lokal, buka URL manual
+harness gui --port 8790     # port khusus
+```
+
+Fitur GUI: tab sesi, layar sambutan dengan wordmark HARNESS batik + composer terpusat,
+pemilih 318+ penyedia & model, streaming jawaban + aktivitas live (`✻ Berpikir`,
+`✎ Menulis`, `◐ Membaca`, `◎ Inspect`, `⌕ Mencari`, `▶ Menjalankan`, `◈ MCP`),
+panel **Konteks** (rincian token sistem/AGENTS.md/Keahlian/MCP/Katalog alat/Sesi), **timeline aktivitas lengkap** (baris "Berpikir", baca/cari/tulis/ubah file dengan diff berwarna `+N -M`, jalankan perintah + output, subagent — bisa diklik untuk buka/tutup detail),
+**MCP Inspector** dengan tombol probe tools, **Terminal / Background Jobs**,
+**Berkas** (preview + sisipkan `@file`), **Tinjauan** usulan perubahan, pengaturan
+Penyedia (pasang/hapus API key langsung dari GUI), Model, Ekstensi, dan pintasan keyboard.
+
+Dari Desktop: klik dua kali **Harness** (`Harness.cmd` → launcher) lalu tekan
+**Buka Harness Desktop (GUI)**. Launcher WinForms juga menyediakan tombol TUI, Auth Login,
+Doctor, MCP Inspector, dan pemilih folder proyek.
+
+### Pasang API key (gaya opencode)
+
+```bash
+# Pilih provider dari daftar interaktif, lalu tempel API key (masked)
+harness auth login
+
+# Atau langsung sebut provider — cukup tempel API key, base URL sudah bawaan
+harness auth login deepseek
+harness auth login openrouter
+harness auth login 9router          # gateway lokal dari config opencode
+
+# Lihat provider terkonfigurasi / semua provider bawaan
+harness auth list
+harness auth list --all
+
+# Hapus API key tersimpan
+harness auth logout deepseek
+```
+
+Di TUI, tekan **`F5` / `/connect`**: pilih provider (bisa diketik untuk mencari dari 318+
+provider), tempel API key, lalu pilih model — daftar model & effort langsung diambil dari
+katalog bawaan tanpa round-trip `GET /models`. API key disimpan di `~/.harness/.env`
+(`0600` di Unix, atomic write) atau bisa juga lewat env var standar provider
+(`DEEPSEEK_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`, …) maupun env lama `DALANG_*`.
+
+Provider kustom OpenAI-compatible tetap didukung:
+
+```bash
+harness auth login gateway --base-url https://gateway.example/v1
+```
+
+**Konfigurasi lama otomatis terbaca:** `~/.dalang/.env`, `~/.dalang/providers.json`,
+`DALANG_*`, dan `.dalang/state.db` tetap dibaca sebagai fallback migrasi; tulisan baru
+selalu ke `~/.harness` / `.harness/`.
 
 ---
 
@@ -174,11 +237,12 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `F2` · `/files` | Pilih file konteks & pratinjau payload |
 | `F3` · `/review` | Tinjau dan terapkan diff per file |
 | `F4` · `/budget <usd> <warn%>` | Atur anggaran & peringatan proyek |
-| `F5` · `/provider` | Konfigurasi provider OpenAI-compatible / Anthropic |
+| `F5` · `/connect` · `/provider` | Pilih provider bawaan / kustom & pasang API key ala opencode |
 | `F6` · `/models` | Pilih model & level reasoning effort |
 | `F7`–`F9` · `/market` `/plugins` `/skills` `/oauth` | Kelola ekstensi & login OAuth (`Ctrl+L` login, `Ctrl+X` putus) |
 | `F10` · `/sessions` | Lanjutkan, pilih, atau hapus riwayat sesi |
-| `F11` · `/monitor` | Panel Pemantauan Agen real-time: status tiap agen, worker aktif, linimasa aktivitas |
+| `F11` · `/monitor` | Panel Pemantauan Agen real-time: status tiap agen, worker aktif (termasuk background job), linimasa aktivitas |
+| `F12` · `/mcp-inspect` | Inspeksi MCP aktif: server, tools, pemakaian & konteks yang disuntikkan |
 | `PgUp` · `PgDn` · `Shift+↑`/`Shift+↓` | Gulir transkrip 10 baris / 3 baris — tetap bekerja saat agen sedang berjalan |
 | `Ctrl+Home` · `Ctrl+End` | Lompat ke awal transkrip atau kembali ke bawah (ikuti-otomatis) |
 | Roda mouse | Gulir transkrip 3 baris per notch di tampilan chat |
@@ -187,11 +251,11 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `Esc` | Tutup panel/overlay yang terbuka |
 
 **Slash commands lengkap:**
-`/plan` · `/build` · `/provider` · `/models` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/monitor` · `/tools` · `/export <path>` · `/import <path>` · `/init` · `/copy` · `/help` · `/new` · `/exit`
+`/plan` · `/build` · `/connect` · `/provider` · `/models` · `/mcp-inspect` · `/bg <cmd>` · `/jobs` · `/model <provider:model>` · `/effort <level>` · `/auto` · `/yolo` · `/market` · `/mcp` · `/plugins` · `/skills` · `/skill <id>` · `/oauth` · `/sync` · `/files` · `/review` · `/undo` · `/sessions` · `/prune <n>` · `/budget <usd> <warn%>` · `/compact` · `/doctor` · `/monitor` · `/tools` · `/export <path>` · `/import <path>` · `/init` · `/copy` · `/help` · `/new` · `/exit`
 
-**Perintah kustom:** buat file Markdown di `.dalang/commands/<nama>.md` (proyek) atau `~/.dalang/commands/<nama>.md` (global) dengan frontmatter `description:` opsional, lalu gunakan `$ARGUMENTS` di isi prompt. Panggil dengan `/<nama> <argumen>` — otomatis muncul di autocomplete dan command palette (`Ctrl+P`).
+**Perintah kustom:** buat file Markdown di `.harness/commands/<nama>.md` (proyek) atau `~/.harness/commands/<nama>.md` (global) dengan frontmatter `description:` opsional, lalu gunakan `$ARGUMENTS` di isi prompt. Panggil dengan `/<nama> <argumen>` — otomatis muncul di autocomplete dan command palette (`Ctrl+P`).
 
-**Logo & bantuan:** logo Gunungan tampil di layar selamat datang TUI dan banner `dalang --help`; tekan `F1` atau `?` kapan pun untuk overlay bantuan.
+**Logo & bantuan:** logo Gunungan tampil di layar selamat datang TUI dan banner `harness --help`; tekan `F1` atau `?` kapan pun untuk overlay bantuan.
 
 ---
 
@@ -210,16 +274,17 @@ Set API key lewat environment variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`) a
 | `--plan` | Mulai dalam mode PLAN read-only |
 | `-y, --yes` | Auto-approve `edit_file`/`write_file` |
 | `--yolo` | Full-auto: edit, shell aman, MCP, lanjut langkah |
-| `--db <PATH>` | Lokasi SQLite (default `.dalang/state.db`) |
+| `--db <PATH>` | Lokasi SQLite (default `.harness/state.db`) |
 | `--doctor` | Jalankan pemeriksaan kesiapan (workspace, config, DB, provider, auth, model, ekstensi, policy, git) lalu keluar; `--output-format json` untuk keluaran mesin |
 | `--list-tools` | Tampilkan katalog tool bawaan + MCP native (teks/JSON) lalu keluar |
+| `--inspect-mcp` | Inspeksi server MCP aktif: transport, env/OAuth, tools, konteks (teks/JSON) lalu keluar |
 | `--export-session <FILE>` · `--import-session <FILE>` | Ekspor/impor bundel sesi JSON portabel (lokal saja, tanpa login web) |
 | `--session-id <ID>` | Pilih sesi tertentu untuk diekspor atau dilanjutkan |
 | `--output-format <text\|json\|ndjson>` | Format keluaran CLI: teks, satu objek JSON final, atau JSON Lines per delta + `final` |
-| `--progress` | Tulis event progres `{"dalang_progress":…}` JSON Lines ke stderr |
-| `--timings` | Tulis ringkasan waktu `{"dalang_timings":…}` ke stderr di akhir tugas |
+| `--progress` | Tulis event progres `{"harness_progress":…}` JSON Lines ke stderr |
+| `--timings` | Tulis ringkasan waktu `{"harness_timings":…}` ke stderr di akhir tugas |
 | `--budget-usd <USD>` · `--warn-pct <PCT>` | Anggaran kumulatif proyek & ambang peringatan |
-| `--login-web` · `--web-token <TOKEN>` (atau env `DALANG_WEB_TOKEN`) · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website |
+| `--login-web` · `--web-token <TOKEN>` (atau env `HARNESS_WEB_TOKEN`) · `--sync-plugins` · `--logout-web` | Sinkronisasi akun website (opsional, tidak wajib) |
 
 Referensi lengkap: **[dalangharness.web.id/docs#cli](https://dalangharness.web.id/docs#cli)**.
 
@@ -229,25 +294,25 @@ Referensi lengkap: **[dalangharness.web.id/docs#cli](https://dalangharness.web.i
 
 | Path | Isi |
 | :--- | :--- |
-| `~/.dalang/.env` | API key provider (rahasia; `0600` / DPAPI) |
-| `~/.dalang/providers.json` | Konfigurasi provider non-rahasia (base URL, model aktif) |
-| `~/.dalang/mcp.json` | Server MCP terpasang & kustom |
-| `~/.dalang/oauth_tokens.json` | Token OAuth 2.0 (rahasia; `0600` / DPAPI) |
-| `~/.dalang/web_sync.json` | Sesi login website untuk sinkronisasi plugin |
-| `~/.dalang/pricing.json` | Override tarif harga model per juta token |
-| `~/.dalang/skills/<slug>/SKILL.md` | Skill global |
-| `.dalang/state.db` | State proyek: riwayat sesi, izin file, pemakaian biaya (SQLite WAL) |
-| `.dalang/skills/` | Skill khusus proyek |
-| `.dalang/commands/<nama>.md` | Perintah slash kustom proyek (`$ARGUMENTS` didukung) |
-| `.dalang/AGENTS.md` | Instruksi proyek tambahan |
+| `~/.harness/.env` | API key provider (rahasia; `0600` / DPAPI) |
+| `~/.harness/providers.json` | Konfigurasi provider non-rahasia (base URL, model aktif) |
+| `~/.harness/mcp.json` | Server MCP terpasang & kustom |
+| `~/.harness/oauth_tokens.json` | Token OAuth 2.0 (rahasia; `0600` / DPAPI) |
+| `~/.harness/web_sync.json` | Sesi login website untuk sinkronisasi plugin |
+| `~/.harness/pricing.json` | Override tarif harga model per juta token |
+| `~/.harness/skills/<slug>/SKILL.md` | Skill global |
+| `.harness/state.db` | State proyek: riwayat sesi, izin file, pemakaian biaya (SQLite WAL) |
+| `.harness/skills/` | Skill khusus proyek |
+| `.harness/commands/<nama>.md` | Perintah slash kustom proyek (`$ARGUMENTS` didukung) |
+| `.harness/AGENTS.md` | Instruksi proyek tambahan |
 
-> `.dalang/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi — jangan bagikan folder `.dalang/` secara publik.
+> `.harness/state.db` bersifat lokal, plaintext, dan dapat memuat kutipan file dari sesi — jangan bagikan folder `.harness/` secara publik.
 
 ---
 
 ## Override Tarif Model
 
-Tarif default bisa ditimpa di `~/.dalang/pricing.json`:
+Tarif default bisa ditimpa di `~/.harness/pricing.json`:
 
 ```json
 {
@@ -277,7 +342,7 @@ Panduan detail ada di **[dalangharness.web.id/docs](https://dalangharness.web.id
 
 ## Keamanan
 
-- Batas workspace ketat: path kanonis, symlink keluar root ditolak, `.git/`, `.dalang/`, dan `.env*` diblokir.
+- Batas workspace ketat: path kanonis, symlink keluar root ditolak, `.git/`, `.harness/`, dan `.env*` diblokir.
 - Persetujuan manusia untuk setiap perubahan file dan perintah shell; verdict berisiko tetap meminta konfirmasi walau mode YOLO aktif.
 - Scrubbing variabel rahasia dari proses anak (`run_command`, `git`, MCP stdio).
 - Token OAuth tidak pernah ditempelkan ke endpoint sembarangan; MCP hasil `/sync` tidak aktif otomatis.

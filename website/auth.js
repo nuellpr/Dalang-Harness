@@ -97,8 +97,8 @@
             <button type="button" class="auth-tab is-active" data-auth-tab="login">Masuk</button>
             <button type="button" class="auth-tab" data-auth-tab="register">Daftar Akun</button>
           </div>
-          <h2 id="auth-modal-title">Masuk ke Dalang</h2>
-          <p class="modal-sub" id="auth-modal-sub">Kelola plugin, koneksi OAuth, dan sinkronisasi workspace Dalang Anda.</p>
+          <h2 id="auth-modal-title">Masuk ke Harness</h2>
+          <p class="modal-sub" id="auth-modal-sub">Kelola plugin, koneksi OAuth, dan sinkronisasi workspace Harness Anda.</p>
 
           <a href="/api/auth/google/start?next=%2Fplugins" class="btn-google" id="auth-google-btn">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -301,7 +301,7 @@
     document.getElementById('auth-consent-wrap').hidden = !isReg;
     document.getElementById('auth-consent-check').required = isReg;
     document.getElementById('auth-forgot-link').hidden = isReg;
-    document.getElementById('auth-modal-title').textContent = isReg ? 'Buat Akun Dalang' : 'Masuk ke Dalang';
+    document.getElementById('auth-modal-title').textContent = isReg ? 'Buat Akun Harness' : 'Masuk ke Harness';
     document.getElementById('auth-modal-sub').textContent = isReg
       ? 'Daftar akun lalu verifikasi lewat kode OTP 6 digit yang dikirim ke email Anda.'
       : 'Masuk dengan Google atau email + verifikasi kode OTP 6 digit.';
@@ -401,7 +401,7 @@
 
       completeLogin(data.user);
     } catch {
-      errEl.textContent = 'Tidak dapat terhubung ke server Dalang.';
+      errEl.textContent = 'Tidak dapat terhubung ke server Harness.';
       errEl.hidden = false;
     } finally {
       submitBtn.disabled = false;
@@ -661,7 +661,7 @@
           ok.textContent = 'Profil berhasil diperbarui.';
           ok.hidden = false;
           renderNavAuth();
-          window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
+          window.dispatchEvent(new CustomEvent('harness:auth-changed', { detail: { user: state.user } }));
         } catch (_e) {
           err.textContent = 'Gagal terhubung ke server. Periksa koneksi Anda.';
           err.hidden = false;
@@ -692,7 +692,7 @@
           modal.hidden = true;
           state.user = null;
           renderNavAuth();
-          window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: null } }));
+          window.dispatchEvent(new CustomEvent('harness:auth-changed', { detail: { user: null } }));
         } catch (_e) {
           err.textContent = 'Gagal terhubung ke server. Periksa koneksi Anda.';
           err.hidden = false;
@@ -717,7 +717,7 @@
     document.getElementById('auth-form')?.reset();
     document.getElementById('otp-form')?.reset();
     renderNavAuth();
-    window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
+    window.dispatchEvent(new CustomEvent('harness:auth-changed', { detail: { user: state.user } }));
     if (cb) cb(state.user);
   }
 
@@ -735,7 +735,7 @@
     state.user = null;
     state.installedCount = 0;
     renderNavAuth();
-    window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: null } }));
+    window.dispatchEvent(new CustomEvent('harness:auth-changed', { detail: { user: null } }));
   }
 
   function renderNavAuth() {
@@ -813,7 +813,7 @@
       // ignore
     }
     renderNavAuth();
-    window.dispatchEvent(new CustomEvent('dalang:auth-changed', { detail: { user: state.user } }));
+    window.dispatchEvent(new CustomEvent('harness:auth-changed', { detail: { user: state.user } }));
 
     // Resume OTP verification modal after Google OAuth redirect
     const params = new URLSearchParams(window.location.search);

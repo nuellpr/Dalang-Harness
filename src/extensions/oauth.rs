@@ -29,7 +29,7 @@ pub struct OAuthConfig {
     pub env_token_var: Option<String>,
 }
 
-/// Stored OAuth token record in `~/.dalang/oauth_tokens.json` (`0600` on Unix, DPAPI on Windows).
+/// Stored OAuth token record in `~/.harness/oauth_tokens.json` (`0600` on Unix, DPAPI on Windows).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthTokenRecord {
     pub provider_id: String,
@@ -271,8 +271,16 @@ pub struct OAuthTokenStore {
 impl OAuthTokenStore {
     pub fn load_from(config_dir: PathBuf) -> Self {
         let path = config_dir.join("oauth_tokens.json");
-        let list: Vec<OAuthTokenRecord> = match fs::read(&path) {
-            Ok(raw_bytes) => match unprotect_secret_bytes(&raw_bytes)
+        let raw_opt = fs::read(&path).ok().or_else(|| {
+            if crate::brand::is_default_config_dir(&config_dir) {
+                crate::brand::legacy_config_dir()
+                    .and_then(|legacy| fs::read(legacy.join("oauth_tokens.json")).ok())
+            } else {
+                None
+            }
+        });
+        let list: Vec<OAuthTokenRecord> = match raw_opt {
+            Some(raw_bytes) => match unprotect_secret_bytes(&raw_bytes)
                 .ok()
                 .and_then(|plain| serde_json::from_slice(&plain).ok())
             {
@@ -286,7 +294,7 @@ impl OAuthTokenStore {
                     Vec::new()
                 }
             },
-            Err(_) => Vec::new(),
+            None => Vec::new(),
         };
         let mut tokens = HashMap::new();
         for rec in list {
@@ -698,7 +706,7 @@ pub async fn register_dynamic_client(
         .map_err(|e| format!("Gagal inisialisasi HTTP client DCR: {e}"))?;
 
     let body = serde_json::json!({
-        "client_name": "Dalang CLI/TUI",
+        "client_name": "Harness CLI/TUI",
         "redirect_uris": [redirect_uri],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
@@ -780,7 +788,7 @@ fn resolve_oauth_client_id(provider_id: &str, explicit: Option<&str>) -> Option<
         return Some(cid.to_string());
     }
     let norm = normalized_provider_env_prefix(provider_id);
-    let primary = format!("DALANG_OAUTH_{norm}_CLIENT_ID");
+    let primary = format!("HARNESS_OAUTH_{norm}_CLIENT_ID");
     if let Some(v) = crate::extensions::resolve_secret_env(&primary) {
         return Some(v.trim().to_string());
     }
@@ -796,7 +804,7 @@ fn resolve_oauth_client_id(provider_id: &str, explicit: Option<&str>) -> Option<
 
 fn resolve_oauth_client_secret(provider_id: &str) -> Option<String> {
     let norm = normalized_provider_env_prefix(provider_id);
-    let primary = format!("DALANG_OAUTH_{norm}_CLIENT_SECRET");
+    let primary = format!("HARNESS_OAUTH_{norm}_CLIENT_SECRET");
     if let Some(v) = crate::extensions::resolve_secret_env(&primary) {
         return Some(v.trim().to_string());
     }
@@ -876,7 +884,7 @@ async fn run_oauth_pkce_flow_with_hook(
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
     let env_cid_key = format!(
-        "DALANG_OAUTH_{}_CLIENT_ID",
+        "HARNESS_OAUTH_{}_CLIENT_ID",
         normalized_provider_env_prefix(&cfg.provider_id)
     );
     let client_id = if let Some(cid) =
@@ -977,7 +985,7 @@ async fn run_oauth_pkce_flow_with_hook(
                     .await;
                 return Err("Callback OAuth tidak membawa parameter 'code'.".into());
             };
-            let html = "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Autentikasi Berhasil</h2><p>Anda dapat menutup tab ini dan kembali ke terminal Dalang.</p></body></html>";
+            let html = "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Autentikasi Berhasil</h2><p>Anda dapat menutup tab ini dan kembali ke terminal Harness.</p></body></html>";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
                 html.len(),
@@ -1309,8 +1317,11 @@ mod tests {
 
     #[tokio::test]
     async fn refresh_includes_resolved_client_secret_from_overlay() {
-        crate::extensions::set_secret_overlay("DALANG_OAUTH_GOOGLE_TEST_CLIENT_ID", "cid_123");
-        crate::extensions::set_secret_overlay("DALANG_OAUTH_GOOGLE_TEST_CLIENT_SECRET", "csec_456");
+        crate::extensions::set_secret_overlay("HARNESS_OAUTH_GOOGLE_TEST_CLIENT_ID", "cid_123");
+        crate::extensions::set_secret_overlay(
+            "HARNESS_OAUTH_GOOGLE_TEST_CLIENT_SECRET",
+            "csec_456",
+        );
         assert_eq!(
             resolve_oauth_client_id("google-test", None).as_deref(),
             Some("cid_123")

@@ -1,6 +1,11 @@
 use super::*;
 use ratatui::layout::Rect;
 
+use crate::ui::icons::{
+    live_status, stage_for_shell_command, stage_for_tool, stage_for_tool_result, WorkStage,
+};
+use crate::ui::mcp_inspect::render_mcp_inspect_panel;
+
 pub(super) fn cached_markdown_lines(
     cache: &mut HashMap<u64, (String, Vec<Line<'static>>)>,
     text: &str,
@@ -71,11 +76,7 @@ fn push_history_message_lines(
     if msg.role == Role::Tool {
         let tname = msg.tool_name.as_deref().unwrap_or("tool");
         let is_err = msg.text.trim_start().starts_with("Error:");
-        let (icon, icon_color) = if is_err {
-            ("✗", Color::Red)
-        } else {
-            ("✓", Color::Green)
-        };
+        let stage = stage_for_tool_result(tname, is_err);
         let total_lines = msg.text.lines().count();
         let first_line: String = msg
             .text
@@ -91,7 +92,18 @@ fn push_history_message_lines(
             String::new()
         };
         lines.push(Line::from(vec![
-            Span::styled(format!("  {icon} "), Style::default().fg(icon_color)),
+            Span::styled(
+                format!("  {} ", stage.glyph()),
+                Style::default()
+                    .fg(stage.color())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{} ", stage.label()),
+                Style::default()
+                    .fg(stage.color())
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(tname.to_string(), Style::default().fg(Color::Cyan)),
             Span::styled(
                 format!(" — {first_line}{suffix}"),
@@ -102,7 +114,7 @@ fn push_history_message_lines(
     }
     if msg.role == Role::Assistant && !msg.tool_calls.is_empty() {
         if !msg.text.trim().is_empty() {
-            let label = msg.model_ref.as_deref().unwrap_or("Dalang");
+            let label = msg.model_ref.as_deref().unwrap_or("Harness");
             lines.push(Line::from(Span::styled(
                 format!("● {label}"),
                 Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
@@ -110,8 +122,18 @@ fn push_history_message_lines(
             lines.extend(cached_markdown_lines(md_cache, &msg.text));
         }
         for tc in &msg.tool_calls {
+            let stage = stage_for_tool(&tc.name);
             lines.push(Line::from(vec![
-                Span::styled("  ▸ ", Style::default().fg(TERRACOTTA)),
+                Span::styled(
+                    format!("  {} ", stage.glyph()),
+                    Style::default()
+                        .fg(stage.color())
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    format!("{:<9} ", stage.label()),
+                    Style::default().fg(stage.color()),
+                ),
                 Span::styled(
                     format_tool_call_summary(tc),
                     Style::default().fg(SLATE_LIGHT),
@@ -125,7 +147,7 @@ fn push_history_message_lines(
     }
     let (label, color) = match msg.role {
         Role::User => ("Kamu", TERRACOTTA),
-        Role::Assistant => (msg.model_ref.as_deref().unwrap_or("Dalang"), FLAME_GOLD),
+        Role::Assistant => (msg.model_ref.as_deref().unwrap_or("Harness"), FLAME_GOLD),
         Role::System => ("Sistem", SLATE_BASE),
         Role::Tool => ("Tool", Color::Cyan),
     };
@@ -260,7 +282,7 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
 
     let mut row1 = vec![
         Span::styled(
-            " ◆ Dalang ",
+            " ◆ Harness ",
             Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
         ),
         Span::styled(
@@ -349,7 +371,16 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     );
                 frame.render_widget(modal, root_layout[1]);
             }
-            PendingToolApproval::Shell { command, .. } => {
+            PendingToolApproval::Shell {
+                command, job_id, ..
+            } => {
+                let auto_bg_note = if job_id.is_some()
+                    || crate::tools::background::is_long_running_server_command(command)
+                {
+                    "\n  Mode     : LATAR BELAKANG (server/dev command tidak memblokir sesi; cek dengan /jobs)"
+                } else {
+                    ""
+                };
                 let risk_badge = match assess_shell_command(command) {
                     CommandSafetyVerdict::Block(reason) => {
                         format!("\n  [DIBLOKIR] : {reason}")
@@ -360,9 +391,10 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     CommandSafetyVerdict::Allow => String::new(),
                 };
                 let modal = Paragraph::new(format!(
-                    "Model meminta menjalankan perintah shell:\n\n  Root     : {}\n  Perintah : {}{}\n\nTekan [y] untuk menjalankan, atau [n] / [Esc] untuk menolak.",
+                    "Model meminta menjalankan perintah shell:\n\n  Root     : {}\n  Perintah : {}{}{}\n\nTekan [y] untuk menjalankan, atau [n] / [Esc] untuk menolak.",
                     display_root(state.runner.policy.root()),
                     command,
+                    auto_bg_note,
                     risk_badge
                 ))
                 .style(Style::default().fg(FLAME_GOLD))
@@ -407,11 +439,7 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
         );
         frame.render_widget(modal, root_layout[1]);
     } else if state.pending_continue_steps {
-        let step_limit = if state.auto_approve_all {
-            MAX_YOLO_STEPS
-        } else {
-            MAX_AGENT_STEPS
-        };
+        let step_limit = agent_step_limit().unwrap_or(0);
         let modal = Paragraph::new(format!(
             "Agent telah menyelesaikan {step_limit} langkah tool berturut-turut.\n\nTekan [y] untuk melanjutkan {step_limit} langkah lagi, atau [n] / [Esc] untuk berhenti."
         ))
@@ -445,7 +473,7 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                         lines.push(Line::from(vec![
                             Span::styled("▎ ", Style::default().fg(TERRACOTTA)),
                             Span::styled(
-                                "Dalang siap digunakan",
+                                "Harness siap digunakan",
                                 Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
                             ),
                         ]));
@@ -479,30 +507,53 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     lines.extend(history_lines);
 
                     if state.shell_call_running {
-                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                        let cmd = state.activity_detail.clone().unwrap_or_default();
+                        let stage = stage_for_shell_command(&cmd);
+                        let secs = state
+                            .activity_started
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(0.0);
+                        let detail = format!("{cmd} ({secs:.1}s · /jobs lihat output)");
                         lines.push(Line::from(Span::styled(
-                            format!("{spin} Menjalankan perintah shell..."),
-                            Style::default().fg(FLAME_GOLD),
+                            live_status(stage, state.tick, &detail),
+                            Style::default().fg(stage.color()),
                         )));
                     } else if let Some(ref tool_name) = state.readonly_tool_running {
-                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                        let stage = stage_for_tool(tool_name);
+                        let what = state
+                            .activity_detail
+                            .clone()
+                            .unwrap_or_else(|| tool_name.clone());
+                        let secs = state
+                            .activity_started
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(0.0);
                         lines.push(Line::from(Span::styled(
-                            format!("{spin} Menjalankan tool {tool_name}..."),
-                            Style::default().fg(Color::Cyan),
+                            live_status(stage, state.tick, &format!("{what} ({secs:.1}s)")),
+                            Style::default().fg(stage.color()),
                         )));
                     } else if state.mcp_call_running {
-                        let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
+                        let stage = WorkStage::Mcp;
+                        let what = state
+                            .activity_detail
+                            .clone()
+                            .unwrap_or_else(|| "tools/call JSON-RPC".into());
+                        let secs = state
+                            .activity_started
+                            .map(|t| t.elapsed().as_secs_f32())
+                            .unwrap_or(0.0);
                         lines.push(Line::from(Span::styled(
-                            format!("{spin} Menjalankan tool MCP..."),
-                            Style::default().fg(FLAME_GOLD),
+                            live_status(stage, state.tick, &format!("{what} ({secs:.1}s)")),
+                            Style::default().fg(stage.color()),
                         )));
                     } else if let Some((_, started)) = &state.in_flight {
-                        let frame_char = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
                         let secs = started.elapsed().as_secs_f32();
                         if !state.streaming_text.is_empty() {
+                            let chars = state.streaming_text.chars().count();
+                            let anim = WorkStage::Writing.animated(state.tick);
                             lines.push(Line::from(Span::styled(
                                 format!(
-                                    "● {} {frame_char} ({secs:.1}s)",
+                                    "{anim} Menulis respons · {} · {chars} karakter ({secs:.1}s)",
                                     state.runner.active_model
                                 ),
                                 Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
@@ -516,13 +567,14 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                                 Style::default().fg(TERRACOTTA),
                             )));
                         } else {
-                            lines.push(Line::from(Span::styled(
-                            format!(
-                                "{frame_char} Mengirim ke {} ({effort_label}, {secs:.1}s · Esc untuk batal)",
+                            let detail = format!(
+                                "mengirim ke {} ({effort_label}, {secs:.1}s · Esc untuk batal)",
                                 state.runner.active_model
-                            ),
-                            Style::default().fg(FLAME_GOLD),
-                        )));
+                            );
+                            lines.push(Line::from(Span::styled(
+                                live_status(WorkStage::Thinking, state.tick, &detail),
+                                Style::default().fg(FLAME_GOLD),
+                            )));
                         }
                     }
 
@@ -621,6 +673,32 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
                     &summary,
                     state.tick,
                 );
+            }
+            ActiveView::McpInspect => {
+                let report = state.extensions.inspect_mcp();
+                let active_call = if state.mcp_call_running {
+                    state.active_tool_calls.last().map(|(_, name)| {
+                        let rest = name.strip_prefix("mcp__").unwrap_or(name);
+                        match rest.split_once("__") {
+                            Some((srv, tool)) => (srv.to_string(), tool.to_string()),
+                            None => ("mcp".to_string(), rest.to_string()),
+                        }
+                    })
+                } else {
+                    None
+                };
+                render_mcp_inspect_panel(
+                    frame,
+                    root_layout[1],
+                    &report,
+                    &state.mcp_usage,
+                    active_call,
+                    state.mcp_inspect_scroll,
+                    state.tick,
+                );
+            }
+            ActiveView::Jobs => {
+                render_jobs_panel(frame, root_layout[1], state.jobs_scroll, state.tick);
             }
             ActiveView::Provider => {
                 render_provider_panel(
@@ -734,13 +812,11 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
 
     // Pinned 1-row live activity bar directly above the input box
     let spin = SPINNER_FRAMES[state.tick % SPINNER_FRAMES.len()];
-    let max_steps = if state.auto_approve_all {
-        MAX_YOLO_STEPS
-    } else {
-        MAX_AGENT_STEPS
-    };
     let step_badge = if state.agent_step_count > 0 {
-        format!(" · langkah {}/{max_steps}", state.agent_step_count + 1)
+        match agent_step_limit() {
+            Some(max_steps) => format!(" · langkah {}/{max_steps}", state.agent_step_count + 1),
+            None => format!(" · langkah {}", state.agent_step_count + 1),
+        }
     } else {
         String::new()
     };
@@ -750,33 +826,70 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
         format!(" · {} antrean", state.queued_prompts.len())
     };
     let activity_line = if state.shell_call_running {
+        let cmd = state.activity_detail.clone().unwrap_or_default();
+        let stage = stage_for_shell_command(&cmd);
+        let secs = state
+            .activity_started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
         Line::from(Span::styled(
-            format!(" {spin} Menjalankan perintah shell...{step_badge}{queue_badge}"),
-            Style::default().fg(FLAME_GOLD),
+            format!(
+                " {}{step_badge}{queue_badge} · /jobs",
+                live_status(stage, state.tick, &format!("{cmd} ({secs:.1}s)"))
+            ),
+            Style::default().fg(stage.color()),
         ))
     } else if let Some(ref tool_name) = state.readonly_tool_running {
+        let stage = stage_for_tool(tool_name);
+        let what = state
+            .activity_detail
+            .clone()
+            .unwrap_or_else(|| tool_name.clone());
+        let secs = state
+            .activity_started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
         Line::from(Span::styled(
-            format!(" {spin} Menjalankan {tool_name}...{step_badge}{queue_badge}"),
-            Style::default().fg(Color::Cyan),
+            format!(
+                " {}{step_badge}{queue_badge}",
+                live_status(stage, state.tick, &format!("{what} ({secs:.1}s)"))
+            ),
+            Style::default().fg(stage.color()),
         ))
     } else if state.mcp_call_running {
+        let stage = WorkStage::Mcp;
+        let what = state
+            .activity_detail
+            .clone()
+            .unwrap_or_else(|| "tool MCP".into());
+        let secs = state
+            .activity_started
+            .map(|t| t.elapsed().as_secs_f32())
+            .unwrap_or(0.0);
         Line::from(Span::styled(
-            format!(" {spin} Menjalankan tool MCP...{step_badge}{queue_badge}"),
-            Style::default().fg(FLAME_GOLD),
+            format!(
+                " {}{step_badge}{queue_badge}",
+                live_status(stage, state.tick, &format!("{what} ({secs:.1}s)"))
+            ),
+            Style::default().fg(stage.color()),
         ))
     } else if let Some((_, started)) = &state.in_flight {
         let secs = started.elapsed().as_secs_f32();
         if !state.streaming_text.is_empty() {
+            let chars = state.streaming_text.chars().count();
             Line::from(Span::styled(
                 format!(
-                    " {spin} Menulis respons ({secs:.1}s){step_badge}{queue_badge} · Anda masih bisa mengetik untuk antre · Esc batal"
+                    " {} Menulis respons · {} · {chars} karakter ({secs:.1}s){step_badge}{queue_badge} · Esc batal",
+                    WorkStage::Writing.animated(state.tick),
+                    state.runner.active_model
                 ),
                 Style::default().fg(FLAME_GOLD),
             ))
         } else {
             Line::from(Span::styled(
                 format!(
-                    " {spin} Mengirim ke {} ({effort_label}, {secs:.1}s){step_badge}{queue_badge} · Esc untuk batal",
+                    " {} Berpikir · mengirim ke {} ({effort_label}, {secs:.1}s){step_badge}{queue_badge} · Esc untuk batal",
+                    WorkStage::Thinking.animated(state.tick),
                     state.runner.active_model
                 ),
                 Style::default().fg(FLAME_GOLD),
@@ -883,15 +996,25 @@ pub(super) fn render_ui(frame: &mut Frame, state: &mut AppState) {
     } else {
         ""
     };
+    let bg_running = crate::tools::background::background_jobs_snapshot()
+        .iter()
+        .filter(|j| j.running)
+        .count();
+    let bg_badge = if bg_running > 0 {
+        format!(" · bg:{bg_running}")
+    } else {
+        String::new()
+    };
     let right_text = format!(
-        "{} · {} · {} · {}f{auto_badge} · mcp:{}/p:{}/s:{} ",
+        "{} · {} · {} · {}f{auto_badge} · mcp:{}/p:{}/s:{}{} ",
         state.runner.active_model.provider,
         state.runner.active_model.model,
         effort_label,
         granted_count,
         mcp_cnt,
         plug_cnt,
-        skill_cnt
+        skill_cnt,
+        bg_badge
     );
 
     frame.render_widget(
@@ -910,19 +1033,28 @@ fn collect_worker_statuses(state: &AppState) -> Vec<WorkerStatus> {
     if let Some(tool) = &state.readonly_tool_running {
         workers.push(WorkerStatus {
             name: "Worker · tool".into(),
-            detail: format!("read-only: {tool}"),
+            detail: format!(
+                "read-only: {}",
+                state.activity_detail.as_deref().unwrap_or(tool)
+            ),
         });
     }
     if state.shell_call_running {
         workers.push(WorkerStatus {
             name: "Worker · shell".into(),
-            detail: "run_command berjalan di root proyek".into(),
+            detail: state
+                .activity_detail
+                .clone()
+                .unwrap_or_else(|| "run_command berjalan di root proyek".into()),
         });
     }
     if state.mcp_call_running {
         workers.push(WorkerStatus {
             name: "Worker · MCP".into(),
-            detail: "tools/call JSON-RPC".into(),
+            detail: state
+                .activity_detail
+                .clone()
+                .unwrap_or_else(|| "tools/call JSON-RPC".into()),
         });
     }
     if state.web_sync_running {
@@ -949,7 +1081,112 @@ fn collect_worker_statuses(state: &AppState) -> Vec<WorkerStatus> {
             detail: label.clone(),
         });
     }
+    for job in crate::tools::background::background_jobs_snapshot() {
+        if job.running {
+            workers.push(WorkerStatus {
+                name: format!("{} Worker · bg {}", WorkStage::Running.glyph(), job.id),
+                detail: format!(
+                    "{:.1}s · {}",
+                    job.elapsed_secs,
+                    job.command.chars().take(90).collect::<String>()
+                ),
+            });
+        }
+    }
     workers
+}
+
+fn render_jobs_panel(frame: &mut Frame, area: Rect, scroll: u16, tick: usize) {
+    let jobs = crate::tools::background::background_jobs_snapshot();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!(" {} Background Jobs", WorkStage::Running.animated(tick)),
+            Style::default().fg(FLAME_GOLD).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!(
+                " · {} job · /bg <cmd> untuk memulai · /jobs kill <id> · Esc kembali",
+                jobs.len()
+            ),
+            Style::default().fg(SLATE_LIGHT),
+        ),
+    ]));
+    lines.push(Line::from(""));
+    if jobs.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  Belum ada job latar belakang. Contoh: /bg npm run dev",
+            Style::default().fg(SLATE_LIGHT),
+        )));
+    }
+    for job in jobs {
+        let stage = if job.running {
+            WorkStage::Running
+        } else if job.status.starts_with("EXITED (0)") {
+            WorkStage::Done
+        } else {
+            WorkStage::Failed
+        };
+        let glyph = if job.running {
+            stage.animated(tick)
+        } else {
+            stage.glyph().to_string()
+        };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {glyph} "),
+                Style::default()
+                    .fg(stage.color())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{:<7}", job.id),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("[{}] ", job.status),
+                Style::default().fg(stage.color()),
+            ),
+            Span::styled(
+                format!(
+                    "{:.1}s · pid {} · {} byte  ",
+                    job.elapsed_secs,
+                    job.pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+                    job.total_bytes
+                ),
+                Style::default().fg(SLATE_BASE),
+            ),
+            Span::styled(
+                job.command.chars().take(90).collect::<String>(),
+                Style::default().fg(SLATE_LIGHT),
+            ),
+        ]));
+        let tail = job.output_tail.trim();
+        if !tail.is_empty() {
+            if let Some(last) = tail.lines().last() {
+                let clipped: String = crate::sanitize_terminal_text(last)
+                    .chars()
+                    .take(100)
+                    .collect();
+                lines.push(Line::from(Span::styled(
+                    format!("         ↳ {clipped}"),
+                    Style::default().fg(SLATE_BASE),
+                )));
+            }
+        }
+    }
+    let widget = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((scroll, 0))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(TERRACOTTA))
+                .title("Background Jobs — /jobs"),
+        );
+    frame.render_widget(widget, area);
 }
 
 fn build_monitor_summary(state: &AppState, workers: &[WorkerStatus]) -> MonitorSummary {
@@ -1003,7 +1240,7 @@ fn render_welcome(
         vec![],
         vec![
             Span::styled(
-                "DALANG ",
+                "HARNESS ",
                 Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
             ),
             Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
@@ -1013,7 +1250,7 @@ fn render_welcome(
             ),
         ],
         vec![Span::styled(
-            "Satu Dalang, semua model",
+            "Satu Harness, semua model",
             Style::default().fg(SLATE_LIGHT),
         )],
         vec![
@@ -1071,7 +1308,15 @@ fn render_welcome(
             "ketik lalu Enter",
         ),
         ("/plan audit keamanan endpoint auth", "mode read-only"),
-        ("/init", "buat DALANG.md panduan proyek"),
+        ("/init", "buat HARNESS.md panduan proyek"),
+        (
+            "/mcp-inspect",
+            "lihat MCP aktif, tools, konteks & pemakaian (F12)",
+        ),
+        (
+            "/bg npm run dev",
+            "jalankan project di latar belakang, cek dengan /jobs",
+        ),
         ("/help", "semua pintasan & perintah"),
     ] {
         lines.push(Line::from(vec![
@@ -1093,7 +1338,11 @@ fn render_welcome(
         Span::styled("F3", Style::default().fg(FLAME_GOLD)),
         Span::styled(" review  ·  ", Style::default().fg(SLATE_BASE)),
         Span::styled("F10", Style::default().fg(FLAME_GOLD)),
-        Span::styled(" sessions", Style::default().fg(SLATE_BASE)),
+        Span::styled(" sessions  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("F12", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" mcp  ·  ", Style::default().fg(SLATE_BASE)),
+        Span::styled("/jobs", Style::default().fg(FLAME_GOLD)),
+        Span::styled(" background", Style::default().fg(SLATE_BASE)),
     ]));
     let welcome = Paragraph::new(lines).wrap(Wrap { trim: false });
     frame.render_widget(welcome, area);

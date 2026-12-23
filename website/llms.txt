@@ -1,6 +1,6 @@
-# Dalang Harness
+# Harness
 
-> Satu Dalang, semua model. CLI & TUI multi-provider AI coding harness berbasis Rust (~6 MB binary) untuk bekerja langsung di folder proyek lokal dengan kontrol konteks eksplisit, persetujuan diff atomik + SHA-256, MCP/plugins/skills, OAuth 2.0 + PKCE, dan meter anggaran lokal.
+> Satu Harness, semua model. CLI & TUI multi-provider AI coding harness berbasis Rust (~6 MB binary) untuk bekerja langsung di folder proyek lokal dengan kontrol konteks eksplisit, persetujuan diff atomik + SHA-256, MCP/plugins/skills, OAuth 2.0 + PKCE, dan meter anggaran lokal.
 
 ## Halaman Utama
 
@@ -26,37 +26,43 @@
 
 ## Perintah CLI Umum
 
-- `dalang` — buka TUI interaktif di folder proyek.
-- `dalang "tugas"` — satu tugas langsung lewat CLI.
-- `dalang --plan "tugas"` — mode PLAN read-only (tanpa edit/shell).
-- `dalang -p -m openai:gpt-4o-mini "tugas"` — mode non-interaktif (print).
-- `dalang --yolo --new-session` — mode full-auto.
-- `dalang --doctor [--output-format json]` — pemeriksaan kesiapan workspace, config, DB, provider, auth, model, ekstensi, policy, Git.
-- `dalang --list-tools` — katalog tool bawaan + MCP native (teks/JSON).
-- `dalang --output-format text|json|ndjson --progress --timings -p "tugas"` — keluaran terstruktur, event progres JSON Lines, dan ringkasan waktu di stderr.
-- `dalang --export-session sesi.json [--session-id <ID>]` / `dalang --import-session sesi.json` — ekspor/impor bundel sesi JSON portabel.
-- `dalang --login-web --web-token <TOKEN>` lalu `dalang --sync-plugins` — sinkronisasi plugin dari akun web.
-- `dalang --logout-web` — hapus sesi web lokal.
+- `harness` — buka TUI interaktif di folder proyek.
+- `harness gui` — buka Harness Desktop GUI ala opencode (Edge app mode, backend lokal 127.0.0.1); `--no-open` / `--port`.
+- `harness "tugas"` — satu tugas langsung lewat CLI.
+- `harness --plan "tugas"` — mode PLAN read-only (tanpa edit/shell).
+- `harness -p -m openai:gpt-4o-mini "tugas"` — mode non-interaktif (print).
+- `harness --yolo --new-session` — mode full-auto.
+- `harness --doctor [--output-format json]` — pemeriksaan kesiapan workspace, config, DB, provider, auth, model, ekstensi, policy, Git.
+- `harness --list-tools` — katalog tool bawaan + MCP native (teks/JSON).
+- `harness --inspect-mcp [--output-format json]` — inspeksi MCP aktif: transport, env/OAuth, tools, pemakaian & konteks.
+- TUI: `F12` / `/mcp-inspect`, `/bg <cmd>`, `/jobs`, `/jobs kill <id>`; splash "Dalang" batik/wayang saat aplikasi dibuka (`HARNESS_NO_SPLASH=1` untuk mematikan).
+- `harness --output-format text|json|ndjson --progress --timings -p "tugas"` — keluaran terstruktur, event progres JSON Lines, dan ringkasan waktu di stderr.
+- `harness --export-session sesi.json [--session-id <ID>]` / `harness --import-session sesi.json` — ekspor/impor bundel sesi JSON portabel.
+- `harness --login-web --web-token <TOKEN>` lalu `harness --sync-plugins` — sinkronisasi plugin dari akun web.
+- `harness --logout-web` — hapus sesi web lokal.
+- `harness auth login [provider]` — pilih provider (318+ bawaan) lalu tempel API key; `--base-url` untuk provider kustom.
+- `harness auth list [--all] [--json]` — daftar provider terkonfigurasi (atau semua provider bawaan).
+- `harness auth logout <provider>` — hapus API key tersimpan.
 
 ## Fitur
 
-- Multi-provider: OpenAI-compatible dan Anthropic Messages API dalam satu sesi, reasoning effort, pricing override.
+- Multi-provider ala opencode: 318 provider bawaan (9.108 model chat) dari models.dev + gateway lokal, lengkap base URL & env var; Anthropic Messages API didukung; reasoning effort & pricing override.
 - Mode PLAN (read-only) vs BUILD, toggle dengan Tab.
-- Konteks file eksplisit: `.gitignore` aware (termasuk nested), validasi path kanonis, blokir `.env*`/`.git`/`.dalang`, tolak symlink keluar root.
+- Konteks file eksplisit: `.gitignore` aware (termasuk nested), validasi path kanonis, blokir `.env*`/`.git`/`.harness`, tolak symlink keluar root.
 - Persetujuan diff per file: verifikasi SHA-256, penulisan atomik, `/undo`, deteksi konflik.
 - Two-stage shell guard + scrubbing variabel rahasia dari proses anak.
 - MCP Marketplace (katalog kurasi + Official MCP Registry), Plugin Suite, Skills (`SKILL.md`), OAuth 2.0 + PKCE.
-- Memori proyek SQLite WAL (`.dalang/state.db`) dan meter anggaran USD per proyek.
+- Memori proyek SQLite WAL (`.harness/state.db`) dan meter anggaran USD per proyek.
 - TUI: transkrip dapat di-scroll saat agen berjalan (PgUp/PgDn, Shift+↑↓, Ctrl+Home/End, roda mouse, mode ikuti-otomatis), panel Pemantauan Agen real-time (`F11` / `/monitor`), subagent read-only `delegate_task`, pemulihan hasil parsial saat Esc/Ctrl+C.
 - Sesi: `/export <path>` dan `/import <path>` untuk bundel sesi JSON portabel dengan validasi ulang izin file.
 
 ## Konfigurasi Lokal
 
-- `~/.dalang/.env` — API key (0600 / Windows DPAPI)
-- `~/.dalang/providers.json` — konfigurasi provider non-rahasia
-- `~/.dalang/mcp.json` — server MCP
-- `~/.dalang/oauth_tokens.json` — token OAuth
-- `~/.dalang/web_sync.json` — sesi login website
-- `~/.dalang/pricing.json` — override tarif model
-- `~/.dalang/skills/<slug>/SKILL.md` — skill global
-- `.dalang/state.db`, `.dalang/skills/`, `.dalang/AGENTS.md` — state & skill proyek
+- `~/.harness/.env` — API key (0600 / Windows DPAPI)
+- `~/.harness/providers.json` — konfigurasi provider non-rahasia
+- `~/.harness/mcp.json` — server MCP
+- `~/.harness/oauth_tokens.json` — token OAuth
+- `~/.harness/web_sync.json` — sesi login website
+- `~/.harness/pricing.json` — override tarif model
+- `~/.harness/skills/<slug>/SKILL.md` — skill global
+- `.harness/state.db`, `.harness/skills/`, `.harness/AGENTS.md` — state & skill proyek

@@ -30,17 +30,20 @@ impl ModelRate {
 #[derive(Debug, Clone, Default)]
 pub struct PricingTable {
     rates: HashMap<String, ModelRate>,
+    catalog_fallback: bool,
 }
 
 impl PricingTable {
     pub fn empty() -> Self {
         Self {
             rates: HashMap::new(),
+            catalog_fallback: false,
         }
     }
 
     pub fn with_defaults() -> Self {
         let mut t = Self::empty();
+        t.catalog_fallback = true;
         t.set_rate("openai:gpt-4o-mini", ModelRate::new(150_000, 600_000));
         t.set_rate("openai:gpt-4o", ModelRate::new(2_500_000, 10_000_000));
         t.set_rate(
@@ -52,15 +55,20 @@ impl PricingTable {
             ModelRate::new(800_000, 4_000_000),
         );
         if let Some(path) = Self::default_override_path() {
-            let _ = t.apply_overrides_from_path(&path);
+            if path.exists() {
+                let _ = t.apply_overrides_from_path(&path);
+            } else if let Some(legacy) = crate::brand::legacy_config_dir() {
+                let legacy_path = legacy.join("pricing.json");
+                if legacy_path.exists() {
+                    let _ = t.apply_overrides_from_path(&legacy_path);
+                }
+            }
         }
         t
     }
 
     pub fn default_override_path() -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|h| PathBuf::from(h).join(".dalang").join("pricing.json"))
+        crate::brand::config_dir().map(|dir| dir.join("pricing.json"))
     }
 
     /// Loads external model pricing overrides from a JSON map (`model_ref` -> rate).
@@ -106,7 +114,13 @@ impl PricingTable {
     /// Estimates cost in micro-USD. Returns `None` if rate or either token count is missing
     /// (never silently treats missing data as zero).
     pub fn estimate_micro_usd(&self, model_ref: &str, usage: TokenUsage) -> Option<i64> {
-        let rate = self.rates.get(model_ref)?;
+        let rate = self.rates.get(model_ref).copied().or_else(|| {
+            if self.catalog_fallback {
+                crate::provider::catalog::pricing_rate(model_ref)
+            } else {
+                None
+            }
+        })?;
         let input = usage.input_tokens?;
         let output = usage.output_tokens?;
         let input_num = u128::from(input) * u128::from(rate.input_micro_usd_per_million);

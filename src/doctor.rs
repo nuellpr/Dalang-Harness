@@ -1,4 +1,4 @@
-//! Readiness diagnostics (`dalang --doctor` / TUI `/doctor`), inspired by REA's Doctor: every
+//! Readiness diagnostics (`harness --doctor` / TUI `/doctor`), inspired by REA's Doctor: every
 //! check reports status, evidence, and a concrete remediation when something is missing.
 
 use std::path::Path;
@@ -61,7 +61,7 @@ impl DoctorReport {
 
     /// Human-readable report with one line per check and remediation hints.
     pub fn to_text(&self, root: &Path) -> String {
-        let mut out = format!("Dalang Doctor — {}\n", crate::display_root(root));
+        let mut out = format!("Harness Doctor — {}\n", crate::display_root(root));
         for check in &self.checks {
             out.push_str(&format!(
                 "[{:<4}] {:<18}: {}",
@@ -155,7 +155,7 @@ pub fn run_doctor(
             "Workspace",
             CheckStatus::Fail,
             format!("root tidak valid: {err}"),
-            Some("Jalankan dalang di dalam direktori proyek yang ada.".into()),
+            Some("Jalankan harness di dalam direktori proyek yang ada.".into()),
         ),
     }
 
@@ -187,13 +187,14 @@ pub fn run_doctor(
             CheckStatus::Warn,
             format!("{} belum ada", crate::display_root(&config_dir)),
             Some(
-                "Akan dibuat otomatis saat login/provider pertama, atau jalankan /provider.".into(),
+                "Akan dibuat otomatis saat `harness auth login` pertama atau F5 /connect di TUI."
+                    .into(),
             ),
         );
     }
 
     // 3. Local state database.
-    let db_path = root.join(".dalang").join("state.db");
+    let db_path = crate::brand::project_state_db_path(root);
     if db_path.is_file() {
         let sessions = SessionStore::open(&db_path)
             .ok()
@@ -214,7 +215,7 @@ pub fn run_doctor(
                 "State DB",
                 CheckStatus::Warn,
                 format!("{} ada tetapi gagal dibaca", crate::display_root(&db_path)),
-                Some("Periksa izin file atau hapus .dalang/state.db jika rusak (riwayat sesi akan hilang).".into()),
+                Some("Periksa izin file atau hapus .harness/state.db jika rusak (riwayat sesi akan hilang).".into()),
             ),
         }
     } else {
@@ -246,7 +247,7 @@ pub fn run_doctor(
             "Provider URL",
             CheckStatus::Fail,
             format!("{provider} → {base_url} (tidak valid: wajib https:// atau http:// loopback)"),
-            Some("Perbaiki base URL lewat /provider (F5).".into()),
+            Some("Perbaiki base URL lewat F5 /connect atau daftarkan provider kustom.".into()),
         ),
         None => push_check(
             &mut checks,
@@ -254,7 +255,9 @@ pub fn run_doctor(
             "Provider URL",
             CheckStatus::Fail,
             format!("provider '{provider}' belum terdaftar"),
-            Some("Daftarkan provider OpenAI-compatible lewat /provider (F5).".into()),
+            Some(
+                "Pilih provider bawaan lewat `harness auth login` atau F5 /connect di TUI.".into(),
+            ),
         ),
     }
 
@@ -265,7 +268,7 @@ pub fn run_doctor(
             "provider_auth",
             "Provider auth",
             CheckStatus::Ok,
-            format!("API key tersedia [REDACTED] ({env_var} / ~/.dalang/.env)"),
+            format!("API key tersedia [REDACTED] ({env_var} / ~/.harness/.env)"),
             None,
         );
     } else {
@@ -276,7 +279,7 @@ pub fn run_doctor(
             CheckStatus::Fail,
             format!("API key untuk '{provider}' belum diatur"),
             Some(format!(
-                "Set env {env_var} atau isi API key lewat /provider (F5)."
+                "Jalankan `harness auth login {provider}` (atau set env {env_var})."
             )),
         );
     }
@@ -346,15 +349,15 @@ pub fn run_doctor(
             "Login web",
             CheckStatus::Warn,
             "sesi web ada tetapi akun belum tertaut Google",
-            Some("Jalankan `dalang --login-web`.".into()),
+            Some("Jalankan `harness --login-web` bila ingin sinkronisasi plugin.".into()),
         ),
         None => push_check(
             &mut checks,
             "web_login",
-            "Login web",
-            CheckStatus::Warn,
-            "belum login ke website Dalang",
-            Some("Jalankan `dalang --login-web` (wajib saat pertama kali).".into()),
+            "Login web (opsional)",
+            CheckStatus::Ok,
+            "tidak login — tidak diperlukan; API key cukup lewat `harness auth login`",
+            Some("Opsional: `harness --login-web` untuk sinkronisasi plugin dari website.".into()),
         ),
     }
 
@@ -379,7 +382,7 @@ pub fn run_doctor(
             "policy",
             "Kebijakan path",
             CheckStatus::Ok,
-            "proteksi .env/.git/.dalang & file sensitif aktif",
+            "proteksi .env/.git/.harness/.dalang & file sensitif aktif",
             None,
         );
     } else {
@@ -496,6 +499,6 @@ mod tests {
         assert_eq!(by_id("provider_url").status, CheckStatus::Fail);
         assert!(by_id("provider_url").remediation.is_some());
         assert_eq!(by_id("model").status, CheckStatus::Fail);
-        assert_eq!(by_id("web_login").status, CheckStatus::Warn);
+        assert_eq!(by_id("web_login").status, CheckStatus::Ok);
     }
 }

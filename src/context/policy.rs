@@ -7,7 +7,9 @@ use thiserror::Error;
 
 use crate::provider::ContextFileSnapshot;
 
-pub const DEFAULT_MAX_FILE_BYTES: usize = 512 * 1024;
+/// OpenCode media/read ingestion ceiling is 20 MB (module 405 `Nu=20971520`); text reads are
+/// still paginated to 2000 lines / 51200 bytes per call by the read tool.
+pub const DEFAULT_MAX_FILE_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum PolicyError {
@@ -69,6 +71,7 @@ pub fn is_sensitive_segment(seg: &str) -> bool {
         return false;
     }
     if cleaned == ".git"
+        || cleaned == ".harness"
         || cleaned == ".dalang"
         || cleaned == ".env"
         || cleaned.starts_with(".env.")
@@ -285,7 +288,7 @@ impl ContextPolicy {
     }
 
     /// Validates a safe target path for creating a brand-new file inside `self.root`.
-    /// Rejects path traversal, escaping symlink ancestors, existing files, and `.env`/`.git`/`.dalang`.
+    /// Rejects path traversal, escaping symlink ancestors, existing files, and `.env`/`.git`/`.harness`/`.dalang`.
     pub fn validate_new_file_target(
         &self,
         relative_path: &str,
@@ -322,7 +325,7 @@ impl ContextPolicy {
         }
 
         // Verify the nearest existing ancestor (including dangling symlinks) resolves inside `self.root`
-        // and does not resolve into a sensitive directory (e.g., `.git`, `.dalang`).
+        // and does not resolve into a sensitive directory (e.g., `.git`, `.harness`, `.dalang`).
         let mut ancestor = target.parent();
         while let Some(dir) = ancestor {
             if let Ok(meta) = fs::symlink_metadata(dir) {

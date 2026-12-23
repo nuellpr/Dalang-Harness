@@ -43,7 +43,7 @@ use crate::session::subagent::{
 use crate::session::switch::{apply_model_switch, prepare_model_switch, SwitchConfirmation};
 use crate::tools::{
     assess_shell_command, build_agent_system_prompt_with_files, builtin_tool_definitions,
-    builtin_tool_definitions_for_mode, classify_tool, exec_readonly_tool, exec_run_command,
+    builtin_tool_definitions_for_mode, classify_tool, exec_readonly_tool, exec_shell_tool,
     prepare_edit_file, prepare_write_file, resolve_at_file_mentions, AgentMode,
     CommandSafetyVerdict, PendingWriteAction, ToolKind,
 };
@@ -56,6 +56,7 @@ use crate::ui::extensions::{
 };
 use crate::ui::logo::{gunungan_logo_lines, FLAME_GOLD, SLATE_BASE, SLATE_LIGHT, TERRACOTTA};
 use crate::ui::markdown::render_markdown_lines;
+use crate::ui::mcp_inspect::McpUsageStat;
 use crate::ui::monitor::{
     render_monitor_panel, AgentState, EventLevel, MonitorState, MonitorSummary, WorkerStatus,
 };
@@ -69,8 +70,12 @@ mod commands;
 use crate::usage::meter::{PricingTable, RecordedUsage, UsageMeter};
 use commands::*;
 
-const MAX_AGENT_STEPS: usize = 12;
-const MAX_YOLO_STEPS: usize = 48;
+/// OpenCode parity: no default agent step cap; optional override via HARNESS_MAX_STEPS.
+fn agent_step_limit() -> Option<usize> {
+    crate::brand::env_var("HARNESS_MAX_STEPS")
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+}
 
 const SLASH_COMMANDS: &[(&str, &str)] = &[
     (
@@ -82,8 +87,12 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
         "Kembali ke mode BUILD (akses penuh edit, shell, & MCP; atau tekan Tab)",
     ),
     (
+        "/connect",
+        "Hubungkan provider bawaan (318+ provider) & pasang API key ala opencode (F5)",
+    ),
+    (
         "/provider",
-        "Tambah/ganti provider OpenAI-compatible & muat model + effort asli (F5)",
+        "Alias /connect: pilih provider atau tambah provider kustom (F5)",
     ),
     (
         "/models",
@@ -124,6 +133,18 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     (
         "/oauth",
         "Buka Extensions Hub untuk login/kelola koneksi OAuth 2.0 + PKCE",
+    ),
+    (
+        "/mcp-inspect",
+        "Inspeksi MCP aktif: server, tools, pemakaian & konteks yang disuntikkan",
+    ),
+    (
+        "/bg ",
+        "Jalankan perintah shell di latar belakang, mis. /bg npm run dev",
+    ),
+    (
+        "/jobs",
+        "Lihat job latar belakang (atau /jobs kill <id> untuk menghentikan)",
     ),
     (
         "/sync",
@@ -188,7 +209,7 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
         "/help",
         "Buka overlay bantuan: pintasan, slash commands, & perintah kustom (F1)",
     ),
-    ("/exit", "Keluar dari Dalang (alias /quit)"),
+    ("/exit", "Keluar dari Harness (alias /quit)"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +222,8 @@ enum ActiveView {
     Extensions,
     Sessions,
     Monitor,
+    McpInspect,
+    Jobs,
 }
 
 struct InFlightResult {
@@ -212,14 +235,17 @@ enum PendingToolApproval {
     Write(PendingWriteAction),
     Shell {
         tool_call_id: String,
+        tool_name: String,
         command: String,
         timeout_secs: Option<u64>,
+        job_id: Option<String>,
     },
 }
 
 struct ShellCallResult {
     gen_id: u64,
     tool_call_id: String,
+    tool_name: String,
     output: String,
 }
 
@@ -397,6 +423,11 @@ struct AppState {
     subagent_result_rx: mpsc::UnboundedReceiver<SubagentResultMsg>,
     subagent_result_tx: mpsc::UnboundedSender<SubagentResultMsg>,
     web_sync_running: bool,
+    mcp_usage: HashMap<String, McpUsageStat>,
+    mcp_inspect_scroll: u16,
+    jobs_scroll: u16,
+    activity_detail: Option<String>,
+    activity_started: Option<Instant>,
     should_quit: bool,
 }
 
@@ -520,8 +551,7 @@ impl AppState {
             runner.active_effort = registry.saved_effort(&runner.active_model);
         }
         let picker = ContextPickerState::from_policy(&runner.policy);
-        let provider_wizard =
-            ProviderWizardState::open_form(&registry, &runner.active_model.provider);
+        let provider_wizard = ProviderWizardState::idle();
         let ext_view = ExtensionsViewState::open(ExtensionsTab::McpMarket);
         let (delta_tx, delta_rx) = mpsc::unbounded_channel();
         let (result_tx, result_rx) = mpsc::unbounded_channel();
@@ -541,7 +571,7 @@ impl AppState {
         let git_branch = detect_git_branch(runner.policy.root());
         let resumed_session = !runner.history.is_empty();
         let callout_text = if runner.history.is_empty() {
-            "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /provider · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
+            "Ketik tugas + Enter (Shift+Enter baris baru). Pintasan: F2 /files · F5 /connect (pasang API key) · F6 /models · F7 /market · F8 /plugins · F9 /skills · F10 /sessions."
                 .to_string()
         } else {
             format!(
@@ -658,6 +688,11 @@ impl AppState {
             subagent_result_rx,
             subagent_result_tx,
             web_sync_running: false,
+            mcp_usage: HashMap::new(),
+            mcp_inspect_scroll: 0,
+            jobs_scroll: 0,
+            activity_detail: None,
+            activity_started: None,
             should_quit: false,
         };
         state.refresh_workspace_files();
@@ -900,30 +935,30 @@ impl AppState {
 
     fn open_models_view(&mut self) {
         let provider = self.runner.active_model.provider.clone();
-        if let Some(entry) = self.registry.get(&provider) {
-            if !entry.models.is_empty() {
-                self.provider_wizard = ProviderWizardState::open_models(
-                    entry.name.clone(),
-                    entry.base_url.clone(),
-                    entry.models.clone(),
-                    Some(&self.runner.active_model.model),
-                    self.runner.active_effort,
-                );
-                self.view = ActiveView::Provider;
-                return;
-            }
+        let base_url = self
+            .registry
+            .provider_base_url(&provider)
+            .unwrap_or_default();
+        let models = self.registry.known_models(&provider);
+        if !models.is_empty() {
+            self.provider_wizard = ProviderWizardState::open_models(
+                provider,
+                base_url,
+                models,
+                Some(&self.runner.active_model.model),
+                self.runner.active_effort,
+            );
+            self.view = ActiveView::Provider;
+            return;
         }
-        if provider != "anthropic" {
-            if let (Some(base_url), Some(api_key)) = (
-                self.registry.provider_base_url(&provider),
-                self.registry.resolve_api_key(&provider),
-            ) {
-                self.provider_wizard = ProviderWizardState::open_form(&self.registry, &provider);
+        if let Some(api_key) = self.registry.resolve_api_key(&provider) {
+            if !base_url.is_empty() {
+                self.provider_wizard = ProviderWizardState::open_picker(&self.registry, &provider);
                 self.start_model_discovery(provider, base_url, api_key, false);
                 return;
             }
         }
-        self.provider_wizard = ProviderWizardState::open_form(&self.registry, &provider);
+        self.provider_wizard = ProviderWizardState::open_picker(&self.registry, &provider);
         self.view = ActiveView::Provider;
     }
 

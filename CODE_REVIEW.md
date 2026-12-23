@@ -1,4 +1,4 @@
-# Standar & Proses Code Review — Dalang Harness
+# Standar & Proses Code Review — Harness
 
 | Field | Nilai |
 | :--- | :--- |
@@ -182,7 +182,7 @@ Pakai bentuk singkat di `.github/pull_request_template.md`; item detail di bawah
 ### 5.4 Security (Keamanan)
 
 - [ ] **Trust boundary dihormati:** containment root workspace (`ContextPolicy::validate_candidate`, cek symlink, `validate_new_file_target`), path traversal (`..`, path absolut, drive/UNC Windows, NTFS ADS `:`), kebijakan file sensitif (`is_sensitive_segment`) tetap diterapkan pada path baru.
-- [ ] **Rahasia:** tidak ada kredensial hardcode; rahasia hanya di `~/.dalang/.env`, overlay env, atau store DPAPI/`0600`; tidak pernah di-log, tidak di pesan error, tidak di URL/argumen proses; impl `Debug` meredaksi token.
+- [ ] **Rahasia:** tidak ada kredensial hardcode; rahasia hanya di `~/.harness/.env`, overlay env, atau store DPAPI/`0600`; tidak pernah di-log, tidak di pesan error, tidak di URL/argumen proses; impl `Debug` meredaksi token.
 - [ ] **Auth & sesi (`server.py`):** SQL hanya berparameter; flag cookie (`HttpOnly`, `SameSite`, `Secure`); cek Origin untuk write ber-cookie; OTP sekali pakai + lockout + perbandingan constant-time; invalidasi sesi saat ganti/reset password; tanpa enumerasi pengguna di respons maupun timing.
 - [ ] **OAuth/MCP:** PKCE `S256`, validasi state, validasi URL HTTPS/loopback, token terikat origin endpoint kurasi (`is_curated_oauth_endpoint`), tanpa token ke URL sembarang, env stdio dibersihkan dari rahasia, batas ukuran/waktu pada body HTTP dan output anak.
 - [ ] **Eksekusi shell/tool:** update denylist/guard mencakup bentuk perintah baru; verdict `Warn` tetap minta konfirmasi di mode YOLO; prompt approval tidak bisa di-auto-accept oleh ketikan type-ahead; teks dari model disanitasi sebelum output terminal (`sanitize_terminal_text`).

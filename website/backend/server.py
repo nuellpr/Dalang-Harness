@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dalang Web API: SQLite auth (scrypt + Resend OTP 5x/24h lockout + Google OAuth) & Plugin Directory."""
+"""Harness Web API: SQLite auth (scrypt + Resend OTP 5x/24h lockout + Google OAuth) & Plugin Directory."""
 
 from __future__ import annotations
 
@@ -24,12 +24,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlencode, urlparse
 
-HOST = os.environ.get("DALANG_API_HOST", "127.0.0.1")
-PORT = int(os.environ.get("DALANG_API_PORT", "8787"))
-DB_PATH = os.environ.get("DALANG_API_DB", "/var/lib/dalang-web/dalang_web.db")
-PUBLIC_BASE_URL = os.environ.get("DALANG_PUBLIC_URL", "https://dalangharness.web.id").rstrip("/")
+HOST = os.environ.get("HARNESS_API_HOST") or os.environ.get("DALANG_API_HOST", "127.0.0.1")
+PORT = int(os.environ.get("HARNESS_API_PORT") or os.environ.get("DALANG_API_PORT", "8787"))
+DB_PATH = os.environ.get("HARNESS_API_DB") or os.environ.get("DALANG_API_DB", "/var/lib/dalang-web/dalang_web.db")
+PUBLIC_BASE_URL = (os.environ.get("HARNESS_PUBLIC_URL") or os.environ.get("DALANG_PUBLIC_URL", "https://dalangharness.web.id")).rstrip("/")
 RESEND_API_KEY = os.environ.get("RESEND_API_KEY", "").strip()
-RESEND_FROM = os.environ.get("RESEND_FROM", "Dalang Harness <noreply@dalangharness.web.id>").strip()
+RESEND_FROM = os.environ.get("RESEND_FROM", "Harness <noreply@dalangharness.web.id>").strip()
 GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
 GOOGLE_REDIRECT_URI = os.environ.get(
@@ -50,7 +50,7 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,48}$")
 OTP_CODE_RE = re.compile(r"^\d{6}$")
 CLI_STATE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
 # Server-side pepper for OTP hashes (set DALANG_OTP_PEPPER in production so hashes survive restarts).
-OTP_PEPPER = os.environ.get("DALANG_OTP_PEPPER", "").strip().encode("utf-8") or secrets.token_bytes(32)
+OTP_PEPPER = (os.environ.get("HARNESS_OTP_PEPPER") or os.environ.get("DALANG_OTP_PEPPER", "")).strip().encode("utf-8") or secrets.token_bytes(32)
 
 
 def is_valid_email(email: str) -> bool:
@@ -143,7 +143,7 @@ _OTP_EMAIL_LOCKS_GUARD = threading.Lock()
 _OTP_EMAIL_LOCKS: dict[str, list[Any]] = {}
 # Bound concurrent scrypt work so login floods cannot exhaust CPU/memory.
 _SCRYPT_SEM = threading.BoundedSemaphore(
-    max(1, int(os.environ.get("DALANG_SCRYPT_MAX_CONCURRENCY", "4")))
+    max(1, int(os.environ.get("HARNESS_SCRYPT_MAX_CONCURRENCY") or os.environ.get("DALANG_SCRYPT_MAX_CONCURRENCY", "4")))
 )
 # Minimum response time for forgot-password so unknown emails are not trivially distinguishable
 # by response latency from registered ones (which synchronously call the email provider).
@@ -274,10 +274,10 @@ def send_otp_email_via_resend(to_email: str, code: str, purpose: str, display_na
         "reset": "Reset Kata Sandi",
     }.get(purpose, "Verifikasi Akun")
     greeting = f"Halo {html.escape(display_name)}," if display_name else "Halo,"
-    subject = f"{code} — Kode OTP {action_label} Dalang Harness"
+    subject = f"{code} — Kode OTP {action_label} Harness"
     html_body = f"""
     <div style="font-family:'Plus Jakarta Sans',Arial,sans-serif;background:#0c0e13;color:#f3f5f8;padding:32px;border-radius:14px;max-width:520px;margin:0 auto;border:1px solid #262e3d;">
-      <div style="font-size:13px;letter-spacing:0.12em;color:#ecb062;font-weight:700;margin-bottom:8px;">DALANG HARNESS</div>
+      <div style="font-size:13px;letter-spacing:0.12em;color:#ecb062;font-weight:700;margin-bottom:8px;">HARNESS</div>
       <h2 style="margin:0 0 12px;font-size:20px;color:#f3f5f8;">Kode Verifikasi {action_label}</h2>
       <p style="margin:0 0 18px;color:#b0bcce;line-height:1.6;">{greeting} gunakan kode 6 digit berikut untuk menyelesaikan proses {action_label.lower()} di <strong>dalangharness.web.id</strong>:</p>
       <div style="background:#141923;border:1px solid rgba(236,176,98,0.45);border-radius:12px;padding:18px;text-align:center;font-family:'JetBrains Mono',monospace;font-size:32px;letter-spacing:0.28em;font-weight:700;color:#ecb062;margin-bottom:18px;">
@@ -288,7 +288,7 @@ def send_otp_email_via_resend(to_email: str, code: str, purpose: str, display_na
     </div>
     """.strip()
     text_body = (
-        f"Kode OTP {action_label} Dalang Harness: {code}\n"
+        f"Kode OTP {action_label} Harness: {code}\n"
         f"Berlaku 10 menit. Maksimal 5 kali percobaan (cooldown 24 jam jika gagal 5x).\n"
         f"Abaikan email ini jika bukan Anda yang meminta."
     )
@@ -309,7 +309,7 @@ def send_otp_email_via_resend(to_email: str, code: str, purpose: str, display_na
         headers={
             "Authorization": f"Bearer {RESEND_API_KEY}",
             "Content-Type": "application/json",
-            "User-Agent": "DalangHarnessWeb/1.0",
+            "User-Agent": "HarnessWeb/1.0",
         },
         method="POST",
     )
@@ -800,7 +800,7 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         "mcps": [r["endpoint"]] if r["kind"] in ("mcp", "plugin") else [],
                         "skills": [r["id"]] if r["kind"] == "skill" else [],
                     },
-                    "cli_hint": f"dalang → F7 /market → Ctrl+N (Custom: {r['name']})",
+                    "cli_hint": f"harness → F7 /market → Ctrl+N (Custom: {r['name']})",
                     "installed": st is not None,
                     "enabled": bool(st["enabled"]) if st is not None else False,
                     "oauth_connected": bool(st["oauth_connected"]) if st is not None else False,
@@ -1698,9 +1698,9 @@ class DalangAPIHandler(BaseHTTPRequestHandler):
                         "token": token,
                         # Prefer the environment variable so the token never appears in the
                         # process list or shell history.
-                        "login_command": f"DALANG_WEB_TOKEN={token} dalang --login-web",
-                        "login_command_powershell": f"$env:DALANG_WEB_TOKEN='{token}'; dalang --login-web",
-                        "sync_command": "dalang --sync-plugins",
+                        "login_command": f"HARNESS_WEB_TOKEN={token} harness --login-web",
+                        "login_command_powershell": f"$env:HARNESS_WEB_TOKEN='{token}'; harness --login-web",
+                        "sync_command": "harness --sync-plugins",
                     },
                 )
                 return

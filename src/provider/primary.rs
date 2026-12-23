@@ -49,16 +49,16 @@ fn first_non_empty_env(vars: &[&str]) -> Option<String> {
 }
 
 impl PrimaryProvider {
-    /// Builds the adapter using `DALANG_OPENAI_API_KEY` or `OPENAI_API_KEY` from the environment.
+    /// Builds the adapter using `HARNESS_OPENAI_API_KEY` or `OPENAI_API_KEY` from the environment.
     pub fn from_env() -> Result<Self, ProviderError> {
-        let api_key = first_non_empty_env(&["DALANG_OPENAI_API_KEY", "OPENAI_API_KEY"])
+        let api_key = first_non_empty_env(&["HARNESS_OPENAI_API_KEY", "OPENAI_API_KEY"])
             .ok_or_else(|| ProviderError::MissingCredentials {
                 provider: PRIMARY_PROVIDER_NAME.to_string(),
                 env_var: "OPENAI_API_KEY".to_string(),
-                guidance: "Atur env OPENAI_API_KEY (atau DALANG_OPENAI_API_KEY) sebelum mengirim. Draf tugas Anda tetap tersimpan.".to_string(),
+                guidance: "Atur env OPENAI_API_KEY (atau HARNESS_OPENAI_API_KEY) sebelum mengirim. Draf tugas Anda tetap tersimpan.".to_string(),
             })?;
 
-        let base_url = first_non_empty_env(&["DALANG_OPENAI_BASE_URL"])
+        let base_url = first_non_empty_env(&["HARNESS_OPENAI_BASE_URL"])
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
 
         Self::with_config(api_key, base_url, 120_000)
@@ -84,7 +84,7 @@ impl PrimaryProvider {
             return Err(ProviderError::MissingCredentials {
                 provider: provider_name,
                 env_var: "OPENAI_API_KEY".to_string(),
-                guidance: "Atur API key penyedia melalui /provider atau environment variable sebelum mengirim.".to_string(),
+                guidance: "Atur API key penyedia melalui F5 /connect atau `harness auth login` atau environment variable sebelum mengirim.".to_string(),
             });
         }
         let base_url = base_url.into();
@@ -452,11 +452,13 @@ fn transient_retry_delay(
     headers: &reqwest::header::HeaderMap,
     attempt: u32,
 ) -> Option<Duration> {
+    // OpenCode/OpenAI/Anthropic SDK parity: maxRetries = 2 (3 attempts total), retry on
+    // 408/409/429 and 5xx, exponential backoff 1s -> 2s, honoring Retry-After up to 15s.
     if attempt >= 2 {
         return None;
     }
-    let is_retryable =
-        status == reqwest::StatusCode::TOO_MANY_REQUESTS || matches!(status.as_u16(), 502..=504);
+    let code = status.as_u16();
+    let is_retryable = matches!(code, 408 | 409 | 429) || (500..=599).contains(&code);
     if !is_retryable {
         return None;
     }
@@ -464,7 +466,7 @@ fn transient_retry_delay(
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|s| s.clamp(1, 10))
+        .map(|s| s.clamp(1, 15))
         .unwrap_or_else(|| 1u64 << attempt);
     Some(Duration::from_secs(secs))
 }
@@ -981,7 +983,7 @@ mod tests {
         let server = MockServer::start().await;
         let sse_body = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"Halo \"}}]}\n\n",
-            "data: {\"choices\":[{\"delta\":{\"content\":\"Dalang!\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Harness!\"}}]}\n\n",
             "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":30,\"completion_tokens\":12}}\n\n",
             "data: [DONE]\n\n"
         );
@@ -1007,14 +1009,14 @@ mod tests {
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = adapter.send_stream(&req, tx).await.unwrap();
-        assert_eq!(res.text, "Halo Dalang!");
+        assert_eq!(res.text, "Halo Harness!");
         assert_eq!(res.usage.input_tokens, Some(30));
         assert_eq!(res.usage.output_tokens, Some(12));
         let mut deltas = Vec::new();
         while let Ok(d) = rx.try_recv() {
             deltas.push(d);
         }
-        assert_eq!(deltas, vec!["Halo ", "Dalang!"]);
+        assert_eq!(deltas, vec!["Halo ", "Harness!"]);
     }
 
     #[tokio::test]
@@ -1086,6 +1088,46 @@ mod tests {
         assert_eq!(body2["messages"][1]["tool_calls"][0]["id"], "call_abc");
         assert_eq!(body2["messages"][2]["role"], "tool");
         assert_eq!(body2["messages"][2]["tool_call_id"], "call_abc");
+    }
+
+    #[test]
+    fn retry_policy_matches_sdk_defaults() {
+        use reqwest::header::HeaderMap;
+        use reqwest::StatusCode;
+        let empty = HeaderMap::new();
+        // maxRetries=2 → retries on attempt 0 and 1 only.
+        for code in [408u16, 409, 429, 500, 502, 503, 504] {
+            let status = StatusCode::from_u16(code).unwrap();
+            assert!(
+                transient_retry_delay(status, &empty, 0).is_some(),
+                "code {code} attempt 0"
+            );
+            assert!(
+                transient_retry_delay(status, &empty, 1).is_some(),
+                "code {code} attempt 1"
+            );
+            assert!(
+                transient_retry_delay(status, &empty, 2).is_none(),
+                "code {code} attempt 2"
+            );
+        }
+        for code in [400u16, 401, 403, 404, 422] {
+            let status = StatusCode::from_u16(code).unwrap();
+            assert!(
+                transient_retry_delay(status, &empty, 0).is_none(),
+                "code {code} must not retry"
+            );
+        }
+        let mut headers = HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "120".parse().unwrap());
+        assert_eq!(
+            transient_retry_delay(StatusCode::TOO_MANY_REQUESTS, &headers, 0),
+            Some(Duration::from_secs(15))
+        );
+        assert_eq!(
+            transient_retry_delay(StatusCode::TOO_MANY_REQUESTS, &empty, 1),
+            Some(Duration::from_secs(2))
+        );
     }
 
     #[tokio::test]

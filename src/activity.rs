@@ -2,9 +2,9 @@
 //! and `rea_timings` JSON-Lines records on stderr).
 //!
 //! When `--progress` is enabled every phase transition writes one line to stderr:
-//! `{"dalang_progress":{"version":1,"sequence":1,"ts_ms":...,"phase":"...","agent":"main","message":"..."}}`
+//! `{"harness_progress":{"version":1,"sequence":1,"ts_ms":...,"phase":"...","agent":"main","message":"..."}}`
 //! When `--timings` is enabled a single timing record is written at the end:
-//! `{"dalang_timings":{"version":1,"total_ms":...,"request_ms":...,"tool_ms":...,"subagent_ms":...,...}}`
+//! `{"harness_timings":{"version":1,"total_ms":...,"request_ms":...,"tool_ms":...,"subagent_ms":...,...}}`
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +31,9 @@ pub struct ProgressRecord {
     pub step: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_steps: Option<usize>,
+    /// Optional structured details for rich activity timelines (tool args, diff stats, output preview).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<serde_json::Value>,
 }
 
 /// Emits structured progress events as JSON Lines on stderr when enabled. Thread-safe so it can
@@ -66,6 +69,29 @@ impl ProgressEmitter {
         message: impl Into<String>,
         step: Option<(usize, usize)>,
     ) {
+        self.emit_record(phase, agent, message.into(), step, None);
+    }
+
+    /// Emits a progress event carrying structured `details` (tool kind, path, diff stats, output preview).
+    pub fn emit_details(
+        &self,
+        phase: &str,
+        agent: &str,
+        message: impl Into<String>,
+        step: Option<(usize, usize)>,
+        details: serde_json::Value,
+    ) {
+        self.emit_record(phase, agent, message.into(), step, Some(details));
+    }
+
+    fn emit_record(
+        &self,
+        phase: &str,
+        agent: &str,
+        message: String,
+        step: Option<(usize, usize)>,
+        details: Option<serde_json::Value>,
+    ) {
         if !self.enabled {
             return;
         }
@@ -76,11 +102,13 @@ impl ProgressEmitter {
             ts_ms: epoch_ms(),
             phase: phase.to_string(),
             agent: agent.to_string(),
-            message: message.into(),
+            message,
             step: step.map(|(cur, _)| cur),
             max_steps: step.map(|(_, max)| max),
+            details,
         };
-        if let Ok(line) = serde_json::to_string(&serde_json::json!({ "dalang_progress": record })) {
+        if let Ok(line) = serde_json::to_string(&serde_json::json!({ "harness_progress": record }))
+        {
             let mut stderr = std::io::stderr().lock();
             let _ = writeln!(stderr, "{line}");
             let _ = stderr.flush();
@@ -107,7 +135,7 @@ impl Timings {
 
     pub fn to_record(&self) -> serde_json::Value {
         serde_json::json!({
-            "dalang_timings": {
+            "harness_timings": {
                 "version": 1,
                 "total_ms": self.total_ms,
                 "request_ms": self.request_ms,
@@ -145,7 +173,7 @@ mod tests {
             subagent_calls: 1,
         };
         let rec = t.to_record();
-        let inner = &rec["dalang_timings"];
+        let inner = &rec["harness_timings"];
         assert_eq!(inner["version"], 1);
         assert_eq!(inner["total_ms"], 1200);
         assert_eq!(inner["request_ms"], 900);
@@ -167,10 +195,12 @@ mod tests {
             message: "kirim".into(),
             step: None,
             max_steps: None,
+            details: None,
         };
         let value = serde_json::to_value(&rec).unwrap();
         assert!(value.get("step").is_none());
         assert!(value.get("max_steps").is_none());
+        assert!(value.get("details").is_none());
         assert_eq!(value["phase"], "request");
     }
 }

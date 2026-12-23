@@ -96,14 +96,73 @@ impl AppState {
             };
             return;
         }
-        if raw == "/provider" {
-            self.provider_wizard =
-                ProviderWizardState::open_form(&self.registry, &self.runner.active_model.provider);
+        if raw == "/provider" || raw == "/connect" {
+            self.provider_wizard = ProviderWizardState::open_picker(
+                &self.registry,
+                &self.runner.active_model.provider,
+            );
             self.view = ActiveView::Provider;
             return;
         }
         if raw == "/models" {
             self.open_models_view();
+            return;
+        }
+        if raw == "/mcp-inspect" || raw == "/mcp-inspect --json" {
+            self.extensions.reload_oauth_store();
+            self.mcp_inspect_scroll = 0;
+            self.view = ActiveView::McpInspect;
+            return;
+        }
+        if let Some(cmd) = raw.strip_prefix("/bg ") {
+            let cmd = cmd.trim();
+            if cmd.is_empty() {
+                self.status_notice = "Penggunaan: /bg <perintah shell>".into();
+            } else {
+                match assess_shell_command(cmd) {
+                    CommandSafetyVerdict::Block(reason) => {
+                        self.status_notice = format!(
+                            "Perintah /bg diblokir oleh kebijakan keamanan shell: {reason}"
+                        );
+                    }
+                    CommandSafetyVerdict::Warn(reason) => {
+                        self.status_notice = format!(
+                            "Perintah /bg berisiko tinggi ({reason}) — jalankan manual di terminal bila yakin."
+                        );
+                    }
+                    CommandSafetyVerdict::Allow => {
+                        match crate::tools::background::start_background_command(
+                            self.runner.policy.root(),
+                            cmd,
+                            None,
+                        ) {
+                            Ok(msg) => {
+                                self.status_notice = msg.lines().next().unwrap_or(&msg).to_string();
+                                self.monitor_event(
+                                    "main",
+                                    EventLevel::Info,
+                                    format!("Background job dimulai: {cmd}"),
+                                );
+                            }
+                            Err(err) => {
+                                self.status_notice = format!("Gagal memulai /bg: {err}");
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if raw == "/jobs" {
+            self.jobs_scroll = 0;
+            self.view = ActiveView::Jobs;
+            return;
+        }
+        if let Some(id) = raw
+            .strip_prefix("/jobs kill ")
+            .or_else(|| raw.strip_prefix("/jobs stop "))
+        {
+            self.status_notice = crate::tools::background::stop_background_command(id.trim());
             return;
         }
         if raw == "/oauth" {
@@ -122,12 +181,12 @@ impl AppState {
                 return;
             }
             let Some(cfg_dir) = ExtensionManager::default_config_dir() else {
-                self.status_notice = "Direktori ~/.dalang tidak ditemukan.".into();
+                self.status_notice = "Direktori ~/.harness tidak ditemukan.".into();
                 return;
             };
             let Some(cfg) = crate::extensions::load_web_sync_config(&cfg_dir) else {
                 self.status_notice =
-                    "Belum login ke Dalang Web. Jalankan `DALANG_WEB_TOKEN=<TOKEN> dalang --login-web` di terminal."
+                    "Belum login ke Harness Web. Jalankan `HARNESS_WEB_TOKEN=<TOKEN> harness --login-web` di terminal."
                         .into();
                 return;
             };
@@ -585,7 +644,7 @@ impl AppState {
         }
         if raw == "/init" {
             self.start_user_task(
-                "Analisis struktur proyek ini (gunakan list_files/read_file seperlunya), lalu buat atau perbarui file `DALANG.md` di root proyek berisi panduan singkat untuk agen AI berikutnya: ringkasan proyek, perintah build/test/lint, struktur folder penting, konvensi kode, dan hal yang harus dihindari. Gunakan write_file dan jelaskan ringkas setelah selesai."
+                "Analisis struktur proyek ini (gunakan list_files/read_file seperlunya), lalu buat atau perbarui file `HARNESS.md` di root proyek berisi panduan singkat untuk agen AI berikutnya: ringkasan proyek, perintah build/test/lint, struktur folder penting, konvensi kode, dan hal yang harus dihindari. Gunakan write_file dan jelaskan ringkas setelah selesai."
                     .to_string(),
             );
             return;
@@ -611,7 +670,7 @@ impl AppState {
                 let prompt = expand_custom_command(&cc.template, args);
                 if prompt.is_empty() {
                     self.status_notice = format!(
-                        "Perintah /{} kosong. Isi templat di .dalang/commands/{}.md.",
+                        "Perintah /{} kosong. Isi templat di .harness/commands/{}.md.",
                         cc.name, cc.name
                     );
                 } else {

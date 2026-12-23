@@ -158,7 +158,7 @@
             "args": [
               "-y",
               "mcp-server-sqlite-npx",
-              ".dalang/state.db"
+              ".harness/state.db"
             ],
             "command": "npx",
             "kind": "stdio"
@@ -1173,7 +1173,7 @@
         "args": [
           "-y",
           "mcp-server-sqlite-npx",
-          ".dalang/state.db"
+          ".harness/state.db"
         ],
         "command": "npx",
         "kind": "stdio"
@@ -1774,12 +1774,12 @@
       "name": "GitHub Dev Suite",
       "kind": "plugin",
       "category": "Developer",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "GH",
       "accent": "#8b949e",
-      "summary": "Review PR, cari kode lintas repo, dan kelola issue GitHub langsung dari sesi Dalang.",
+      "summary": "Review PR, cari kode lintas repo, dan kelola issue GitHub langsung dari sesi Harness.",
       "description": "Bundel lengkap untuk alur kerja GitHub: menyertakan GitHub Official MCP (HTTP + OAuth 2.0 PKCE) dan skill PR Review untuk audit diff terstruktur.",
       "transport": "HTTP MCP + Skill",
       "components": {
@@ -1790,7 +1790,7 @@
           "pr-review"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → GitHub Dev Suite (Ctrl+L login)",
+      "cli_hint": "harness → F8 /plugins → GitHub Dev Suite (Ctrl+L login)",
       "oauth_flow": "OAuth 2.0 + PKCE (S256)",
       "ref": {
         "kind": "plugin",
@@ -1802,7 +1802,7 @@
       "name": "Google Workspace Suite",
       "kind": "plugin",
       "category": "Productivity",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "GW",
@@ -1818,7 +1818,7 @@
           "google-workspace-oauth"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Google Workspace Suite (Ctrl+L login)",
+      "cli_hint": "harness → F8 /plugins → Google Workspace Suite (Ctrl+L login)",
       "oauth_flow": "OAuth 2.0 + PKCE (S256)",
       "ref": {
         "kind": "plugin",
@@ -1830,7 +1830,7 @@
       "name": "Next.js & Vercel Suite",
       "kind": "plugin",
       "category": "Fullstack",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "VC",
@@ -1847,7 +1847,7 @@
           "nextjs-app-router"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Next.js & Vercel Suite",
+      "cli_hint": "harness → F8 /plugins → Next.js & Vercel Suite",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "plugin",
@@ -1859,7 +1859,7 @@
       "name": "Supabase Backend Suite",
       "kind": "plugin",
       "category": "Cloud & Data",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "SB",
@@ -1876,7 +1876,7 @@
           "supabase-rls-guard"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Supabase Backend Suite",
+      "cli_hint": "harness → F8 /plugins → Supabase Backend Suite",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "plugin",
@@ -1888,7 +1888,7 @@
       "name": "Frontend Design Studio",
       "kind": "plugin",
       "category": "Design",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "FG",
@@ -1905,7 +1905,7 @@
           "ui-craft"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Frontend Design Studio",
+      "cli_hint": "harness → F8 /plugins → Frontend Design Studio",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "plugin",
@@ -1917,7 +1917,7 @@
       "name": "Product & PM Suite",
       "kind": "plugin",
       "category": "Productivity",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": false,
       "icon": "PM",
@@ -1935,7 +1935,7 @@
           "spec-writer"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Product & PM Suite",
+      "cli_hint": "harness → F8 /plugins → Product & PM Suite",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "plugin",
@@ -1947,7 +1947,7 @@
       "name": "Web QA & A11y Suite",
       "kind": "plugin",
       "category": "Web & Search",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": false,
       "icon": "QA",
@@ -1963,7 +1963,7 @@
           "a11y-check"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Web QA & A11y Suite",
+      "cli_hint": "harness → F8 /plugins → Web QA & A11y Suite",
       "ref": {
         "kind": "plugin",
         "id": "web-qa-suite"
@@ -1974,7 +1974,7 @@
       "name": "Cloudflare Workers Suite",
       "kind": "plugin",
       "category": "Cloud & Data",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": false,
       "icon": "CF",
@@ -1990,7 +1990,7 @@
           "workers-best-practices"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Cloudflare Workers Suite",
+      "cli_hint": "harness → F8 /plugins → Cloudflare Workers Suite",
       "ref": {
         "kind": "plugin",
         "id": "cloudflare-stack"
@@ -2001,7 +2001,7 @@
       "name": "AppSec & Hardening Suite",
       "kind": "plugin",
       "category": "Security",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "SC",
@@ -2015,7 +2015,7 @@
           "owasp-guard"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → AppSec & Hardening Suite",
+      "cli_hint": "harness → F8 /plugins → AppSec & Hardening Suite",
       "ref": {
         "kind": "plugin",
         "id": "security-hardening"
@@ -2026,7 +2026,7 @@
       "name": "Deep Web Research Pro",
       "kind": "plugin",
       "category": "Research",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": false,
       "icon": "DR",
@@ -2043,7 +2043,7 @@
           "docs-first"
         ]
       },
-      "cli_hint": "dalang → F8 /plugins → Deep Web Research Pro",
+      "cli_hint": "harness → F8 /plugins → Deep Web Research Pro",
       "ref": {
         "kind": "plugin",
         "id": "deep-research-pro"
@@ -2067,7 +2067,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Linear → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Linear → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2092,7 +2092,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Atlassian → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Atlassian → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2109,7 +2109,7 @@
       "popular": true,
       "icon": "NT",
       "accent": "#d8dee9",
-      "summary": "Cari, baca, dan perbarui halaman serta database Notion langsung dari Dalang.",
+      "summary": "Cari, baca, dan perbarui halaman serta database Notion langsung dari Harness.",
       "description": "Server MCP remote resmi Notion dengan alur OAuth 2.0 + PKCE sehingga tidak perlu menyalin integration token manual.",
       "components": {
         "mcps": [
@@ -2117,7 +2117,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Notion → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Notion → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2142,7 +2142,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Canva → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Canva → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2167,7 +2167,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Context7 Docs → Enter",
+      "cli_hint": "harness → F7 /market → Context7 Docs → Enter",
       "ref": {
         "kind": "mcp",
         "id": "context7"
@@ -2184,14 +2184,14 @@
       "icon": "PG",
       "accent": "#336791",
       "summary": "Inspeksi skema tabel dan jalankan query read-only ke database PostgreSQL.",
-      "description": "Terhubung melalui stdio dengan variabel environment `DATABASE_URL` yang terisolasi aman di `~/.dalang/.env`.",
+      "description": "Terhubung melalui stdio dengan variabel environment `DATABASE_URL` yang terisolasi aman di `~/.harness/.env`.",
       "components": {
         "mcps": [
           "postgres"
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → PostgreSQL → Enter",
+      "cli_hint": "harness → F7 /market → PostgreSQL → Enter",
       "ref": {
         "kind": "mcp",
         "id": "postgres"
@@ -2215,7 +2215,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Stripe → Enter",
+      "cli_hint": "harness → F7 /market → Stripe → Enter",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2233,14 +2233,14 @@
       "icon": "GH",
       "accent": "#f0f6fc",
       "summary": "Cari kode, tinjau pull request, kelola issue, dan inspeksi workflow GitHub.",
-      "description": "Server MCP remote resmi GitHub dengan OAuth 2.0 + PKCE langsung dari workspace Dalang.",
+      "description": "Server MCP remote resmi GitHub dengan OAuth 2.0 + PKCE langsung dari workspace Harness.",
       "components": {
         "mcps": [
           "github"
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → GitHub Official → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → GitHub Official → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2265,7 +2265,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Gmail → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Gmail → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2290,7 +2290,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Google Calendar → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Google Calendar → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2315,7 +2315,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Google Drive → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Google Drive → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2340,7 +2340,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Slack → Enter",
+      "cli_hint": "harness → F7 /market → Slack → Enter",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2365,7 +2365,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Figma Dev Mode → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Figma Dev Mode → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE",
       "ref": {
         "kind": "mcp",
@@ -2390,7 +2390,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Vercel → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Vercel → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2415,7 +2415,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Supabase → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Supabase → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2440,7 +2440,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Cloudflare Docs → Enter",
+      "cli_hint": "harness → F7 /market → Cloudflare Docs → Enter",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2465,7 +2465,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Playwright Browser → Enter",
+      "cli_hint": "harness → F7 /market → Playwright Browser → Enter",
       "ref": {
         "kind": "mcp",
         "id": "playwright"
@@ -2489,7 +2489,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Sentry → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Sentry → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2514,7 +2514,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Asana → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Asana → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2532,14 +2532,14 @@
       "icon": "ZP",
       "accent": "#ff4f00",
       "summary": "Picu ribuan aksi otomatisasi lintas aplikasi melalui jembatan MCP Zapier.",
-      "description": "Konektor MCP resmi Zapier untuk menghubungkan Dalang ke lebih dari 7.000 aplikasi SaaS.",
+      "description": "Konektor MCP resmi Zapier untuk menghubungkan Harness ke lebih dari 7.000 aplikasi SaaS.",
       "components": {
         "mcps": [
           "zapier"
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Zapier → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Zapier → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2564,7 +2564,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Intercom → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Intercom → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2589,7 +2589,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → HubSpot → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → HubSpot → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2614,7 +2614,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → PayPal → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → PayPal → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2639,7 +2639,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Square → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Square → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2664,7 +2664,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Box → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Box → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2689,7 +2689,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → monday.com → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → monday.com → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2714,7 +2714,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Miro → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Miro → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2739,7 +2739,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Datadog → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Datadog → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2764,7 +2764,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Honeycomb → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Honeycomb → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2789,7 +2789,7 @@
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Airtable → Enter / Ctrl+L",
+      "cli_hint": "harness → F7 /market → Airtable → Enter / Ctrl+L",
       "oauth_flow": "OAuth 2.0 + PKCE (DCR)",
       "ref": {
         "kind": "mcp",
@@ -2807,14 +2807,14 @@
       "icon": "OB",
       "accent": "#9b6bff",
       "summary": "Cari dan baca catatan Second Brain lokal langsung dari vault Obsidian Anda.",
-      "description": "Menghubungkan folder vault Markdown lokal sehingga Dalang dapat mereferensikan catatan arsitektur dan riset pribadi.",
+      "description": "Menghubungkan folder vault Markdown lokal sehingga Harness dapat mereferensikan catatan arsitektur dan riset pribadi.",
       "components": {
         "mcps": [
           "obsidian"
         ],
         "skills": []
       },
-      "cli_hint": "dalang → F7 /market → Obsidian Vault → Enter",
+      "cli_hint": "harness → F7 /market → Obsidian Vault → Enter",
       "ref": {
         "kind": "mcp",
         "id": "obsidian"
@@ -2825,7 +2825,7 @@
       "name": "Google Workspace OAuth Skill",
       "kind": "skill",
       "category": "Productivity",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": false,
       "icon": "SK",
@@ -2841,14 +2841,14 @@
         ],
         "flow": "OAuth 2.0 + PKCE (SKILL.md frontmatter)"
       },
-      "transport": "SKILL.md (~/.dalang/skills/)",
+      "transport": "SKILL.md (~/.harness/skills/)",
       "components": {
         "mcps": [],
         "skills": [
           "google-workspace-oauth"
         ]
       },
-      "cli_hint": "dalang → F9 /skills → Template: google-workspace-oauth",
+      "cli_hint": "harness → F9 /skills → Template: google-workspace-oauth",
       "ref": null
     },
     {
@@ -2856,7 +2856,7 @@
       "name": "Rust Idiomatic & Safety",
       "kind": "skill",
       "category": "Developer",
-      "author": "Dalang Official",
+      "author": "Harness Official",
       "official": true,
       "popular": true,
       "icon": "RS",
@@ -2864,14 +2864,14 @@
       "summary": "Pedoman Rust idiomatik: error handling bersih, zero-clippy, dan tes atomik.",
       "description": "Skill lokal/global untuk menegakkan standar kode Rust bebas `unwrap()` di path produksi, struktur modul rapi, dan verifikasi `cargo clippy -D warnings`.",
       "oauth": null,
-      "transport": "SKILL.md (~/.dalang/skills/)",
+      "transport": "SKILL.md (~/.harness/skills/)",
       "components": {
         "mcps": [],
         "skills": [
           "rust-clean-code"
         ]
       },
-      "cli_hint": "dalang → F9 /skills → rust-clean-code",
+      "cli_hint": "harness → F9 /skills → rust-clean-code",
       "ref": null
     }
   ]

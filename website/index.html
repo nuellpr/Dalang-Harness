@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Dalang — Satu Dalang, Semua Model</title>
+  <title>Harness — Satu Harness, Semua Model</title>
   <meta name="description" content="CLI & TUI multi-provider AI coding harness berbasis Rust untuk bekerja langsung di folder proyek lokal dengan kontrol konteks eksplisit, persetujuan diff atomik, dan pemantauan biaya." />
   <meta name="theme-color" content="#07090d" media="(prefers-color-scheme: dark)" />
   <meta name="theme-color" content="#f7f5f0" media="(prefers-color-scheme: light)" />
   <link rel="canonical" href="https://dalangharness.web.id/" />
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Dalang Harness" />
-  <meta property="og:title" content="Dalang — Satu Dalang, semua model" />
+  <meta property="og:site_name" content="Harness" />
+  <meta property="og:title" content="Harness — Satu Harness, semua model" />
   <meta property="og:description" content="CLI & TUI multi-provider AI coding harness berbasis Rust: konteks file eksplisit, diff atomik + SHA-256, MCP/plugins/skills, OAuth 2.0 + PKCE, dan meter anggaran lokal." />
   <meta property="og:url" content="https://dalangharness.web.id/" />
   <meta property="og:image" content="https://dalangharness.web.id/assets/logo.jpeg" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Dalang — Satu Dalang, semua model" />
+  <meta name="twitter:title" content="Harness — Satu Harness, semua model" />
   <meta name="twitter:description" content="CLI & TUI multi-provider AI coding harness berbasis Rust dengan kontrol konteks eksplisit dan persetujuan diff atomik." />
   <meta name="twitter:image" content="https://dalangharness.web.id/assets/logo.jpeg" />
   <link rel="icon" type="image/jpeg" href="assets/logo.jpeg" />
@@ -35,11 +35,11 @@
 
   <header class="navbar">
     <div class="container nav-inner">
-      <a href="/" class="brand" aria-label="Dalang Harness — Beranda">
+      <a href="/" class="brand" aria-label="Harness — Beranda">
         <img src="assets/logo.jpeg" alt="" class="brand-logo" />
         <span class="brand-text">
           <span class="brand-name">DALANG</span>
-          <span class="brand-sub">v0.1.1 · Rust Harness</span>
+          <span class="brand-sub">v0.1.2 · Rust Harness</span>
         </span>
       </a>
       <nav class="nav-links" aria-label="Navigasi utama">
@@ -89,7 +89,7 @@
       <button type="button" class="btn btn-ghost btn-sm" data-open-auth="login">Masuk</button>
       <button type="button" class="btn btn-primary btn-sm" data-open-auth="register">Daftar Akun</button>
       <button type="button" class="btn btn-ghost btn-sm" data-open-palette>Command Palette · Ctrl K</button>
-      <span class="mobile-nav-note">v0.1.1 · MIT · Rust</span>
+      <span class="mobile-nav-note">v0.1.2 · MIT · Rust</span>
     </div>
   </div>
 
@@ -103,7 +103,7 @@
             Rust CLI &amp; TUI · Multi-Provider AI Harness
           </div>
           <h1 class="hero-title">
-            Satu Dalang,<br />
+            Satu Harness,<br />
             <span class="accent-gradient accent-serif">semua model.</span>
           </h1>
           <p class="hero-lead">
@@ -111,7 +111,7 @@
           </p>
 
           <div class="badge-row">
-            <span class="badge badge-accent">v0.1.1</span>
+            <span class="badge badge-accent">v0.1.2</span>
             <a class="badge badge-link" href="https://github.com/nuellpr/Dalang-Harness/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
             <span class="badge">Rust · ~6 MB binary</span>
             <a class="badge badge-link badge-star" data-gh-stars-wrap hidden href="https://github.com/nuellpr/Dalang-Harness" target="_blank" rel="noopener noreferrer" aria-label="Bintang GitHub">
@@ -149,7 +149,7 @@
           <dl class="hero-stats">
             <div>
               <dt>Penyedia</dt>
-              <dd>OpenAI + Anthropic</dd>
+              <dd>318+ provider bawaan</dd>
             </div>
             <div>
               <dt>Mode</dt>
@@ -172,15 +172,15 @@
             <div class="tui-dots" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
-            <div class="tui-title">dalang — D:\proyek-api · openai:gpt-4o-mini</div>
+            <div class="tui-title">harness — D:\proyek-api · openai:gpt-4o-mini</div>
             <div class="tui-badge">WAL · USD 0.14 / 1.00</div>
           </div>
 
-          <div class="tui-tabs" role="tablist" aria-label="Simulasi TUI Dalang">
+          <div class="tui-tabs" role="tablist" aria-label="Simulasi TUI Harness">
             <button class="tui-tab is-active" role="tab" aria-selected="true" data-sim="chat">Chat &amp; Switch</button>
             <button class="tui-tab" role="tab" aria-selected="false" data-sim="files">F2 /files</button>
             <button class="tui-tab" role="tab" aria-selected="false" data-sim="review">F3 /review</button>
-            <button class="tui-tab" role="tab" aria-selected="false" data-sim="provider">F5 /provider</button>
+            <button class="tui-tab" role="tab" aria-selected="false" data-sim="provider">F5 /connect</button>
             <button class="tui-tab" role="tab" aria-selected="false" data-sim="market">F7 /market</button>
           </div>
 
@@ -253,12 +253,12 @@
 
             <!-- Panel: F5 /provider -->
             <div class="sim-panel" data-sim-panel="provider">
-              <div class="sim-pane-title">Konfigurasi Penyedia &amp; Reasoning Effort</div>
-              <div class="sim-kv"><span>Provider</span><code>openai / custom / anthropic</code></div>
-              <div class="sim-kv"><span>Base URL</span><code>https://api.openai.com/v1</code></div>
-              <div class="sim-kv"><span>API Key</span><code>•••••••••••••• (hanya di ~/.dalang/.env)</code></div>
-              <div class="sim-kv"><span>Effort</span><code>low | medium | high | xhigh | max</code></div>
-              <p class="sim-muted" style="margin-top: 10px;">Kredensial tidak pernah ditulis ke <code>providers.json</code> ataupun <code>state.db</code>.</p>
+              <div class="sim-pane-title">Hubungkan Provider — 318+ provider bawaan (gaya opencode)</div>
+              <div class="sim-kv"><span>Pilih</span><code>deepseek · openrouter · 9router · tokenharbor · openai …</code></div>
+              <div class="sim-kv"><span>Base URL</span><code>https://api.deepseek.com (otomatis dari katalog)</code></div>
+              <div class="sim-kv"><span>API Key</span><code>•••••••••••••• (hanya di ~/.harness/.env)</code></div>
+              <div class="sim-kv"><span>Model</span><code>4 model chat · effort low | high | max</code></div>
+              <p class="sim-muted" style="margin-top: 10px;">Cukup tempel API key — base URL &amp; daftar model langsung dari katalog. CLI: <code>harness auth login</code>.</p>
             </div>
 
             <!-- Panel: F7 /market -->
@@ -267,13 +267,13 @@
               <div class="sim-ext-row"><span>[✓] github [OAuth ✓]</span><code>mcp__github__search_code</code></div>
               <div class="sim-ext-row"><span>[✓] google-workspace [OAuth ✓]</span><code>mcp__google_workspace</code></div>
               <div class="sim-ext-row"><span>[✓] figma · linear · vercel</span><code>Ctrl+L Login · Ctrl+X Putus</code></div>
-              <div class="sim-ext-row"><span>[✓] skill: google-workspace-oauth</span><code>~/.dalang/skills/</code></div>
-              <p class="sim-muted" style="margin-top: 10px;">Login browser PKCE S256 &amp; auto-refresh token tersimpan aman di <code>~/.dalang/oauth_tokens.json</code>.</p>
+              <div class="sim-ext-row"><span>[✓] skill: google-workspace-oauth</span><code>~/.harness/skills/</code></div>
+              <p class="sim-muted" style="margin-top: 10px;">Login browser PKCE S256 &amp; auto-refresh token tersimpan aman di <code>~/.harness/oauth_tokens.json</code>.</p>
             </div>
           </div>
 
           <div class="tui-footer">
-            <span>F2 Files · F3 Review · F4 Budget · F5 Provider · F6 Models · F7 Market · F10 Sessions</span>
+            <span>F2 Files · F3 Review · F4 Budget · F5 Connect · F6 Models · F7 Market · F10 Sessions</span>
           </div>
         </div>
       </div>
@@ -294,7 +294,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3 4 7l4 4"></path><path d="M4 7h16"></path><path d="m16 21 4-4-4-4"></path><path d="M20 17H4"></path></svg>
             </div>
             <h3>Multi-Provider dalam Satu Sesi</h3>
-            <p>Mulai analisis dengan model cepat OpenAI-compatible, lalu lanjutkan dengan Anthropic Claude di tengah percakapan tanpa mengulang konteks. Sebelum berpindah, Dalang menampilkan ringkasan karakter, batas kapasitas tujuan, dan peringatan privasi.</p>
+            <p>Mulai analisis dengan model cepat OpenAI-compatible, lalu lanjutkan dengan Anthropic Claude di tengah percakapan tanpa mengulang konteks. Sebelum berpindah, Harness menampilkan ringkasan karakter, batas kapasitas tujuan, dan peringatan privasi.</p>
             <div class="card-meta">
               <span>Kontrak Netral Penyedia</span>
               <span>SSE Streaming</span>
@@ -311,7 +311,7 @@
             <div class="card-meta">
               <span>Tab</span>
               <span>/plan</span>
-              <span>dalang --plan</span>
+              <span>harness --plan</span>
             </div>
           </article>
 
@@ -357,7 +357,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"></path></svg>
             </div>
             <h3>Auto-Load Instruksi Proyek</h3>
-            <p>Dalang otomatis memuat <code>DALANG.md</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, dan <code>.dalang/AGENTS.md</code> dari root proyek ke system prompt — tanpa symlink yang keluar root.</p>
+            <p>Harness otomatis memuat <code>DALANG.md</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, dan <code>.harness/AGENTS.md</code> dari root proyek ke system prompt — tanpa symlink yang keluar root.</p>
             <div class="card-meta">
               <span>DALANG.md</span>
               <span>AGENTS.md</span>
@@ -370,7 +370,7 @@
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M3 5v14a9 3 0 0 0 18 0V5"></path><path d="M3 12a9 3 0 0 0 18 0"></path></svg>
             </div>
             <h3>Memori Proyek SQLite WAL &amp; Meter Anggaran</h3>
-            <p>Riwayat sesi, izin baca file, dan pengeluaran token disimpan lokal di <code>.dalang/state.db</code> per root proyek. Request ID dideduplikasi, biaya tak diketahui ditandai jujur sebagai tidak lengkap, ambang peringatan anggaran muncul sebelum permintaan berikutnya, dan tarif model dapat di-override lewat <code>~/.dalang/pricing.json</code>.</p>
+            <p>Riwayat sesi, izin baca file, dan pengeluaran token disimpan lokal di <code>.harness/state.db</code> per root proyek. Request ID dideduplikasi, biaya tak diketahui ditandai jujur sebagai tidak lengkap, ambang peringatan anggaran muncul sebelum permintaan berikutnya, dan tarif model dapat di-override lewat <code>~/.harness/pricing.json</code>.</p>
             <div class="card-meta">
               <span>Isolasi Per Proyek</span>
               <span>Deduplikasi request_ref</span>
@@ -386,9 +386,9 @@
     <section id="bandingkan" class="section section-alt">
       <div class="container">
         <div class="section-head reveal">
-          <span class="eyebrow">Kenapa Dalang?</span>
+          <span class="eyebrow">Kenapa Harness?</span>
           <h2>Kendali lokal yang jarang dimiliki asisten lain</h2>
-          <p>Perbandingan kategori umum antara chat web, agent cloud, dan harness terminal seperti Dalang.</p>
+          <p>Perbandingan kategori umum antara chat web, agent cloud, dan harness terminal seperti Harness.</p>
         </div>
 
         <div class="table-wrap reveal">
@@ -398,7 +398,7 @@
                 <th scope="col">Aspek</th>
                 <th scope="col">Chat web</th>
                 <th scope="col">Agent cloud</th>
-                <th scope="col" class="is-dalang">Dalang Harness</th>
+                <th scope="col" class="is-harness">Harness</th>
               </tr>
             </thead>
             <tbody>
@@ -406,43 +406,43 @@
                 <th scope="row">Akses file proyek</th>
                 <td>Upload / tempel manual</td>
                 <td>Repo di-clone ke cloud</td>
-                <td class="is-dalang">Pilih file eksplisit di folder lokal Anda</td>
+                <td class="is-harness">Pilih file eksplisit di folder lokal Anda</td>
               </tr>
               <tr>
                 <th scope="row">Persetujuan perubahan</th>
                 <td>Salin-tempel manual</td>
                 <td>Auto-commit di environment cloud</td>
-                <td class="is-dalang">Diff per file + SHA-256 + <code>/undo</code></td>
+                <td class="is-harness">Diff per file + SHA-256 + <code>/undo</code></td>
               </tr>
               <tr>
                 <th scope="row">Kredensial &amp; data</th>
                 <td>Tersimpan di server layanan</td>
                 <td>Tersimpan di cloud vendor</td>
-                <td class="is-dalang">Lokal: <code>0600</code> / Windows DPAPI</td>
+                <td class="is-harness">Lokal: <code>0600</code> / Windows DPAPI</td>
               </tr>
               <tr>
                 <th scope="row">Biaya</th>
                 <td>Langganan bulanan</td>
                 <td>Kuota per-perintah</td>
-                <td class="is-dalang">API key sendiri + meter USD &amp; anggaran</td>
+                <td class="is-harness">API key sendiri + meter USD &amp; anggaran</td>
               </tr>
               <tr>
                 <th scope="row">Multi-model</th>
                 <td>Satu vendor</td>
                 <td>Terbatas pilihan vendor</td>
-                <td class="is-dalang">OpenAI-compatible + Anthropic dalam 1 sesi</td>
+                <td class="is-harness">OpenAI-compatible + Anthropic dalam 1 sesi</td>
               </tr>
               <tr>
                 <th scope="row">Ekstensi</th>
                 <td>Plugin terbatas vendor</td>
                 <td>Terbatas katalog vendor</td>
-                <td class="is-dalang">MCP + Plugins + Skills + OAuth PKCE</td>
+                <td class="is-harness">MCP + Plugins + Skills + OAuth PKCE</td>
               </tr>
               <tr>
                 <th scope="row">Riwayat &amp; state</th>
                 <td>Di akun layanan</td>
                 <td>Di cloud vendor</td>
-                <td class="is-dalang">SQLite WAL lokal per proyek</td>
+                <td class="is-harness">SQLite WAL lokal per proyek</td>
               </tr>
             </tbody>
           </table>
@@ -458,7 +458,7 @@
           <div class="security-intro">
             <span class="eyebrow">Keamanan &amp; Integritas</span>
             <h2>Kendali penuh,<br />tanpa kejutan.</h2>
-            <p>Dalang tidak pernah diam-diam mengirim seluruh repositori, memangkas riwayat tanpa memberi tahu, atau menimpa file yang berubah di disk. Detail model keamanan ada di <a href="/docs#keamanan" style="color:var(--accent);text-decoration:underline;text-underline-offset:3px;">Dokumentasi</a>.</p>
+            <p>Harness tidak pernah diam-diam mengirim seluruh repositori, memangkas riwayat tanpa memberi tahu, atau menimpa file yang berubah di disk. Detail model keamanan ada di <a href="/docs#keamanan" style="color:var(--accent);text-decoration:underline;text-underline-offset:3px;">Dokumentasi</a>.</p>
           </div>
           <ul class="security-list">
             <li>
@@ -475,7 +475,7 @@
             </li>
             <li>
               <strong>Isolasi Secret &amp; Token OAuth (0600)</strong>
-              <span>Kunci API di <code>~/.dalang/.env</code> dan token OAuth di <code>~/.dalang/oauth_tokens.json</code> disimpan dengan izin ketat <code>0600</code>, terpisah dari <code>providers.json</code>, <code>mcp.json</code>, atau SQLite.</span>
+              <span>Kunci API di <code>~/.harness/.env</code> dan token OAuth di <code>~/.harness/oauth_tokens.json</code> disimpan dengan izin ketat <code>0600</code>, terpisah dari <code>providers.json</code>, <code>mcp.json</code>, atau SQLite.</span>
             </li>
             <li>
               <strong>Mode PLAN Read-Only</strong>
@@ -504,42 +504,42 @@
           <div class="cmd-grid">
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c1">dalang</code>
+                <code id="c1">harness</code>
                 <button type="button" class="copy-btn" data-copy-target="c1">Salin</button>
               </div>
               <p>Buka TUI interaktif di folder proyek aktif.</p>
             </div>
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c2">dalang "jelaskan alur autentikasi proyek ini"</code>
+                <code id="c2">harness "jelaskan alur autentikasi proyek ini"</code>
                 <button type="button" class="copy-btn" data-copy-target="c2">Salin</button>
               </div>
               <p>Jalankan satu tugas langsung lewat CLI pada direktori proyek saat ini.</p>
             </div>
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c3">dalang --plan "audit keamanan endpoint auth"</code>
+                <code id="c3">harness --plan "audit keamanan endpoint auth"</code>
                 <button type="button" class="copy-btn" data-copy-target="c3">Salin</button>
               </div>
               <p>Mode <strong>PLAN</strong> read-only: analisis &amp; rencana tanpa edit atau shell.</p>
             </div>
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c4">dalang -p -m openai:gpt-4o-mini "ringkas README"</code>
+                <code id="c4">harness -p -m openai:gpt-4o-mini "ringkas README"</code>
                 <button type="button" class="copy-btn" data-copy-target="c4">Salin</button>
               </div>
               <p>Mode non-interaktif (<code>--print</code>) untuk skrip dan pipeline.</p>
             </div>
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c5">dalang --yolo --new-session</code>
+                <code id="c5">harness --yolo --new-session</code>
                 <button type="button" class="copy-btn" data-copy-target="c5">Salin</button>
               </div>
               <p>Mulai sesi baru dalam mode full-auto untuk edit, shell aman, dan MCP.</p>
             </div>
             <div class="cmd-card">
               <div class="cmd-top">
-                <code id="c6">dalang --login-web &amp;&amp; dalang --sync-plugins</code>
+                <code id="c6">harness --login-web &amp;&amp; harness --sync-plugins</code>
                 <button type="button" class="copy-btn" data-copy-target="c6">Salin</button>
               </div>
               <p>Hubungkan CLI lokal ke akun <code>dalangharness.web.id</code> dan sinkronkan plugin/MCP aktif.</p>
@@ -553,7 +553,7 @@
             <div class="shortcut-item"><kbd>F2</kbd><span><code>/files</code> — Pilih file konteks &amp; pratinjau payload</span></div>
             <div class="shortcut-item"><kbd>F3</kbd><span><code>/review</code> — Tinjau dan terapkan diff per file</span></div>
             <div class="shortcut-item"><kbd>F4</kbd><span><code>/budget &lt;usd&gt; &lt;warn%&gt;</code> — Atur anggaran proyek</span></div>
-            <div class="shortcut-item"><kbd>F5</kbd><span><code>/provider</code> — Konfigurasi penyedia AI</span></div>
+            <div class="shortcut-item"><kbd>F5</kbd><span><code>/connect</code> — Pilih provider &amp; pasang API key (318+ bawaan)</span></div>
             <div class="shortcut-item"><kbd>F6</kbd><span><code>/models</code> — Pilih model &amp; level reasoning effort</span></div>
             <div class="shortcut-item"><kbd>F7–F9</kbd><span><code>/market</code>, <code>/plugins</code>, <code>/skills</code> — Kelola ekstensi &amp; OAuth (<code>Ctrl+L</code>/<code>Ctrl+X</code>)</span></div>
             <div class="shortcut-item"><kbd>F10</kbd><span><code>/sessions</code> — Lanjutkan atau kelola riwayat sesi</span></div>
@@ -572,24 +572,24 @@
         <div class="section-head reveal">
           <span class="eyebrow">Pertanyaan Umum</span>
           <h2>Hal yang paling sering ditanyakan</h2>
-          <p>Jawaban singkat dan jujur soal data, biaya, model, dan batasan Dalang.</p>
+          <p>Jawaban singkat dan jujur soal data, biaya, model, dan batasan Harness.</p>
         </div>
 
         <div class="faq-list reveal">
           <details class="faq-item" open>
-            <summary>Apakah Dalang butuh langganan cloud?</summary>
+            <summary>Apakah Harness butuh langganan cloud?</summary>
             <div class="faq-body">
-              <p>Tidak. Dalang adalah binary Rust lokal yang memakai API key milik Anda sendiri (OpenAI-compatible atau Anthropic). Anda juga bisa mengarahkan base URL ke server lokal seperti Ollama atau LM Studio di loopback.</p>
+              <p>Tidak. Harness adalah binary Rust lokal yang memakai API key milik Anda sendiri (OpenAI-compatible atau Anthropic). Anda juga bisa mengarahkan base URL ke server lokal seperti Ollama atau LM Studio di loopback.</p>
             </div>
           </details>
           <details class="faq-item">
-            <summary>Apakah kode saya dikirim ke server Dalang?</summary>
+            <summary>Apakah kode saya dikirim ke server Harness?</summary>
             <div class="faq-body">
               <p>Tidak. Kode hanya dikirim ke penyedia model yang Anda konfigurasikan. Website <code>dalangharness.web.id</code> dipakai untuk akun, direktori plugin, dan sinkronisasi konfigurasi — bukan perantara inference.</p>
             </div>
           </details>
           <details class="faq-item">
-            <summary>Bagaimana Dalang mencegah perubahan file yang tidak diinginkan?</summary>
+            <summary>Bagaimana Harness mencegah perubahan file yang tidak diinginkan?</summary>
             <div class="faq-body">
               <p>Tiga lapis: mode <strong>PLAN</strong> yang read-only, tampilan diff per file dengan verifikasi hash SHA-256 sebelum ditulis atomik, dan <code>/undo</code> untuk membatalkan batch terakhir. Perintah shell juga melewati guard dua tahap.</p>
             </div>
@@ -597,13 +597,13 @@
           <details class="faq-item">
             <summary>Model apa saja yang didukung?</summary>
             <div class="faq-body">
-              <p>Semua endpoint OpenAI-compatible (OpenAI, OpenRouter, Groq, DeepSeek, server lokal) lewat <code>/provider</code>, plus Anthropic Messages API. Level reasoning effort (<code>low</code>–<code>max</code>) dan tarif harga kustom didukung.</p>
+              <p>318+ provider bawaan (models.dev + gateway lokal) lengkap dengan base URL: OpenAI, Anthropic, Google, OpenRouter, DeepSeek, Groq, Mistral, xAI, 9Router, TokenHarbor, dan lainnya. Cukup <code>harness auth login</code> atau <code>F5 /connect</code> lalu tempel API key. Provider kustom OpenAI-compatible tetap didukung.</p>
             </div>
           </details>
           <details class="faq-item">
             <summary>Apakah bisa dipakai offline?</summary>
             <div class="faq-body">
-              <p>Untuk model lokal di loopback, alur kerja bisa berjalan tanpa internet. Sesi login website punya masa tenggang saat server tidak terjangkau; hanya sinkronisasi plugin yang membutuhkan koneksi.</p>
+              <p>Ya. Tidak ada login website yang wajib — cukup API key provider (atau model lokal di loopback). Login web hanya opsional untuk sinkronisasi plugin.</p>
             </div>
           </details>
           <details class="faq-item">
@@ -615,7 +615,7 @@
           <details class="faq-item">
             <summary>Bagaimana cara menghapus akun atau data saya?</summary>
             <div class="faq-body">
-              <p>Akun website dapat dihapus dari menu akun (Pengaturan Akun → Hapus Akun). Data lokal sepenuhnya milik Anda: hapus <code>~/.dalang/</code> dan folder <code>.dalang/</code> di proyek.</p>
+              <p>Akun website dapat dihapus dari menu akun (Pengaturan Akun → Hapus Akun). Data lokal sepenuhnya milik Anda: hapus <code>~/.harness/</code> dan folder <code>.harness/</code> di proyek.</p>
             </div>
           </details>
           <details class="faq-item">
@@ -641,7 +641,7 @@
           <div class="timeline-item">
             <div class="timeline-card">
               <div class="timeline-head">
-                <span class="timeline-version">v0.1.1</span>
+                <span class="timeline-version">v0.1.2</span>
                 <span class="timeline-date">Desember 2026</span>
                 <span class="timeline-tag">Pemantauan &amp; otomasi</span>
               </div>
@@ -699,10 +699,10 @@
 
           <div class="step-card reveal" style="--delay: 80ms">
             <span class="step-num">02</span>
-            <h3>Atur API Key</h3>
-            <p>Set environment variable di PowerShell (atau <code>export OPENAI_API_KEY="sk-..."</code> di Linux/macOS), atau isi langsung di TUI via <code>F5 /provider</code>.</p>
+            <h3>Pasang API Key</h3>
+            <p>Jalankan <code>harness auth login</code> — pilih provider dari 318+ bawaan, tempel API key, selesai. Atau di TUI tekan <code>F5 /connect</code>. Env var standar (<code>OPENAI_API_KEY</code>, <code>DEEPSEEK_API_KEY</code>, …) juga terbaca.</p>
             <div class="mini-code">
-              <code id="s2">$env:OPENAI_API_KEY="sk-..."</code>
+              <code id="s2">harness auth login deepseek</code>
               <button type="button" class="copy-btn" data-copy-target="s2">Salin</button>
             </div>
           </div>
@@ -710,16 +710,16 @@
           <div class="step-card reveal" style="--delay: 160ms">
             <span class="step-num">03</span>
             <h3>Jalankan di Proyek</h3>
-            <p>Masuk ke folder proyek mana pun dan jalankan <code>dalang</code>. Coba juga <code>dalang --plan "audit struktur proyek"</code> untuk mulai read-only.</p>
+            <p>Masuk ke folder proyek mana pun dan jalankan <code>harness</code>. Coba juga <code>harness --plan "audit struktur proyek"</code> untuk mulai read-only.</p>
             <div class="mini-code">
-              <code id="s3">cd proyek-anda; dalang</code>
+              <code id="s3">cd proyek-anda; harness</code>
               <button type="button" class="copy-btn" data-copy-target="s3">Salin</button>
             </div>
           </div>
         </div>
 
         <div class="cta-band reveal" style="margin-top:40px;">
-          <h2>Lihat Dalang bekerja di proyek Anda</h2>
+          <h2>Lihat Harness bekerja di proyek Anda</h2>
           <p>Pasang dalam satu perintah, lalu kendalikan model, konteks, dan diff sepenuhnya dari terminal.</p>
           <div class="cta-actions">
             <a href="/docs" class="btn btn-primary btn-lg">Mulai dari Dokumentasi</a>
@@ -737,11 +737,11 @@
         <div>
           <div class="footer-brand">
             <img src="assets/logo.jpeg" alt="" class="footer-logo" />
-            <span>Dalang Harness</span>
+            <span>Harness</span>
           </div>
-          <p class="footer-tagline">Satu Dalang, semua model. CLI &amp; TUI multi-provider AI coding harness berbasis Rust untuk folder proyek lokal Anda.</p>
+          <p class="footer-tagline">Satu Harness, semua model. CLI &amp; TUI multi-provider AI coding harness berbasis Rust untuk folder proyek lokal Anda.</p>
           <div class="footer-stack">
-            <span>v0.1.1</span>
+            <span>v0.1.2</span>
             <span>MIT</span>
             <span>Rust</span>
             <span>SQLite WAL</span>
@@ -770,7 +770,7 @@
         </div>
       </div>
       <div class="footer-bottom">
-        <span>© <span data-year>2026</span> Dalang Harness · Dibangun dengan Rust, Ratatui, Tokio, SQLite WAL.</span>
+        <span>© <span data-year>2026</span> Harness · Dibangun dengan Rust, Ratatui, Tokio, SQLite WAL.</span>
         <span class="footer-meta">Situs ini tidak memuat pelacak pihak ketiga.</span>
       </div>
     </div>

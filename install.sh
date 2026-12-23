@@ -1,11 +1,11 @@
 #!/usr/bin/env sh
-# Dalang Harness Unix Installer (Linux & macOS, verifies SHA-256)
+# Harness Unix Installer (Linux & macOS, verifies SHA-256)
 set -eu
 
 REPO="nuellpr/Dalang-Harness"
-VERSION="${DALANG_VERSION:-latest}"
+VERSION="${HARNESS_VERSION:-${DALANG_VERSION:-latest}}"
 if ! printf '%s\n' "$VERSION" | grep -Eq '^(latest|v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*)$'; then
-  echo "Format DALANG_VERSION tidak valid: ${VERSION} (gunakan 'latest' atau semver seperti 'v0.1.0')." >&2
+  echo "Format HARNESS_VERSION tidak valid: ${VERSION} (gunakan 'latest' atau semver seperti 'v0.1.0')." >&2
   exit 1
 fi
 if [ "$VERSION" = "latest" ]; then
@@ -17,7 +17,7 @@ else
   esac
   BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
-INSTALL_DIR="${DALANG_INSTALL_DIR:-$HOME/.local/bin}"
+INSTALL_DIR="${HARNESS_INSTALL_DIR:-${DALANG_INSTALL_DIR:-$HOME/.local/bin}}"
 
 OS="$(uname -s)"
 ARCH="$(uname -m)"
@@ -32,7 +32,7 @@ case "${OS}:${ARCH}" in
     ;;
 esac
 
-ARCHIVE="dalang-${TARGET}.tar.gz"
+ARCHIVE="harness-${TARGET}.tar.gz"
 TMP_DIR="$(mktemp -d)"
 STAGE_BIN=""
 trap 'rm -rf "$TMP_DIR"; [ -n "${STAGE_BIN:-}" ] && rm -f "$STAGE_BIN"' EXIT
@@ -64,16 +64,16 @@ echo "Checksum SHA-256 terverifikasi."
 
 mkdir -p "${TMP_DIR}/extract" "$INSTALL_DIR"
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "${TMP_DIR}/extract"
-if [ ! -f "${TMP_DIR}/extract/dalang" ]; then
-  echo "Binary dalang tidak ditemukan di dalam arsip." >&2
+if [ ! -f "${TMP_DIR}/extract/harness" ]; then
+  echo "Binary harness tidak ditemukan di dalam arsip." >&2
   exit 1
 fi
-STAGE_BIN="${INSTALL_DIR}/.dalang.tmp.$$"
-cp -f "${TMP_DIR}/extract/dalang" "${STAGE_BIN}"
+STAGE_BIN="${INSTALL_DIR}/.harness.tmp.$$"
+cp -f "${TMP_DIR}/extract/harness" "${STAGE_BIN}"
 chmod +x "${STAGE_BIN}"
-mv -f "${STAGE_BIN}" "${INSTALL_DIR}/dalang"
+mv -f "${STAGE_BIN}" "${INSTALL_DIR}/harness"
 
-echo "Dalang Harness terpasang di: ${INSTALL_DIR}/dalang"
+echo "Harness terpasang di: ${INSTALL_DIR}/harness"
 case ":$PATH:" in
   *":${INSTALL_DIR}:"*) ;;
   *) echo "Tambahkan ke PATH Anda: export PATH=\"${INSTALL_DIR}:\$PATH\"" ;;

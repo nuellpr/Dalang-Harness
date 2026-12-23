@@ -1,4 +1,4 @@
-// Dalang Plugin Directory UI (ChatGPT & Claude inspired)
+// Harness Plugin Directory UI (ChatGPT & Claude inspired)
 (function () {
   const esc = (s) => window.DalangAuth.escapeHtml(s);
 
@@ -488,7 +488,7 @@
       const oauthBtn = document.getElementById('pm-oauth-btn');
       if (item.oauth_connected) {
         document.getElementById('pm-oauth-title').textContent = `Label Akun (${item.oauth.provider_id})`;
-        document.getElementById('pm-oauth-sub').textContent = `Label akun tersimpan: ${item.connected_account || 'Aktif'}. Ini bukan koneksi OAuth sungguhan — untuk login OAuth PKCE penuh, jalankan /sync lalu tekan Ctrl+L di TUI Dalang.`;
+        document.getElementById('pm-oauth-sub').textContent = `Label akun tersimpan: ${item.connected_account || 'Aktif'}. Ini bukan koneksi OAuth sungguhan — untuk login OAuth PKCE penuh, jalankan /sync lalu tekan Ctrl+L di TUI Harness.`;
         accInput.hidden = true;
         oauthBtn.textContent = 'Hapus Label';
         oauthBtn.className = 'btn btn-danger btn-sm';
@@ -496,7 +496,7 @@
       } else {
         document.getElementById('pm-oauth-title').textContent = `Tautkan Akun ${item.oauth.provider_id}`;
         document.getElementById('pm-oauth-sub').textContent =
-          'Catat label akun di workspace web; alur login OAuth PKCE sesungguhnya dijalankan di dalam CLI Dalang saat /sync.';
+          'Catat label akun di workspace web; alur login OAuth PKCE sesungguhnya dijalankan di dalam CLI Harness saat /sync.';
         accInput.hidden = false;
         accInput.value = window.DalangAuth.getUser()?.email || '';
         oauthBtn.textContent = 'Tautkan Label';
@@ -714,7 +714,7 @@
   });
 
   // Reload catalog whenever user logs in or logs out
-  window.addEventListener('dalang:auth-changed', () => {
+  window.addEventListener('harness:auth-changed', () => {
     clearCliTokenUi();
     loadPlugins();
   });

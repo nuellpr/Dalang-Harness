@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use similar::TextDiff;
-use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
 use crate::change::apply::{apply_single_proposal, ApplyError, UndoEntry};
@@ -15,14 +14,26 @@ use crate::context::policy::{is_sensitive_rel_path, sha256_hex, ContextPolicy};
 use crate::display_root;
 use crate::provider::{ContextFileSnapshot, ToolDefinition};
 
-const MAX_LIST_FILES: usize = 200;
-const MAX_READ_LINES: usize = 400;
-const MAX_READ_BYTES: usize = 32 * 1024;
-const MAX_SEARCH_FILE_BYTES: u64 = 512 * 1024;
-const MAX_SEARCH_MATCHES: usize = 50;
-const MAX_COMMAND_OUTPUT_CHARS: usize = 8_000;
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
-const SCRUBBED_PROVIDER_ENV_VARS: [&str; 14] = [
+pub mod background;
+
+// Limits aligned with OpenCode v2.6.7 (see docs/LIMITS.md):
+// tool-output: 2000 lines / 51200 bytes, full output saved + 7 day retention;
+// read: 2000 lines / 51200 bytes page; grep/glob default limit 100, 30s timeout;
+// shell: default wait 120s, max 600s, foreground timeout moves command to background.
+pub const TOOL_OUTPUT_MAX_LINES: usize = 2000;
+pub const TOOL_OUTPUT_MAX_BYTES: usize = 51_200;
+pub const TOOL_OUTPUT_RETENTION_DAYS: u64 = 7;
+/// WorkBuddy 5.12.5 MCP `maxOutputLength` default (200000 chars).
+pub const MCP_OUTPUT_MAX_CHARS: usize = 200_000;
+const MAX_LIST_FILES: usize = 100;
+const MAX_READ_LINES: usize = 2000;
+const MAX_READ_BYTES: usize = 51_200;
+const MAX_SEARCH_FILE_BYTES: u64 = 20 * 1024 * 1024;
+const MAX_SEARCH_MATCHES: usize = 100;
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(30);
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_COMMAND_TIMEOUT_SECS: u64 = 600;
+const SCRUBBED_PROVIDER_ENV_VARS: [&str; 15] = [
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "GEMINI_API_KEY",
@@ -32,16 +43,185 @@ const SCRUBBED_PROVIDER_ENV_VARS: [&str; 14] = [
     "GROQ_API_KEY",
     "MISTRAL_API_KEY",
     "XAI_API_KEY",
-    "DALANG_API_KEY",
+    "HARNESS_API_KEY",
+    "HARNESS_API_KEY",
     "GOOGLE_OAUTH_CLIENT_SECRET",
     "GOOGLE_CLIENT_SECRET",
     "CLIENT_SECRET",
     "SECRET_CLIENT",
 ];
 
+fn tool_output_dir() -> std::path::PathBuf {
+    crate::brand::config_dir()
+        .map(|d| d.join("tool-output"))
+        .unwrap_or_else(|| std::env::temp_dir().join("harness-tool-output"))
+}
+
+fn cleanup_tool_outputs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let max_age = Duration::from_secs(TOOL_OUTPUT_RETENTION_DAYS * 86_400);
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let expired = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .is_some_and(|age| age > max_age);
+        if expired {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// Saves the full tool output under `~/.harness/tool-output/tool_<hash>` (OpenCode parity).
+pub fn save_full_tool_output(content: &str) -> Option<std::path::PathBuf> {
+    let dir = tool_output_dir();
+    fs::create_dir_all(&dir).ok()?;
+    cleanup_tool_outputs(&dir);
+    let hash = sha256_hex(content.as_bytes());
+    let name = format!("tool_{}", &hash[..12.min(hash.len())]);
+    let path = dir.join(name);
+    fs::write(&path, content).ok()?;
+    Some(path)
+}
+
+fn clip_to_char_boundary(bytes: &[u8], at: usize) -> usize {
+    let mut idx = at.min(bytes.len());
+    while idx > 0 && !content_is_char_boundary(bytes, idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn content_is_char_boundary(bytes: &[u8], idx: usize) -> bool {
+    idx == 0 || idx >= bytes.len() || (bytes[idx] & 0xC0) != 0x80
+}
+
+/// Applies OpenCode tool-output limits (2000 lines / 51200 bytes). When truncated, the full
+/// output is saved to `~/.harness/tool-output/` and the returned text keeps head+tail plus a notice.
+pub fn finalize_tool_output(output: String) -> String {
+    let total_lines = output.lines().count();
+    let total_bytes = output.len();
+    if total_lines <= TOOL_OUTPUT_MAX_LINES && total_bytes <= TOOL_OUTPUT_MAX_BYTES {
+        return output;
+    }
+    let saved = save_full_tool_output(&output);
+    let notice = match &saved {
+        Some(path) => format!(
+            "... [output dipotong: {total_lines} baris / {total_bytes} byte (batas {} baris / {} byte). Output lengkap: {}] ...",
+            TOOL_OUTPUT_MAX_LINES,
+            TOOL_OUTPUT_MAX_BYTES,
+            path.display()
+        ),
+        None => format!(
+            "... [output dipotong: {total_lines} baris / {total_bytes} byte (batas {} baris / {} byte)] ...",
+            TOOL_OUTPUT_MAX_LINES, TOOL_OUTPUT_MAX_BYTES
+        ),
+    };
+    if total_lines > TOOL_OUTPUT_MAX_LINES {
+        let lines: Vec<&str> = output.lines().collect();
+        let half = TOOL_OUTPUT_MAX_LINES / 2;
+        let head = &lines[..half.min(lines.len())];
+        let tail = &lines[lines.len().saturating_sub(half)..];
+        let mut out = String::new();
+        for l in head {
+            out.push_str(l);
+            out.push('\n');
+        }
+        out.push_str(&notice);
+        out.push('\n');
+        out.push_str(&tail.join("\n"));
+        if out.len() <= TOOL_OUTPUT_MAX_BYTES * 2 {
+            return out;
+        }
+        return clip_output_bytes(&out, &notice);
+    }
+    clip_output_bytes(&output, &notice)
+}
+
+fn clip_output_bytes(output: &str, notice: &str) -> String {
+    let bytes = output.as_bytes();
+    let budget = TOOL_OUTPUT_MAX_BYTES.saturating_sub(notice.len() + 2);
+    let half = budget / 2;
+    let head_end = clip_to_char_boundary(bytes, half);
+    let tail_start = clip_to_char_boundary(bytes, bytes.len().saturating_sub(budget - head_end));
+    let head = String::from_utf8_lossy(&bytes[..head_end]);
+    let tail = String::from_utf8_lossy(&bytes[tail_start..]);
+    format!("{head}\n{notice}\n{tail}")
+}
+
+/// WorkBuddy parity: MCP tool results are capped at 200000 chars (default maxOutputLength),
+/// with the full output saved to a file when truncated.
+pub fn finalize_mcp_output(output: String) -> String {
+    if output.chars().count() <= MCP_OUTPUT_MAX_CHARS {
+        return output;
+    }
+    let saved = save_full_tool_output(&output);
+    let notice = match &saved {
+        Some(path) => format!(
+            "... [output MCP dipotong: {} karakter (batas {}). Output lengkap: {}] ...",
+            output.chars().count(),
+            MCP_OUTPUT_MAX_CHARS,
+            path.display()
+        ),
+        None => format!(
+            "... [output MCP dipotong: {} karakter (batas {})] ...",
+            output.chars().count(),
+            MCP_OUTPUT_MAX_CHARS
+        ),
+    };
+    let budget = MCP_OUTPUT_MAX_CHARS.saturating_sub(notice.chars().count() + 2);
+    let head: String = output.chars().take(budget / 2).collect();
+    let tail: String = output
+        .chars()
+        .rev()
+        .take(budget - budget / 2)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}\n{notice}\n{tail}")
+}
+
+fn read_log_text(path: &Path) -> String {
+    const MAX_READ: u64 = 4 * 1024 * 1024;
+    let Ok(meta) = fs::metadata(path) else {
+        return String::new();
+    };
+    if meta.len() <= MAX_READ {
+        return fs::read(path)
+            .map(|b| String::from_utf8_lossy(&b).to_string())
+            .unwrap_or_default();
+    }
+    let Ok(mut file) = fs::File::open(path) else {
+        return String::new();
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    let half = MAX_READ / 2;
+    let mut head = vec![0u8; half as usize];
+    let _ = file.read(&mut head);
+    let _ = file.seek(SeekFrom::End(-(half as i64)));
+    let mut tail = vec![0u8; half as usize];
+    let _ = file.read(&mut tail);
+    format!(
+        "{}\n... [log {} byte; bagian tengah tidak dibaca] ...\n{}",
+        String::from_utf8_lossy(&head),
+        meta.len(),
+        String::from_utf8_lossy(&tail)
+    )
+}
+
 fn is_scrubbed_dynamic_env(key: &str) -> bool {
     let upper = key.to_ascii_uppercase();
-    upper.starts_with("DALANG_")
+    (upper.starts_with("DALANG_") || upper.starts_with("HARNESS_"))
         || upper.starts_with("SECRET_")
         || upper.ends_with("_API_KEY")
         || upper.ends_with("_KEY")
@@ -811,11 +991,15 @@ impl PendingWriteAction {
 
 pub fn classify_tool(name: &str) -> ToolKind {
     match name {
-        "list_files" | "read_file" | "search_files" | "git_status" | "git_diff" => {
-            ToolKind::ReadOnly
-        }
+        "list_files"
+        | "read_file"
+        | "search_files"
+        | "git_status"
+        | "git_diff"
+        | "check_background_command"
+        | "list_background_commands" => ToolKind::ReadOnly,
         "edit_file" | "write_file" => ToolKind::Write,
-        "run_command" => ToolKind::Shell,
+        "run_command" | "stop_background_command" => ToolKind::Shell,
         "delegate_task" => ToolKind::Agent,
         _ => ToolKind::Unknown,
     }
@@ -825,7 +1009,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
     vec![
         ToolDefinition {
             name: "list_files".into(),
-            description: "List project files inside the workspace root (automatically skips .git, .dalang, target, node_modules, and .env files).".into(),
+            description: "List project files inside the workspace root (automatically skips .git, .harness, .dalang, target, node_modules, and .env files).".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -835,7 +1019,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
         },
         ToolDefinition {
             name: "read_file".into(),
-            description: "Read a UTF-8 file inside the project workspace with 1-based line numbers. Rejects .env, .git, .dalang, and paths outside root.".into(),
+            description: "Read a UTF-8 file inside the project workspace with 1-based line numbers. Rejects .env, .git, .harness, .dalang, and paths outside root.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -895,9 +1079,41 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "type": "object",
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute in the workspace root." },
-                    "timeout_secs": { "type": "integer", "description": "Optional timeout in seconds (1..=120, default 30)." }
+                    "timeout_secs": { "type": "integer", "description": "Optional timeout/wait in seconds (1..=600; default 120). Foreground commands that exceed the wait move to the background and keep running; with background=true an explicit timeout stops the command." },
+                    "background": { "type": "boolean", "description": "If true, start the command in the background and return a job id immediately (use check_background_command to read output/status). Ideal for dev servers, watchers, long builds, and installs. Long-running server/dev commands (npm run dev, vite, next dev, uvicorn, docker compose up, ...) are auto-promoted to background even when omitted." }
                 },
                 "required": ["command"]
+            }),
+        },
+        ToolDefinition {
+            name: "check_background_command".into(),
+            description: "Read status and captured output (stdout+stderr tail) of a background job started with run_command background=true.".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string", "description": "Background job id, e.g. 'bg-1'." },
+                    "max_chars": { "type": "integer", "description": "Optional max report characters (200..=16000, default 4000)." }
+                },
+                "required": ["job_id"]
+            }),
+        },
+        ToolDefinition {
+            name: "list_background_commands".into(),
+            description: "List all background jobs in this process with status, elapsed time, pid, and command.".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {}
+            }),
+        },
+        ToolDefinition {
+            name: "stop_background_command".into(),
+            description: "Stop a running background job (kills its process tree). Always requires explicit user approval.".into(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "job_id": { "type": "string", "description": "Background job id, e.g. 'bg-1'." }
+                },
+                "required": ["job_id"]
             }),
         },
         ToolDefinition {
@@ -927,7 +1143,7 @@ pub fn builtin_tool_definitions() -> Vec<ToolDefinition> {
                 "properties": {
                     "task": { "type": "string", "description": "Clear, self-contained research task with the question to answer and what evidence to include." },
                     "label": { "type": "string", "description": "Optional short label shown in the Agent Monitor (e.g. 'audit-auth', 'cari-parser')." },
-                    "max_steps": { "type": "integer", "description": "Optional maximum model/tool steps for the subagent (1..=12, default 6)." }
+                    "max_steps": { "type": "integer", "description": "Optional maximum model/tool steps for the subagent. Unlimited when omitted (OpenCode parity)." }
                 },
                 "required": ["task"]
             }),
@@ -963,27 +1179,48 @@ pub fn exec_readonly_tool(
     tool_name: &str,
     args: &Value,
 ) -> String {
-    match tool_name {
+    let output = match tool_name {
         "list_files" => exec_list_files(policy, args),
         "read_file" => exec_read_file(policy, snapshots, args),
         "search_files" => exec_search_files(policy, args),
         "git_status" => exec_git_status(policy),
         "git_diff" => exec_git_diff(policy, args),
+        "check_background_command" => {
+            let id = args
+                .get("job_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let max_chars = args
+                .get("max_chars")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize);
+            background::background_job_report(id, max_chars)
+        }
+        "list_background_commands" => background::list_background_jobs(),
         other => format!("Error: tool '{other}' tidak dikenal."),
-    }
+    };
+    finalize_tool_output(output)
 }
 
-/// Loads project-level agent instructions from `DALANG.md`, `AGENTS.md`, `CLAUDE.md`, or `.dalang/AGENTS.md`
-/// inside the canonical project root (skipping symlinks escaping root and capping size safely).
-/// Can be disabled by setting `DALANG_DISABLE_PROJECT_INSTRUCTIONS=1`.
+/// Loads project-level agent instructions from `HARNESS.md`, `AGENTS.md`, `CLAUDE.md`,
+/// `.harness/AGENTS.md` (plus legacy `DALANG.md` / `.dalang/AGENTS.md`) inside the canonical
+/// project root (skipping symlinks escaping root and capping size safely).
+/// Can be disabled by setting `HARNESS_DISABLE_PROJECT_INSTRUCTIONS=1` (legacy `DALANG_*` also read).
 pub fn load_project_instructions(root: &Path) -> Option<String> {
-    if std::env::var("DALANG_DISABLE_PROJECT_INSTRUCTIONS")
-        .ok()
+    if crate::brand::env_var("HARNESS_DISABLE_PROJECT_INSTRUCTIONS")
         .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
     {
         return None;
     }
-    const CANDIDATES: [&str; 4] = ["DALANG.md", "AGENTS.md", "CLAUDE.md", ".dalang/AGENTS.md"];
+    const CANDIDATES: [&str; 6] = [
+        "HARNESS.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".harness/AGENTS.md",
+        "DALANG.md",
+        ".dalang/AGENTS.md",
+    ];
     const MAX_PER_FILE_CHARS: usize = 12_000;
     let canon_root = fs::canonicalize(root).ok()?;
     let mut sections = Vec::new();
@@ -1060,7 +1297,8 @@ pub fn build_agent_system_prompt_with_files(
     let mode_rules = match mode {
         AgentMode::Build => {
             "Mode aktif: BUILD (akses penuh dengan persetujuan diff/shell).\n\
-             1. Kamu memiliki akses tool native (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`, `edit_file`, `write_file`, `run_command`).\n\
+             1. Kamu memiliki akses tool native (`list_files`, `read_file`, `search_files`, `git_status`, `git_diff`, `edit_file`, `write_file`, `run_command`, `check_background_command`, `list_background_commands`, `stop_background_command`).\n\
+             1b. Untuk proses lama (dev server, watcher, build/install besar), panggil `run_command` dengan `background: true` (perintah dev server seperti `npm run dev`, `vite`, `next dev`, `uvicorn`, `docker compose up` juga otomatis dipindah ke latar belakang), lalu cek output/status dengan `check_background_command` dan hentikan dengan `stop_background_command` — jangan menunggu satu perintah lama secara sinkron. Setelah menyalakan server, tunggu 1-2 langkah dan cek output `check_background_command` sebelum menguji URL/port (mis. `curl http://localhost:3000`) agar tidak connection refused.\n\
              2. DILARANG KERAS mengklaim tidak punya akses ke folder proyek atau meminta pengguna menyalin struktur folder, README, atau isi file secara manual — langsung panggil `list_files`, `read_file`, atau `search_files` untuk memeriksa proyek.\n\
              3. Sebelum mengedit file dengan `edit_file` atau `write_file`, baca file tersebut terlebih dahulu dengan `read_file` agar konteks akurat.\n\
              4. Jawab ringkas dalam bahasa pengguna, sebutkan path file nyata yang kamu baca atau ubah."
@@ -1080,7 +1318,7 @@ pub fn build_agent_system_prompt_with_files(
          - Gunakan path file relatif ringkas di dalam backtick seperti `.mc-test/server.properties:15` atau `src/main.rs:42` — JANGAN menulis tautan Markdown dengan path absolut disk seperti `[file](/C:/Users/.../file:15)`.";
 
     let mut prompt = format!(
-        "Kamu adalah Dalang, asisten coding agentic yang SUDAH TERHUBUNG LANGSUNG ke workspace proyek lokal.\n\
+        "Kamu adalah Harness, asisten coding agentic yang SUDAH TERHUBUNG LANGSUNG ke workspace proyek lokal.\n\
          Root proyek: {root_str}\n\
          Total file terdeteksi: {total}\n\
          Daftar file terdeteksi saat ini:\n{preview_list}\n\n\
@@ -1363,7 +1601,15 @@ pub fn exec_search_files(policy: &ContextPolicy, args: &Value) -> String {
         .collect();
     let mut matches = Vec::new();
     let mut hit_count = 0usize;
+    let search_started = Instant::now();
     for rel in all {
+        if search_started.elapsed() > SEARCH_TIMEOUT {
+            matches.push(format!(
+                "... (pencarian dihentikan setelah {} detik — batas waktu opencode) ...",
+                SEARCH_TIMEOUT.as_secs()
+            ));
+            break;
+        }
         let Ok((canonical, _)) = policy.validate_candidate(Path::new(&rel)) else {
             continue;
         };
@@ -1680,26 +1926,7 @@ fn upsert_snapshot(
     }
 }
 
-pub async fn exec_run_command(root: &Path, args: &Value) -> String {
-    let Some(cmd_str) = args
-        .get("command")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return "Error: argumen 'command' wajib diisi.".into();
-    };
-
-    if let CommandSafetyVerdict::Block(reason) = assess_shell_command(cmd_str) {
-        return format!("Error: perintah diblokir oleh kebijakan keamanan shell ({reason}).");
-    }
-
-    let timeout = args
-        .get("timeout_secs")
-        .and_then(Value::as_u64)
-        .map(|secs| Duration::from_secs(secs.clamp(1, 120)))
-        .unwrap_or(COMMAND_TIMEOUT);
-
+fn build_tokio_shell_command(cmd_str: &str, root: &Path) -> Command {
     let mut cmd = if cfg!(windows) {
         let mut c = Command::new("powershell");
         c.arg("-NoProfile").arg("-Command").arg(cmd_str);
@@ -1717,105 +1944,121 @@ pub async fn exec_run_command(root: &Path, args: &Value) -> String {
         cmd.env_remove(key);
     }
     for (k, _) in std::env::vars_os() {
-        let upper = k.to_string_lossy().to_ascii_uppercase();
-        if is_scrubbed_dynamic_env(&k.to_string_lossy()) || upper.starts_with("GIT_") {
+        let lossy = k.to_string_lossy();
+        let upper = lossy.to_ascii_uppercase();
+        if is_scrubbed_dynamic_env(&lossy) || upper.starts_with("GIT_") {
             cmd.env_remove(&k);
         }
     }
     cmd.current_dir(normalize_windows_cwd(root))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stdin(Stdio::null());
+    cmd
+}
 
+pub async fn exec_run_command(root: &Path, args: &Value) -> String {
+    let Some(cmd_str) = args
+        .get("command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return "Error: argumen 'command' wajib diisi.".into();
+    };
+
+    if let CommandSafetyVerdict::Block(reason) = assess_shell_command(cmd_str) {
+        return format!("Error: perintah diblokir oleh kebijakan keamanan shell ({reason}).");
+    }
+
+    let explicit_background = args
+        .get("background")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let auto_background =
+        !explicit_background && background::is_long_running_server_command(cmd_str);
+    if explicit_background || auto_background {
+        let timeout_secs = args.get("timeout_secs").and_then(Value::as_u64);
+        return match background::start_background_command(root, cmd_str, timeout_secs) {
+            Ok(msg) if auto_background => format!(
+                "{msg}\n(Catatan: perintah server/dev terdeteksi otomatis dijalankan di latar belakang agar sesi tidak terblokir; cek output dengan check_background_command.)"
+            ),
+            Ok(msg) => msg,
+            Err(err) => format!("Error: {err}"),
+        };
+    }
+
+    // OpenCode shell tool semantics: default wait 120s, capped at 600s. On timeout the command
+    // moves to the background and keeps running (never killed); background:true + timeout stops it.
+    let timeout_secs = args
+        .get("timeout_secs")
+        .and_then(Value::as_u64)
+        .map(|secs| secs.clamp(1, MAX_COMMAND_TIMEOUT_SECS))
+        .unwrap_or(COMMAND_TIMEOUT.as_secs());
+    let timeout = Duration::from_secs(timeout_secs);
+
+    let (log_path, log_file) = match background::create_foreground_log() {
+        Ok(v) => v,
+        Err(err) => return format!("Error menyiapkan log perintah: {err}"),
+    };
+    let log_err = match log_file.try_clone() {
+        Ok(f) => f,
+        Err(err) => return format!("Error menyiapkan log perintah: {err}"),
+    };
+    let mut cmd = build_tokio_shell_command(cmd_str, root);
+    cmd.stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err))
+        .kill_on_drop(false);
+
+    let started = Instant::now();
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(err) => return format!("Error menjalankan perintah: {err}"),
+        Err(err) => {
+            let _ = fs::remove_file(&log_path);
+            return format!("Error menjalankan perintah: {err}");
+        }
     };
-    let pid = child.id();
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
+    let pid = child.id().unwrap_or(0);
 
-    const MAX_PIPE_READ: u64 = 256 * 1024;
-    let run_fut = async {
-        let out_fut = async {
-            let mut buf = Vec::new();
-            if let Some(mut out) = stdout_pipe {
-                let _ = (&mut out).take(MAX_PIPE_READ).read_to_end(&mut buf).await;
-                let _ = tokio::io::copy(&mut out, &mut tokio::io::sink()).await;
-            }
-            buf
-        };
-        let err_fut = async {
-            let mut buf = Vec::new();
-            if let Some(mut err) = stderr_pipe {
-                let _ = (&mut err).take(MAX_PIPE_READ).read_to_end(&mut buf).await;
-                let _ = tokio::io::copy(&mut err, &mut tokio::io::sink()).await;
-            }
-            buf
-        };
-        let (stdout_bytes, stderr_bytes, status_res) = tokio::join!(out_fut, err_fut, child.wait());
-        (stdout_bytes, stderr_bytes, status_res)
-    };
-
-    let (stdout_bytes, stderr_bytes, status) = match tokio::time::timeout(timeout, run_fut).await {
-        Ok((out_b, err_b, Ok(status))) => (out_b, err_b, status),
-        Ok((_, _, Err(err))) => return format!("Error menjalankan perintah: {err}"),
+    match tokio::time::timeout(timeout, child.wait()).await {
+        Ok(Ok(status)) => {
+            let code = status.code().unwrap_or(-1);
+            let body = read_log_text(&log_path);
+            let _ = fs::remove_file(&log_path);
+            let combined = if body.trim().is_empty() {
+                format!("Exit code: {code}\n")
+            } else {
+                format!("Exit code: {code}\n{body}")
+            };
+            finalize_tool_output(combined)
+        }
+        Ok(Err(err)) => {
+            let _ = child.kill().await;
+            let _ = fs::remove_file(&log_path);
+            format!("Error menjalankan perintah: {err}")
+        }
         Err(_) => {
-            kill_process_tree(pid, &mut child).await;
-            return format!(
-                "Error: perintah melewati batas waktu {} detik.",
-                timeout.as_secs()
-            );
+            let msg =
+                background::adopt_tokio_child(child, cmd_str.to_string(), pid, log_path, started);
+            format!(
+                "{msg}\nBatas tunggu {timeout_secs} detik tercapai; perintah tetap berjalan di latar belakang (tidak dihentikan). Gunakan check_background_command untuk melihat output atau stop_background_command untuk menghentikan."
+            )
         }
-    };
-
-    let code = status.code().unwrap_or(-1);
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    let stderr = String::from_utf8_lossy(&stderr_bytes);
-    let mut combined = format!("Exit code: {code}\n");
-    if !stdout.trim().is_empty() {
-        combined.push_str("STDOUT:\n");
-        combined.push_str(&stdout);
-        if !combined.ends_with('\n') {
-            combined.push('\n');
-        }
-    }
-    if !stderr.trim().is_empty() {
-        combined.push_str("STDERR:\n");
-        combined.push_str(&stderr);
-    }
-    if combined.chars().count() > MAX_COMMAND_OUTPUT_CHARS {
-        let clipped: String = combined.chars().take(MAX_COMMAND_OUTPUT_CHARS).collect();
-        format!("{clipped}\n... (output dipotong di {MAX_COMMAND_OUTPUT_CHARS} karakter)")
-    } else {
-        combined
     }
 }
 
-async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
-    #[cfg(windows)]
-    if let Some(pid) = pid {
-        let _ = Command::new("taskkill")
-            .args(["/F", "/T", "/PID", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+/// Executes a shell-kind tool (`run_command` or `stop_background_command`).
+pub async fn exec_shell_tool(tool_name: &str, root: &Path, args: &Value) -> String {
+    match tool_name {
+        "run_command" => exec_run_command(root, args).await,
+        "stop_background_command" => {
+            let id = args
+                .get("job_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            background::stop_background_command(id)
+        }
+        other => format!("Error: tool '{other}' tidak dikenal."),
     }
-    #[cfg(not(windows))]
-    if let Some(pid) = pid {
-        let _ = Command::new("kill")
-            .args(["-9", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-    }
-    let _ = child.kill().await;
-    let _ = child.wait().await;
 }
 
 fn normalize_windows_cwd(path: &Path) -> std::path::PathBuf {
@@ -1889,7 +2132,7 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
             let _ = p
-                .take((MAX_COMMAND_OUTPUT_CHARS * 4) as u64)
+                .take((TOOL_OUTPUT_MAX_BYTES * 4) as u64)
                 .read_to_end(&mut buf);
             let _ = std::io::copy(p, &mut std::io::sink());
         }
@@ -1941,12 +2184,7 @@ fn run_git_readonly(root: &Path, args: &[&str]) -> String {
     if text.is_empty() {
         return "(tidak ada perubahan)".into();
     }
-    if text.chars().count() > MAX_COMMAND_OUTPUT_CHARS {
-        let clipped: String = text.chars().take(MAX_COMMAND_OUTPUT_CHARS).collect();
-        format!("{clipped}\n... (output dipotong di {MAX_COMMAND_OUTPUT_CHARS} karakter)")
-    } else {
-        text.to_string()
-    }
+    text.to_string()
 }
 
 pub fn exec_git_status(policy: &ContextPolicy) -> String {
@@ -1954,7 +2192,11 @@ pub fn exec_git_status(policy: &ContextPolicy) -> String {
 }
 
 pub fn exec_git_diff(policy: &ContextPolicy, args: &Value) -> String {
-    const SENSITIVE_DIFF_EXCLUDES: [&str; 22] = [
+    const SENSITIVE_DIFF_EXCLUDES: [&str; 26] = [
+        ":(exclude,icase,glob).harness",
+        ":(exclude,icase,glob).harness/**",
+        ":(exclude,icase,glob)**/.harness",
+        ":(exclude,icase,glob)**/.harness/**",
         ":(exclude,icase,glob).env",
         ":(exclude,icase,glob)**/.env",
         ":(exclude,icase,glob)*.env",
@@ -2232,20 +2474,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_command_background_flag_and_shell_tool_dispatch() {
+        let dir = tempdir().unwrap();
+        #[cfg(windows)]
+        let cmd = "Write-Output 'bg-tool-test'";
+        #[cfg(not(windows))]
+        let cmd = "echo bg-tool-test";
+        let out = exec_run_command(
+            dir.path(),
+            &serde_json::json!({"command": cmd, "background": true}),
+        )
+        .await;
+        assert!(out.contains("Job bg-"), "out: {out}");
+        let id = out.split_whitespace().nth(1).unwrap().to_string();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let report = background::background_job_report(&id, Some(4000));
+            if report.contains("EXITED (0)") {
+                assert!(report.contains("bg-tool-test"), "report: {report}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "timeout waiting job: {report}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let stop_missing = exec_shell_tool(
+            "stop_background_command",
+            dir.path(),
+            &serde_json::json!({"job_id": "bg-nope"}),
+        )
+        .await;
+        assert!(
+            stop_missing.contains("tidak ditemukan"),
+            "stop: {stop_missing}"
+        );
+        let blocked = exec_run_command(
+            dir.path(),
+            &serde_json::json!({"command": "rm -rf /", "background": true}),
+        )
+        .await;
+        assert!(blocked.contains("diblokir"), "blocked: {blocked}");
+    }
+
+    #[tokio::test]
+    async fn run_command_auto_backgrounds_dev_server_commands() {
+        let dir = tempdir().unwrap();
+        #[cfg(windows)]
+        let cmd = "Write-Output 'npm run dev mock'";
+        #[cfg(not(windows))]
+        let cmd = "echo 'npm run dev mock'";
+        let out = exec_run_command(dir.path(), &serde_json::json!({ "command": cmd })).await;
+        assert!(
+            out.contains("Job bg-"),
+            "expected auto-background job: {out}"
+        );
+        assert!(
+            out.contains("otomatis dijalankan di latar belakang"),
+            "expected auto-bg note: {out}"
+        );
+        let id = out.split_whitespace().nth(1).unwrap().to_string();
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            let report = background::background_job_report(&id, Some(4000));
+            if report.contains("EXITED (0)") {
+                assert!(report.contains("npm run dev mock"), "report: {report}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "timeout: {report}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[tokio::test]
     async fn run_command_scrubs_provider_api_keys() {
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
-        let prev = std::env::var_os("DALANG_API_KEY");
-        std::env::set_var("DALANG_API_KEY", "secret-should-not-leak");
+        let prev = std::env::var_os("HARNESS_API_KEY");
+        std::env::set_var("HARNESS_API_KEY", "secret-should-not-leak");
         let cmd = if cfg!(windows) {
-            "if ($env:DALANG_API_KEY) { 'LEAKED' } else { 'SCRUBBED' }"
+            "if ($env:HARNESS_API_KEY) { 'LEAKED' } else { 'SCRUBBED' }"
         } else {
-            "if [ -n \"$DALANG_API_KEY\" ]; then echo LEAKED; else echo SCRUBBED; fi"
+            "if [ -n \"$HARNESS_API_KEY\" ]; then echo LEAKED; else echo SCRUBBED; fi"
         };
         let out = exec_run_command(&root, &serde_json::json!({"command": cmd})).await;
         match prev {
-            Some(v) => std::env::set_var("DALANG_API_KEY", v),
-            None => std::env::remove_var("DALANG_API_KEY"),
+            Some(v) => std::env::set_var("HARNESS_API_KEY", v),
+            None => std::env::remove_var("HARNESS_API_KEY"),
         }
         assert!(out.contains("SCRUBBED"));
         assert!(!out.contains("secret-should-not-leak"));
@@ -2288,15 +2601,21 @@ mod tests {
         assert!(names.contains(&"git_status"));
         assert!(names.contains(&"git_diff"));
         assert!(names.contains(&"delegate_task"));
+        assert!(names.contains(&"check_background_command"));
+        assert!(names.contains(&"list_background_commands"));
         assert!(!names.contains(&"edit_file"));
         assert!(!names.contains(&"write_file"));
         assert!(!names.contains(&"run_command"));
+        assert!(!names.contains(&"stop_background_command"));
 
         let build_tools = builtin_tool_definitions_for_mode(AgentMode::Build);
-        assert_eq!(build_tools.len(), 9);
+        assert_eq!(build_tools.len(), 12);
+        let build_names: Vec<&str> = build_tools.iter().map(|t| t.name.as_str()).collect();
+        assert!(build_names.contains(&"stop_background_command"));
         let research = readonly_research_tool_definitions();
-        assert_eq!(research.len(), 5);
+        assert_eq!(research.len(), 7);
         assert!(research.iter().all(|t| t.name != "delegate_task"));
+        assert!(research.iter().all(|t| t.name != "run_command"));
 
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("AGENTS.md"), "Selalu jalankan cargo test.").unwrap();
@@ -2428,8 +2747,8 @@ mod tests {
         #[cfg(windows)]
         {
             assert_eq!(
-                normalize_windows_cwd(Path::new(r"\\?\D:\Dalang Harness")),
-                std::path::PathBuf::from(r"D:\Dalang Harness")
+                normalize_windows_cwd(Path::new(r"\\?\D:\Harness Proyek")),
+                std::path::PathBuf::from(r"D:\Harness Proyek")
             );
             assert_eq!(
                 normalize_windows_cwd(Path::new(r"\\?\UNC\server\share\proj")),
@@ -2439,6 +2758,133 @@ mod tests {
         assert_eq!(
             normalize_windows_cwd(Path::new("relative/dir")),
             std::path::PathBuf::from("relative/dir")
+        );
+    }
+
+    #[test]
+    fn tool_output_limits_match_opencode_2000_lines_51200_bytes() {
+        assert_eq!(TOOL_OUTPUT_MAX_LINES, 2000);
+        assert_eq!(TOOL_OUTPUT_MAX_BYTES, 51_200);
+        assert_eq!(TOOL_OUTPUT_RETENTION_DAYS, 7);
+        assert_eq!(MAX_READ_LINES, 2000);
+        assert_eq!(MAX_READ_BYTES, 51_200);
+        assert_eq!(MAX_LIST_FILES, 100);
+        assert_eq!(MAX_SEARCH_MATCHES, 100);
+        assert_eq!(COMMAND_TIMEOUT.as_secs(), 120);
+        assert_eq!(MAX_COMMAND_TIMEOUT_SECS, 600);
+        assert_eq!(MCP_OUTPUT_MAX_CHARS, 200_000);
+
+        // Under the limit: returned unchanged.
+        let small = "baris satu\nbaris dua\n".to_string();
+        assert_eq!(finalize_tool_output(small.clone()), small);
+
+        // Over 2000 lines: truncated, full output saved to disk, notice mentions "output dipotong".
+        let big: String = (1..=2500).map(|i| format!("baris-{i}\n")).collect();
+        let out = finalize_tool_output(big.clone());
+        assert!(
+            out.contains("output dipotong"),
+            "out: {}",
+            &out[..200.min(out.len())]
+        );
+        assert!(out.lines().count() <= TOOL_OUTPUT_MAX_LINES + 4);
+        assert!(out.len() <= TOOL_OUTPUT_MAX_BYTES + 1024);
+        let saved = save_full_tool_output(&big).expect("saved full output");
+        assert!(saved.is_file());
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), big);
+        let _ = std::fs::remove_file(saved);
+
+        // Single huge line over 51200 bytes is byte-clipped.
+        let huge = "x".repeat(60_000);
+        let out = finalize_tool_output(huge);
+        assert!(out.contains("output dipotong"));
+        assert!(out.len() < 60_000);
+
+        // WorkBuddy MCP cap: 200000 chars.
+        let mcp = "y".repeat(200_100);
+        let out = finalize_mcp_output(mcp);
+        assert!(out.contains("output MCP dipotong"));
+        assert!(out.chars().count() < 200_500);
+    }
+
+    #[test]
+    fn read_file_caps_at_2000_lines_and_51200_bytes() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let content: String = (1..=2500).map(|i| format!("line-{i}\n")).collect();
+        fs::write(root.join("big.txt"), content).unwrap();
+        let mut policy = ContextPolicy::new(&root).unwrap();
+        let out = exec_read_file(
+            &mut policy,
+            &mut Vec::new(),
+            &serde_json::json!({"path": "big.txt"}),
+        );
+        assert!(out.starts_with("File: big.txt (2500 baris)"));
+        assert!(out.contains("line-2000"));
+        assert!(!out.contains("line-2001"));
+        assert!(out.lines().count() <= 2002);
+    }
+
+    #[test]
+    fn list_files_default_limit_is_100_and_search_default_is_100() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        for i in 0..150 {
+            fs::write(root.join(format!("f_{i:03}.txt")), "needle\n").unwrap();
+        }
+        let policy = ContextPolicy::new(&root).unwrap();
+        let listed = exec_list_files(&policy, &serde_json::json!({}));
+        let listed_lines: Vec<&str> = listed.lines().collect();
+        assert!(listed.contains("dari 150 file ditampilkan"));
+        assert_eq!(
+            listed_lines.iter().filter(|l| l.ends_with(".txt")).count(),
+            100
+        );
+
+        let big = "needle\n".repeat(150);
+        fs::write(root.join("z.txt"), big).unwrap();
+        let found = exec_search_files(
+            &policy,
+            &serde_json::json!({"query": "needle", "path": "z.txt"}),
+        );
+        assert!(found.contains("dibatasi 100 hasil pertama"));
+        assert_eq!(found.lines().filter(|l| l.contains("needle")).count(), 100);
+    }
+
+    #[tokio::test]
+    async fn shell_timeout_moves_command_to_background_without_killing_it() {
+        let dir = tempdir().unwrap();
+        #[cfg(windows)]
+        let cmd = "Start-Sleep -Seconds 6";
+        #[cfg(not(windows))]
+        let cmd = "sleep 6";
+        let started = Instant::now();
+        let out = exec_run_command(
+            dir.path(),
+            &serde_json::json!({ "command": cmd, "timeout_secs": 1 }),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "should return after timeout wait"
+        );
+        assert!(out.contains("berjalan di latar belakang"), "out: {out}");
+        assert!(out.contains("tidak dihentikan"), "out: {out}");
+        let job_id = out
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .unwrap_or("")
+            .to_string();
+        assert!(job_id.starts_with("bg-"), "job id: {job_id}");
+        let report = background::background_job_report(&job_id, Some(4000));
+        assert!(
+            report.contains("RUNNING") || report.contains("masih berjalan"),
+            "report: {report}"
+        );
+        let stop = background::stop_background_command(&job_id);
+        assert!(
+            stop.contains("KILLED") || stop.contains("dihentikan"),
+            "stop: {stop}"
         );
     }
 
@@ -2617,19 +3063,19 @@ mod tests {
         let dir = tempdir().unwrap();
         fs::write(dir.path().join("AGENTS.md"), "Gunakan cargo clippy.").unwrap();
 
-        let prev = std::env::var_os("DALANG_DISABLE_PROJECT_INSTRUCTIONS");
-        std::env::remove_var("DALANG_DISABLE_PROJECT_INSTRUCTIONS");
+        let prev = std::env::var_os("HARNESS_DISABLE_PROJECT_INSTRUCTIONS");
+        std::env::remove_var("HARNESS_DISABLE_PROJECT_INSTRUCTIONS");
         let loaded = load_project_instructions(dir.path()).expect("should load");
         assert!(loaded.contains("UNTRUSTED"));
         assert!(loaded.contains("TIDAK BOLEH mengesampingkan kebijakan keamanan sistem"));
         assert!(loaded.contains("Gunakan cargo clippy."));
 
-        std::env::set_var("DALANG_DISABLE_PROJECT_INSTRUCTIONS", "1");
+        std::env::set_var("HARNESS_DISABLE_PROJECT_INSTRUCTIONS", "1");
         assert!(load_project_instructions(dir.path()).is_none());
 
         match prev {
-            Some(v) => std::env::set_var("DALANG_DISABLE_PROJECT_INSTRUCTIONS", v),
-            None => std::env::remove_var("DALANG_DISABLE_PROJECT_INSTRUCTIONS"),
+            Some(v) => std::env::set_var("HARNESS_DISABLE_PROJECT_INSTRUCTIONS", v),
+            None => std::env::remove_var("HARNESS_DISABLE_PROJECT_INSTRUCTIONS"),
         }
     }
 

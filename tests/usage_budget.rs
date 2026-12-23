@@ -1,9 +1,9 @@
-use dalang::context::policy::ContextPolicy;
-use dalang::provider::{ModelRef, TokenUsage};
-use dalang::session::restore::SessionStore;
-use dalang::session::run::SessionRunner;
-use dalang::ui::budget::{evaluate_budget_view, BudgetAlertLevel};
-use dalang::usage::meter::{ModelRate, PricingTable, UsageMeter};
+use harness::context::policy::ContextPolicy;
+use harness::provider::{ModelRef, TokenUsage};
+use harness::session::restore::SessionStore;
+use harness::session::run::SessionRunner;
+use harness::ui::budget::{evaluate_budget_view, BudgetAlertLevel};
+use harness::usage::meter::{ModelRate, PricingTable, UsageMeter};
 
 #[test]
 fn budget_threshold_warns_when_crossing_80_pct_and_deduplicates_request_ref() {

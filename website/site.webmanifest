@@ -1,7 +1,7 @@
 {
-  "name": "Dalang Harness",
-  "short_name": "Dalang",
-  "description": "Satu Dalang, semua model — CLI & TUI multi-provider AI coding harness berbasis Rust.",
+  "name": "Harness",
+  "short_name": "Harness",
+  "description": "Satu Harness, semua model — CLI & TUI multi-provider AI coding harness berbasis Rust.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#07090d",

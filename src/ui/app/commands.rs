@@ -1,8 +1,9 @@
 use super::*;
 
-/// A user-defined slash command loaded from `<root>/.dalang/commands/*.md` or
-/// `~/.dalang/commands/*.md`. Invoked as `/<name> <args>`; `$ARGUMENTS` in the
-/// template body is replaced with the raw argument text.
+/// A user-defined slash command loaded from `<root>/.harness/commands/*.md`
+/// (legacy `.dalang/commands` also read) or `~/.harness/commands/*.md`
+/// (`~/.dalang/commands` legacy). Invoked as `/<name> <args>`; `$ARGUMENTS` in
+/// the template body is replaced with the raw argument text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CustomCommand {
     pub name: String,
@@ -16,12 +17,23 @@ pub(super) struct CustomCommand {
 pub(super) fn discover_custom_commands(project_root: &Path) -> Vec<CustomCommand> {
     let mut map: std::collections::BTreeMap<String, CustomCommand> =
         std::collections::BTreeMap::new();
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let dir = Path::new(&home).join(".dalang").join("commands");
-        scan_commands_dir(&dir, "global", &mut map);
+    if let Some(home) = crate::brand::home_dir() {
+        let global = home.join(crate::brand::CONFIG_DIR_NAME);
+        scan_commands_dir(&global.join("commands"), "global", &mut map);
+        if let Some(legacy) = crate::brand::legacy_config_dir() {
+            if legacy != global {
+                scan_commands_dir(&legacy.join("commands"), "global", &mut map);
+            }
+        }
+    }
+    let legacy_project = crate::brand::legacy_project_state_dir(project_root);
+    if legacy_project.exists() {
+        scan_commands_dir(&legacy_project.join("commands"), "proyek", &mut map);
     }
     scan_commands_dir(
-        &project_root.join(".dalang").join("commands"),
+        &project_root
+            .join(crate::brand::PROJECT_DIR_NAME)
+            .join("commands"),
         "proyek",
         &mut map,
     );
@@ -313,12 +325,12 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     let mut lines: Vec<Line<'static>> = vec![
         Line::from(vec![
             Span::styled(
-                "Dalang Harness ",
+                "Harness ",
                 Style::default().fg(TERRACOTTA).add_modifier(Modifier::BOLD),
             ),
             Span::styled(env!("CARGO_PKG_VERSION"), Style::default().fg(FLAME_GOLD)),
             Span::styled(
-                "  ·  Satu Dalang, semua model",
+                "  ·  Satu Harness, semua model",
                 Style::default().fg(SLATE_BASE),
             ),
         ]),
@@ -353,7 +365,7 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     lines.push(row("F2 /files", "Pilih file konteks & pratinjau payload"));
     lines.push(row("F3 /review", "Tinjau & terapkan diff per file"));
     lines.push(row("F4 /budget", "Anggaran proyek"));
-    lines.push(row("F5 /provider", "Konfigurasi provider"));
+    lines.push(row("F5 /connect", "Hubungkan provider & pasang API key"));
     lines.push(row("F6 /models", "Pilih model & reasoning effort"));
     lines.push(row("F7 /market", "MCP Marketplace"));
     lines.push(row("F8 /plugins", "Plugin Suite"));
@@ -362,6 +374,10 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     lines.push(row(
         "F11 /monitor",
         "Panel pemantauan agen real-time (main, subagent, worker)",
+    ));
+    lines.push(row(
+        "F12 /mcp-inspect",
+        "Inspeksi MCP aktif, tools, pemakaian & konteks",
     ));
     lines.push(Line::from(""));
 
@@ -374,11 +390,11 @@ pub(super) fn help_lines(custom: &[CustomCommand]) -> Vec<Line<'static>> {
     lines.push(heading("PERINTAH KUSTOM"));
     if custom.is_empty() {
         lines.push(Line::from(Span::styled(
-            "  Belum ada. Buat .dalang/commands/<nama>.md (proyek) atau",
+            "  Belum ada. Buat .harness/commands/<nama>.md (proyek) atau",
             Style::default().fg(SLATE_BASE),
         )));
         lines.push(Line::from(Span::styled(
-            "  ~/.dalang/commands/<nama>.md (global); gunakan $ARGUMENTS di isi prompt.",
+            "  ~/.harness/commands/<nama>.md (global); gunakan $ARGUMENTS di isi prompt.",
             Style::default().fg(SLATE_BASE),
         )));
     } else {

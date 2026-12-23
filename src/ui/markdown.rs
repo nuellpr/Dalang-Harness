@@ -326,11 +326,23 @@ fn render_table_block(rows: &[&str], out: &mut Vec<Line<'static>>) {
     out.push(border_line("╰", "┴", "╯"));
 }
 
+fn is_proposal_fence(kind: &str) -> bool {
+    kind == "harness-proposal" || kind == "dalang-proposal"
+}
+
+fn is_mcp_fence(kind: &str) -> bool {
+    kind == "harness-mcp" || kind == "dalang-mcp"
+}
+
+fn is_structured_fence(kind: &str) -> bool {
+    is_proposal_fence(kind) || is_mcp_fence(kind)
+}
+
 /// Renders assistant Markdown into styled Ratatui lines:
 /// - Headings with dividers, severity badges (`CRITICAL`/`HIGH`/`MEDIUM`/`LOW`), and blockquotes
 /// - Compact file links (`[label](/abs/path:15)` -> ` label:15 `), inline `` `code` ``, `**bold**`, `*italic*`
 /// - Pipe tables, numbered & nested bullet lists, horizontal rules, and fenced code blocks
-/// - Collapses raw `dalang-proposal` and `dalang-mcp` JSON blocks into compact readable badges
+/// - Collapses raw `harness-proposal`/`harness-mcp` (legacy `dalang-*`) JSON blocks into compact badges
 pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
     let mut in_fence = false;
@@ -350,7 +362,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                 in_fence = true;
                 fence_kind = after_ticks.trim().to_ascii_lowercase();
                 special_buf.clear();
-                if fence_kind != "dalang-proposal" && fence_kind != "dalang-mcp" {
+                if !is_structured_fence(&fence_kind) {
                     let label = if fence_kind.is_empty() {
                         "code"
                     } else {
@@ -368,7 +380,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                 idx += 1;
                 continue;
             } else if trimmed == "```" {
-                if fence_kind == "dalang-proposal" {
+                if is_proposal_fence(&fence_kind) {
                     let path = serde_json::from_str::<serde_json::Value>(special_buf.trim())
                         .ok()
                         .and_then(|v| {
@@ -390,7 +402,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
                                 .add_modifier(Modifier::BOLD),
                         ),
                     ]));
-                } else if fence_kind == "dalang-mcp" {
+                } else if is_mcp_fence(&fence_kind) {
                     let label = serde_json::from_str::<serde_json::Value>(special_buf.trim())
                         .ok()
                         .map(|v| {
@@ -429,7 +441,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
         }
 
         if in_fence {
-            if fence_kind == "dalang-proposal" || fence_kind == "dalang-mcp" {
+            if is_structured_fence(&fence_kind) {
                 special_buf.push_str(raw_line);
                 special_buf.push('\n');
             } else {
@@ -554,7 +566,7 @@ pub fn render_markdown_lines(text: &str) -> Vec<Line<'static>> {
         idx += 1;
     }
 
-    if in_fence && (fence_kind == "dalang-proposal" || fence_kind == "dalang-mcp") {
+    if in_fence && is_structured_fence(&fence_kind) {
         out.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(

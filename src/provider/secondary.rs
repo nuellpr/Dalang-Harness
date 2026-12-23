@@ -50,16 +50,16 @@ fn first_non_empty_env(vars: &[&str]) -> Option<String> {
 }
 
 impl SecondaryProvider {
-    /// Builds the adapter using `DALANG_ANTHROPIC_API_KEY` or `ANTHROPIC_API_KEY`.
+    /// Builds the adapter using `HARNESS_ANTHROPIC_API_KEY` or `ANTHROPIC_API_KEY`.
     pub fn from_env() -> Result<Self, ProviderError> {
-        let api_key = first_non_empty_env(&["DALANG_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"])
+        let api_key = first_non_empty_env(&["HARNESS_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"])
             .ok_or_else(|| ProviderError::MissingCredentials {
                 provider: SECONDARY_PROVIDER_NAME.to_string(),
                 env_var: "ANTHROPIC_API_KEY".to_string(),
-                guidance: "Atur env ANTHROPIC_API_KEY (atau DALANG_ANTHROPIC_API_KEY) sebelum mengirim. Draf tugas Anda tetap tersimpan.".to_string(),
+                guidance: "Atur env ANTHROPIC_API_KEY (atau HARNESS_ANTHROPIC_API_KEY) sebelum mengirim. Draf tugas Anda tetap tersimpan.".to_string(),
             })?;
 
-        let base_url = first_non_empty_env(&["DALANG_ANTHROPIC_BASE_URL"])
+        let base_url = first_non_empty_env(&["HARNESS_ANTHROPIC_BASE_URL"])
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
 
         Self::with_config(api_key, base_url, 150_000)
@@ -323,11 +323,13 @@ fn transient_retry_delay(
     headers: &reqwest::header::HeaderMap,
     attempt: u32,
 ) -> Option<Duration> {
+    // OpenCode/OpenAI/Anthropic SDK parity: maxRetries = 2 (3 attempts total), retry on
+    // 408/409/429 and 5xx, exponential backoff 1s -> 2s, honoring Retry-After up to 15s.
     if attempt >= 2 {
         return None;
     }
-    let is_retryable =
-        status == reqwest::StatusCode::TOO_MANY_REQUESTS || matches!(status.as_u16(), 502..=504);
+    let code = status.as_u16();
+    let is_retryable = matches!(code, 408 | 409 | 429) || (500..=599).contains(&code);
     if !is_retryable {
         return None;
     }
@@ -335,7 +337,7 @@ fn transient_retry_delay(
         .get(reqwest::header::RETRY_AFTER)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.trim().parse::<u64>().ok())
-        .map(|s| s.clamp(1, 10))
+        .map(|s| s.clamp(1, 15))
         .unwrap_or_else(|| 1u64 << attempt);
     Some(Duration::from_secs(secs))
 }

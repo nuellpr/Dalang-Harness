@@ -21,16 +21,25 @@ fn secret_overlay() -> &'static RwLock<HashMap<String, String>> {
 
 /// Resolves an environment secret from the in-memory session overlay first, then process env
 /// (avoids calling `std::env::set_var` in a multi-threaded async runtime and prevents stale startup env shadowing).
+/// Falls back to the legacy `DALANG_*` spelling of `HARNESS_*` variables.
 pub fn resolve_secret_env(key: &str) -> Option<String> {
-    if let Some(v) = secret_overlay()
-        .read()
-        .ok()
-        .and_then(|map| map.get(key).cloned())
-        .filter(|v| !v.trim().is_empty())
-    {
+    let legacy_key = crate::brand::legacy_env_key(key);
+    if let Ok(map) = secret_overlay().read() {
+        if let Some(v) = map.get(key).filter(|v| !v.trim().is_empty()) {
+            return Some(v.clone());
+        }
+        if let Some(legacy) = legacy_key.as_deref() {
+            if let Some(v) = map.get(legacy).filter(|v| !v.trim().is_empty()) {
+                return Some(v.clone());
+            }
+        }
+    }
+    if let Some(v) = std::env::var(key).ok().filter(|v| !v.trim().is_empty()) {
         return Some(v);
     }
-    std::env::var(key).ok().filter(|v| !v.trim().is_empty())
+    legacy_key
+        .and_then(|legacy| std::env::var(legacy).ok())
+        .filter(|v| !v.trim().is_empty())
 }
 
 pub(crate) fn set_secret_overlay(key: &str, value: &str) {
@@ -46,6 +55,12 @@ pub(crate) fn set_secret_overlay(key: &str, value: &str) {
     }
 }
 
+pub(crate) fn remove_secret_overlay(key: &str) {
+    if let Ok(mut map) = secret_overlay().write() {
+        map.remove(key);
+    }
+}
+
 use crate::extensions::mcp::{
     featured_mcp_marketplace, McpMarketplaceEntry, McpServerConfig, McpToolInfo,
 };
@@ -58,7 +73,7 @@ use crate::extensions::skills::{
     discover_skills, starter_skill_templates, write_skill_file, SkillEntry, SkillOrigin,
 };
 
-/// Resolves an active OAuth access token from `~/.dalang/oauth_tokens.json` (auto-refreshing if needed).
+/// Resolves an active OAuth access token from `~/.harness/oauth_tokens.json` (auto-refreshing if needed).
 pub async fn resolve_oauth_access_token(provider_id: &str) -> Option<String> {
     let dir = ExtensionManager::default_config_dir()?;
     resolve_valid_oauth_token_from(&dir, provider_id).await
@@ -89,15 +104,15 @@ fn backfill_curated_mcp_defaults(
                 *args = vec![
                     "-y".into(),
                     "mcp-server-sqlite-npx".into(),
-                    ".dalang/state.db".into(),
+                    ".harness/state.db".into(),
                 ];
             }
         }
     }
 }
 
-/// Coordinates installed MCP servers, Plugins, and Skills under `~/.dalang/` and the active project.
-/// Secrets are written exclusively to `~/.dalang/.env` + process env, never to JSON configs or project DB.
+/// Coordinates installed MCP servers, Plugins, and Skills under `~/.harness/` (legacy `~/.dalang/` read-only fallback) and the active project.
+/// Secrets are written exclusively to `~/.harness/.env` + process env, never to JSON configs or project DB.
 #[derive(Debug, Clone)]
 pub struct ExtensionManager {
     config_dir: PathBuf,
@@ -113,9 +128,7 @@ pub struct ExtensionManager {
 
 impl ExtensionManager {
     pub fn default_config_dir() -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|h| PathBuf::from(h).join(".dalang"))
+        crate::brand::config_dir()
     }
 
     /// Directory backing this manager's config files (may be empty in tests/in-memory setups).
@@ -141,25 +154,33 @@ impl ExtensionManager {
         project_root: Option<PathBuf>,
         extra_skill_roots: Vec<PathBuf>,
     ) -> Self {
+        let read_config = |file_name: &str| -> Option<String> {
+            if crate::brand::is_default_config_dir(&config_dir) {
+                crate::brand::read_config_file_with_legacy(&config_dir, file_name)
+            } else {
+                fs::read_to_string(config_dir.join(file_name)).ok()
+            }
+        };
         let mcp_path = config_dir.join("mcp.json");
-        let mut mcp_servers: Vec<McpServerConfig> = match fs::read_to_string(&mcp_path) {
-            Ok(raw) => match serde_json::from_str(&raw) {
+        let mut mcp_servers: Vec<McpServerConfig> = match read_config("mcp.json") {
+            Some(raw) => match serde_json::from_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(_) => {
                     let _ = fs::copy(&mcp_path, config_dir.join("mcp.json.corrupt.bak"));
                     Vec::new()
                 }
             },
-            Err(_) => Vec::new(),
+            None => Vec::new(),
         };
         let marketplace = featured_mcp_marketplace();
         for server in &mut mcp_servers {
             backfill_curated_mcp_defaults(server, &marketplace);
         }
+        crate::brand::startup_trace("extensions: mcp catalog parsed");
 
         let state_path = config_dir.join("extensions_state.json");
-        let state: ExtensionEnableState = match fs::read_to_string(&state_path) {
-            Ok(raw) => match serde_json::from_str(&raw) {
+        let state: ExtensionEnableState = match read_config("extensions_state.json") {
+            Some(raw) => match serde_json::from_str(&raw) {
                 Ok(parsed) => parsed,
                 Err(_) => {
                     let _ = fs::copy(
@@ -169,10 +190,11 @@ impl ExtensionManager {
                     ExtensionEnableState::default()
                 }
             },
-            Err(_) => ExtensionEnableState::default(),
+            None => ExtensionEnableState::default(),
         };
 
         let oauth_store = OAuthTokenStore::load_from(config_dir.clone());
+        crate::brand::startup_trace("extensions: oauth store loaded");
         let mut mgr = Self {
             config_dir,
             project_root,
@@ -185,6 +207,7 @@ impl ExtensionManager {
             oauth_store,
         };
         mgr.reload_plugins_and_skills();
+        crate::brand::startup_trace("extensions: plugins & skills loaded");
         mgr
     }
 
@@ -194,9 +217,16 @@ impl ExtensionManager {
             installed = discover_installed_plugins(&self.config_dir.join("plugins"));
         }
         if let Some(root) = &self.project_root {
-            for p in discover_installed_plugins(&root.join(".dalang").join("plugins")) {
-                if !installed.iter().any(|x| x.manifest.id == p.manifest.id) {
-                    installed.push(p);
+            let mut project_dirs = vec![crate::brand::existing_project_state_dir(root)];
+            let legacy = crate::brand::legacy_project_state_dir(root);
+            if legacy.exists() && !project_dirs.contains(&legacy) {
+                project_dirs.push(legacy);
+            }
+            for dir in project_dirs {
+                for p in discover_installed_plugins(&dir.join("plugins")) {
+                    if !installed.iter().any(|x| x.manifest.id == p.manifest.id) {
+                        installed.push(p);
+                    }
                 }
             }
         }
@@ -627,6 +657,93 @@ impl ExtensionManager {
         (mcp, plugins, skills)
     }
 
+    /// Inspects all MCP servers: active state, sanitized transport, env/OAuth
+    /// readiness, discovered tools (with native names) and the exact context
+    /// block injected into the system prompt.
+    pub fn inspect_mcp(&self) -> McpInspectionReport {
+        let all = self.effective_mcp_servers();
+        let active: Vec<McpServerConfig> = all.iter().filter(|m| m.enabled).cloned().collect();
+        let preamble = if active.is_empty() {
+            String::new()
+        } else {
+            mcp_preamble_block(&active)
+        };
+        let mut servers = Vec::with_capacity(all.len());
+        for srv in &all {
+            let (transport_kind, endpoint) = sanitize_mcp_endpoint(&srv.transport);
+            let missing_env: Vec<String> = srv
+                .required_env
+                .iter()
+                .filter(|k| resolve_secret_env(k).is_none())
+                .cloned()
+                .collect();
+            let (oauth_provider, oauth_connected) = match &srv.oauth {
+                Some(oauth) => (
+                    Some(oauth.provider_id.clone()),
+                    Some(self.oauth_store.is_connected(&oauth.provider_id)),
+                ),
+                None => (None, None),
+            };
+            let tools: Vec<McpToolInspection> = srv
+                .discovered_tools
+                .iter()
+                .map(|t| McpToolInspection {
+                    name: t.name.clone(),
+                    native_name: native_mcp_tool_name(&srv.id, &t.name),
+                    description: t.description.clone().unwrap_or_default(),
+                    parameter_count: t
+                        .input_schema
+                        .as_ref()
+                        .and_then(|s| s.get("properties"))
+                        .and_then(|p| p.as_object())
+                        .map(|m| m.len())
+                        .unwrap_or(0),
+                })
+                .collect();
+            let source = self
+                .plugins
+                .iter()
+                .find(|p| p.manifest.mcp_servers.iter().any(|m| m.id == srv.id))
+                .map(|p| format!("plugin:{}", p.manifest.id))
+                .unwrap_or_else(|| "mcp.json".to_string());
+            servers.push(McpServerInspection {
+                id: srv.id.clone(),
+                name: srv.name.clone(),
+                description: srv.description.clone(),
+                enabled: srv.enabled,
+                source,
+                transport_kind,
+                endpoint,
+                required_env: srv.required_env.clone(),
+                missing_env,
+                oauth_provider,
+                oauth_connected,
+                tool_count: tools.len(),
+                tools,
+                context_chars: if srv.enabled {
+                    mcp_server_preamble_entry(srv).chars().count()
+                } else {
+                    0
+                },
+            });
+        }
+        let total_tools = servers.iter().map(|s| s.tool_count).sum();
+        let active_tools = servers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.tool_count)
+            .sum();
+        McpInspectionReport {
+            total_servers: servers.len(),
+            active_servers: servers.iter().filter(|s| s.enabled).count(),
+            total_tools,
+            active_tools,
+            context_chars: preamble.chars().count(),
+            preamble,
+            servers,
+        }
+    }
+
     /// Builds a transparent system preamble from enabled Skills, Plugins, and MCP manifests.
     /// Returns `None` when nothing is enabled (zero token overhead when idle).
     /// When enabled skills collectively exceed a safe prompt budget, automatically falls back
@@ -687,38 +804,7 @@ impl ExtensionManager {
         }
 
         if !active_mcps.is_empty() {
-            const MAX_MCP_PREAMBLE_CHARS: usize = 4_000;
-            let mut block = String::from(
-                "Server MCP aktif pada sesi ini (setiap pemanggilan tool WAJIB disetujui pengguna terlebih dahulu):\n",
-            );
-            for m in active_mcps {
-                let m_name: String = m.name.chars().take(80).collect();
-                let m_desc: String = m.description.chars().take(200).collect();
-                let mut entry = format!("- {} (server_id: {}): {}\n", m_name, m.id, m_desc);
-                if !m.discovered_tools.is_empty() {
-                    let tool_names: Vec<&str> = m
-                        .discovered_tools
-                        .iter()
-                        .take(12)
-                        .map(|t| t.name.as_str())
-                        .collect();
-                    entry.push_str(&format!("  Tools: {}\n", tool_names.join(", ")));
-                }
-                if block.len() + entry.len() > MAX_MCP_PREAMBLE_CHARS {
-                    block.push_str(
-                        "- ... (server MCP lainnya diringkas untuk menjaga batas konteks)\n",
-                    );
-                    break;
-                }
-                block.push_str(&entry);
-            }
-            block.push_str(
-                "Untuk meminta pemanggilan tool MCP, balas dengan blok:\n\
-                 ```dalang-mcp\n\
-                 {\"server_id\":\"<id>\",\"tool_name\":\"<nama_tool>\",\"arguments\":{}}\n\
-                 ```\n",
-            );
-            sections.push(block);
+            sections.push(mcp_preamble_block(&active_mcps));
         }
 
         Some(sections.join("\n"))
@@ -887,6 +973,44 @@ pub(crate) fn upsert_env_entry(env_path: &Path, key: &str, value: &str) -> std::
     atomic_write_file(env_path, out.as_bytes(), true)
 }
 
+/// Removes an entry from `~/.harness/.env`, returning `true` when a line was removed.
+pub(crate) fn remove_env_entry(env_path: &Path, key: &str) -> std::io::Result<bool> {
+    if key.is_empty() || key.contains(['=', '\0', '\r', '\n']) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Key .env mengandung karakter terlarang",
+        ));
+    }
+    let Ok(existing) = fs::read_to_string(env_path) else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    let mut lines = Vec::new();
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if let Some((k, _)) = trimmed.split_once('=') {
+            let raw_key = k.trim();
+            let existing_key = raw_key
+                .strip_prefix("export ")
+                .map(str::trim)
+                .unwrap_or(raw_key);
+            if existing_key == key {
+                removed = true;
+                continue;
+            }
+        }
+        lines.push(line.to_string());
+    }
+    if removed {
+        let mut out = lines.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        atomic_write_file(env_path, out.as_bytes(), true)?;
+    }
+    Ok(removed)
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebSyncConfig {
     pub base_url: String,
@@ -918,6 +1042,158 @@ pub struct WebSyncSummary {
     pub installed_plugins: Vec<String>,
     pub installed_mcps: Vec<String>,
     pub skipped: Vec<String>,
+}
+
+const MAX_MCP_PREAMBLE_CHARS: usize = 4_000;
+
+fn mcp_server_preamble_entry(server: &McpServerConfig) -> String {
+    let m_name: String = server.name.chars().take(80).collect();
+    let m_desc: String = server.description.chars().take(200).collect();
+    let mut entry = format!("- {} (server_id: {}): {}\n", m_name, server.id, m_desc);
+    if !server.discovered_tools.is_empty() {
+        let tool_names: Vec<&str> = server
+            .discovered_tools
+            .iter()
+            .take(12)
+            .map(|t| t.name.as_str())
+            .collect();
+        entry.push_str(&format!("  Tools: {}\n", tool_names.join(", ")));
+    }
+    entry
+}
+
+/// Builds the MCP section injected into the system preamble for active servers.
+pub fn mcp_preamble_block(active_mcps: &[McpServerConfig]) -> String {
+    let mut block = String::from(
+        "Server MCP aktif pada sesi ini (setiap pemanggilan tool WAJIB disetujui pengguna terlebih dahulu):\n",
+    );
+    for m in active_mcps {
+        let entry = mcp_server_preamble_entry(m);
+        if block.len() + entry.len() > MAX_MCP_PREAMBLE_CHARS {
+            block.push_str("- ... (server MCP lainnya diringkas untuk menjaga batas konteks)\n");
+            break;
+        }
+        block.push_str(&entry);
+    }
+    block.push_str(
+        "Untuk meminta pemanggilan tool MCP, balas dengan blok:\n\
+         ```harness-mcp\n\
+         {\"server_id\":\"<id>\",\"tool_name\":\"<nama_tool>\",\"arguments\":{}}\n\
+         ```\n",
+    );
+    block
+}
+
+/// Redacts credentials from an MCP transport endpoint before showing it to the user.
+fn sanitize_mcp_endpoint(transport: &mcp::McpTransport) -> (String, String) {
+    fn looks_secret(arg: &str) -> bool {
+        let lower = arg.to_ascii_lowercase();
+        lower.starts_with("sk-")
+            || lower.starts_with("ghp_")
+            || lower.starts_with("gho_")
+            || lower.starts_with("xoxb-")
+            || lower.starts_with("xoxp-")
+            || lower.contains("api_key=")
+            || lower.contains("api-key=")
+            || lower.contains("apikey=")
+            || lower.contains("token=")
+            || lower.contains("secret=")
+            || lower.contains("password=")
+    }
+    match transport {
+        mcp::McpTransport::Stdio { command, args } => {
+            let mut parts = vec![command.clone()];
+            let mut redact_next = false;
+            for arg in args {
+                let lower = arg.to_ascii_lowercase();
+                let flag_marks_secret = [
+                    "--token",
+                    "--api-key",
+                    "--apikey",
+                    "--secret",
+                    "--password",
+                    "--key",
+                ]
+                .iter()
+                .any(|f| lower == *f || lower.starts_with(&format!("{f}=")));
+                if flag_marks_secret && arg.contains('=') {
+                    let key = arg.split_once('=').map(|(k, _)| k).unwrap_or(arg);
+                    parts.push(format!("{key}=***"));
+                    redact_next = false;
+                    continue;
+                }
+                if redact_next || (looks_secret(arg) && !arg.starts_with('-')) {
+                    let key = arg.split_once('=').map(|(k, _)| k).unwrap_or("");
+                    if key.is_empty() {
+                        parts.push("***".into());
+                    } else {
+                        parts.push(format!("{key}=***"));
+                    }
+                    redact_next = false;
+                    continue;
+                }
+                if flag_marks_secret {
+                    redact_next = true;
+                }
+                parts.push(arg.clone());
+            }
+            let joined = parts.join(" ");
+            let clipped: String = joined.chars().take(240).collect();
+            ("stdio".to_string(), clipped)
+        }
+        mcp::McpTransport::Http { url } => {
+            let sanitized = reqwest::Url::parse(url)
+                .map(|mut parsed| {
+                    let _ = parsed.set_username("");
+                    let _ = parsed.set_password(None);
+                    let has_query = parsed.query().is_some();
+                    if has_query {
+                        parsed.set_query(Some("redacted=1"));
+                    }
+                    parsed.to_string()
+                })
+                .unwrap_or_else(|_| "<URL tidak valid>".to_string());
+            let clipped: String = sanitized.chars().take(240).collect();
+            ("http".to_string(), clipped)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct McpToolInspection {
+    pub name: String,
+    pub native_name: String,
+    pub description: String,
+    pub parameter_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct McpServerInspection {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub source: String,
+    pub transport_kind: String,
+    pub endpoint: String,
+    pub required_env: Vec<String>,
+    pub missing_env: Vec<String>,
+    pub oauth_provider: Option<String>,
+    pub oauth_connected: Option<bool>,
+    pub tools: Vec<McpToolInspection>,
+    pub tool_count: usize,
+    pub context_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct McpInspectionReport {
+    pub total_servers: usize,
+    pub active_servers: usize,
+    pub total_tools: usize,
+    pub active_tools: usize,
+    pub context_chars: usize,
+    pub preamble: String,
+    pub servers: Vec<McpServerInspection>,
 }
 
 pub fn save_web_sync_config(config_dir: &Path, cfg: &WebSyncConfig) -> std::io::Result<()> {
@@ -961,13 +1237,13 @@ fn validate_web_sync_base_url(base_url: &str) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
     if !is_safe_web_url(trimmed) {
         return Err(
-            "URL web Dalang harus menggunakan HTTPS (atau localhost untuk pengujian).".into(),
+            "URL web Harness harus menggunakan HTTPS (atau localhost untuk pengujian).".into(),
         );
     }
     Ok(trimmed.to_string())
 }
 
-/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns user details.
+/// Verifies a Harness web CLI token against `GET /api/auth/me` and returns user details.
 pub async fn verify_web_login_details(base_url: &str, token: &str) -> Result<WebLoginInfo, String> {
     let base = validate_web_sync_base_url(base_url)?;
     let client = reqwest::Client::builder()
@@ -1075,14 +1351,14 @@ pub async fn check_web_login(base_url: &str, token: &str) -> WebLoginCheck {
     })
 }
 
-/// Verifies a Dalang web CLI token against `GET /api/auth/me` and returns the account email.
+/// Verifies a Harness web CLI token against `GET /api/auth/me` and returns the account email.
 pub async fn verify_web_login(base_url: &str, token: &str) -> Result<String, String> {
     verify_web_login_details(base_url, token)
         .await
         .map(|info| info.email)
 }
 
-/// Runs browser-based Google login linked with the Dalang website via a localhost loopback callback.
+/// Runs browser-based Google login linked with the Harness website via a localhost loopback callback.
 pub async fn run_web_google_login(base_url: &str) -> Result<(WebSyncConfig, String), String> {
     run_web_google_login_with_hook(base_url, true, |_| {}).await
 }
@@ -1168,7 +1444,7 @@ where
                     .await;
                 return Err("Callback Google tidak membawa kode login CLI.".into());
             };
-            let html = "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Login Google Berhasil</h2><p>Akun Anda sudah terhubung dengan Dalang Harness. Anda dapat menutup tab ini dan kembali ke terminal.</p></body></html>";
+            let html = "<html><body style='font-family:sans-serif;background:#0c0e13;color:#f3f5f8;padding:40px'><h2>Login Google Berhasil</h2><p>Akun Anda sudah terhubung dengan Harness. Anda dapat menutup tab ini dan kembali ke terminal.</p></body></html>";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}",
                 html.len(),
@@ -1193,7 +1469,7 @@ where
         .map_err(|e| format!("Gagal menukar kode login Google ke {base}: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!(
-            "Website Dalang menolak penukaran kode login Google (HTTP {}).",
+            "Website Harness menolak penukaran kode login Google (HTTP {}).",
             resp.status().as_u16()
         ));
     }
@@ -1274,7 +1550,7 @@ pub async fn sync_plugins_from_web(
         .map_err(|e| format!("Gagal mengambil daftar plugin dari {base}: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!(
-            "Sinkronisasi ditolak (HTTP {}). Jalankan `dalang --login-web` ulang.",
+            "Sinkronisasi ditolak (HTTP {}). Jalankan `harness --login-web` ulang.",
             resp.status().as_u16()
         ));
     }
@@ -1640,15 +1916,84 @@ mod tests {
                 args: vec![
                     "-y".into(),
                     "mcp-server-sqlite-npx".into(),
-                    ".dalang/state.db".into(),
+                    ".harness/state.db".into(),
                 ],
             }
         );
     }
 
     #[test]
+    fn inspect_mcp_reports_servers_tools_env_redaction_and_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let mcp_json = serde_json::json!([
+            {
+                "id": "demo",
+                "name": "Demo MCP",
+                "description": "Server demo untuk inspeksi",
+                "category": "dev",
+                "transport": { "kind": "stdio", "command": "npx", "args": ["-y", "demo-mcp", "--token", "sk-super-secret", "--api-key=abc123"] },
+                "required_env": ["DEMO_MCP_TOKEN"],
+                "enabled": true,
+                "discovered_tools": [
+                    { "name": "search_docs", "description": "Cari dokumentasi", "input_schema": { "type": "object", "properties": { "q": { "type": "string" }, "limit": { "type": "integer" } } } },
+                    { "name": "get_page", "description": "Ambil halaman", "input_schema": { "type": "object", "properties": { "url": { "type": "string" } } } }
+                ]
+            },
+            {
+                "id": "off",
+                "name": "Nonaktif HTTP",
+                "description": "Server nonaktif",
+                "category": "web",
+                "transport": { "kind": "http", "url": "https://mcp.example.com/mcp?api_key=secret-value&x=1" },
+                "required_env": [],
+                "enabled": false,
+                "discovered_tools": []
+            }
+        ]);
+        std::fs::write(
+            dir.path().join("mcp.json"),
+            serde_json::to_string_pretty(&mcp_json).unwrap(),
+        )
+        .unwrap();
+        let mgr = ExtensionManager::load_from(dir.path().to_path_buf(), None, vec![]);
+        let report = mgr.inspect_mcp();
+        assert_eq!(report.total_servers, 2);
+        assert_eq!(report.active_servers, 1);
+        assert_eq!(report.active_tools, 2);
+        assert_eq!(report.total_tools, 2);
+        assert!(report.context_chars > 0);
+        assert!(report.preamble.contains("demo"));
+        assert!(report.preamble.contains("harness-mcp"));
+        assert!(report.preamble.contains("search_docs"));
+
+        let demo = report.servers.iter().find(|s| s.id == "demo").unwrap();
+        assert!(demo.enabled);
+        assert_eq!(demo.transport_kind, "stdio");
+        assert!(!demo.endpoint.contains("sk-super-secret"));
+        assert!(!demo.endpoint.contains("abc123"));
+        assert!(demo.endpoint.contains("***"));
+        assert_eq!(demo.tool_count, 2);
+        assert_eq!(demo.tools[0].native_name, "mcp__demo__search_docs");
+        assert_eq!(demo.tools[0].parameter_count, 2);
+        assert_eq!(demo.missing_env, vec!["DEMO_MCP_TOKEN".to_string()]);
+        assert!(demo.context_chars > 0);
+
+        let off = report.servers.iter().find(|s| s.id == "off").unwrap();
+        assert!(!off.enabled);
+        assert_eq!(off.transport_kind, "http");
+        assert!(!off.endpoint.contains("secret-value"));
+        assert_eq!(off.context_chars, 0);
+
+        // Serializes cleanly for `harness --inspect-mcp --output-format json`.
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(json.contains("\"active_servers\":1"));
+        assert!(!json.contains("sk-super-secret"));
+        assert!(!json.contains("secret-value"));
+    }
+
+    #[test]
     fn secret_overlay_overrides_process_env() {
-        let key = "DALANG_TEST_OVERLAY_PRECEDENCE_KEY";
+        let key = "HARNESS_TEST_OVERLAY_PRECEDENCE_KEY";
         set_secret_overlay(key, "new-rotated-secret");
         assert_eq!(
             resolve_secret_env(key).as_deref(),
@@ -1669,7 +2014,7 @@ mod tests {
                 "token": "web_sess_abc",
                 "user": {
                     "id": 7,
-                    "name": "Dalang Dev",
+                    "name": "Harness Dev",
                     "email": "dev@example.com",
                     "google_linked": true
                 }

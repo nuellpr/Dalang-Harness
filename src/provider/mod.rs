@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod primary;
 pub mod registry;
 pub mod secondary;
@@ -602,12 +603,19 @@ fn find_closing_fence(after_marker: &str) -> Option<(usize, usize)> {
     after_marker.find("```").map(|idx| (idx, idx + 3))
 }
 
-/// Extracts optional structured `dalang-mcp` JSON blocks requesting an MCP `tools/call`.
+/// Extracts optional structured `harness-mcp` (legacy `dalang-mcp`) JSON blocks requesting an MCP `tools/call`.
 pub fn extract_mcp_tool_calls(text: &str) -> Vec<McpToolCallRequest> {
     let mut calls = Vec::new();
-    let marker = "```dalang-mcp";
+    let markers = ["```harness-mcp", "```dalang-mcp"];
     let mut rest = text;
-    while let Some(start) = rest.find(marker) {
+    loop {
+        let next = markers
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|idx| (idx, *marker)))
+            .min_by_key(|(idx, _)| *idx);
+        let Some((start, marker)) = next else {
+            break;
+        };
         let after_marker = &rest[start + marker.len()..];
         let Some((end, next_offset)) = find_closing_fence(after_marker) else {
             break;
@@ -623,12 +631,19 @@ pub fn extract_mcp_tool_calls(text: &str) -> Vec<McpToolCallRequest> {
     calls
 }
 
-/// Extracts optional structured `dalang-proposal` JSON blocks from assistant text.
+/// Extracts optional structured `harness-proposal` (legacy `dalang-proposal`) JSON blocks from assistant text.
 pub fn extract_proposals(text: &str) -> Vec<FileProposal> {
     let mut proposals = Vec::new();
-    let marker = "```dalang-proposal";
+    let markers = ["```harness-proposal", "```dalang-proposal"];
     let mut rest = text;
-    while let Some(start) = rest.find(marker) {
+    loop {
+        let next = markers
+            .iter()
+            .filter_map(|marker| rest.find(marker).map(|idx| (idx, *marker)))
+            .min_by_key(|(idx, _)| *idx);
+        let Some((start, marker)) = next else {
+            break;
+        };
         let after_marker = &rest[start + marker.len()..];
         let Some((end, next_offset)) = find_closing_fence(after_marker) else {
             break;

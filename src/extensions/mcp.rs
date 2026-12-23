@@ -49,7 +49,7 @@ pub struct McpToolInfo {
     pub input_schema: Option<Value>,
 }
 
-/// Persisted MCP server entry in `~/.dalang/mcp.json`.
+/// Persisted MCP server entry in `~/.harness/mcp.json`.
 /// Never holds secret values — only env variable names in `required_env`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerConfig {
@@ -391,7 +391,8 @@ fn scrub_stdio_env(cmd: &mut Command, required_env: &[String]) {
             continue;
         }
         let upper = lossy.to_ascii_uppercase();
-        if upper.starts_with("DALANG_")
+        if upper.starts_with("HARNESS_")
+            || upper.starts_with("DALANG_")
             || upper.starts_with("SECRET_")
             || upper.ends_with("_API_KEY")
             || upper.ends_with("_KEY")
@@ -633,7 +634,7 @@ async fn inject_stdio_oauth_env(cmd: &mut Command, oauth: Option<&OAuthConfig>) 
     };
     if let Some(tok) = crate::extensions::resolve_oauth_access_token(&ocfg.provider_id).await {
         let generic_key = format!(
-            "DALANG_OAUTH_{}_TOKEN",
+            "HARNESS_OAUTH_{}_TOKEN",
             ocfg.provider_id
                 .chars()
                 .map(|c| {
@@ -690,7 +691,7 @@ async fn probe_mcp_http(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "dalang", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "harness", "version": env!("CARGO_PKG_VERSION") }
         }
     });
 
@@ -932,7 +933,7 @@ async fn probe_mcp_stdio(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "dalang", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "harness", "version": env!("CARGO_PKG_VERSION") }
         }
     })
     .to_string();
@@ -1089,7 +1090,7 @@ async fn call_mcp_tool_http(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "dalang", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "harness", "version": env!("CARGO_PKG_VERSION") }
         }
     });
     let mut init_req = client
@@ -1216,7 +1217,7 @@ async fn call_mcp_tool_stdio(
         "params": {
             "protocolVersion": "2024-11-05",
             "capabilities": {},
-            "clientInfo": { "name": "dalang", "version": env!("CARGO_PKG_VERSION") }
+            "clientInfo": { "name": "harness", "version": env!("CARGO_PKG_VERSION") }
         }
     })
     .to_string();
@@ -1493,12 +1494,12 @@ rl.on("close",()=>process.exit(3));"#,
     #[test]
     fn resolve_stdio_runtime_args_appends_postgres_url_from_overlay() {
         let base_args = vec!["-y".into(), "@modelcontextprotocol/server-postgres".into()];
-        let req_env = vec!["DALANG_TEST_POSTGRES_URL_ARG".into()];
+        let req_env = vec!["HARNESS_TEST_POSTGRES_URL_ARG".into()];
         let err = resolve_stdio_runtime_args(&base_args, &req_env).unwrap_err();
-        assert!(err.contains("DALANG_TEST_POSTGRES_URL_ARG"));
+        assert!(err.contains("HARNESS_TEST_POSTGRES_URL_ARG"));
 
         crate::extensions::set_secret_overlay(
-            "DALANG_TEST_POSTGRES_URL_ARG",
+            "HARNESS_TEST_POSTGRES_URL_ARG",
             "postgresql://user:pass@127.0.0.1:5432/appdb",
         );
         let resolved = resolve_stdio_runtime_args(&base_args, &req_env).unwrap();
@@ -1513,7 +1514,7 @@ rl.on("close",()=>process.exit(3));"#,
 
         let encoded_url =
             "postgresql://user:p%40ss@127.0.0.1:5432/appdb?sslmode=require&connect_timeout=10";
-        crate::extensions::set_secret_overlay("DALANG_TEST_POSTGRES_URL_ARG", encoded_url);
+        crate::extensions::set_secret_overlay("HARNESS_TEST_POSTGRES_URL_ARG", encoded_url);
         let resolved_encoded = resolve_stdio_runtime_args(&base_args, &req_env).unwrap();
         assert_eq!(
             resolved_encoded.last().map(String::as_str),
@@ -1521,7 +1522,7 @@ rl.on("close",()=>process.exit(3));"#,
         );
 
         crate::extensions::set_secret_overlay(
-            "DALANG_TEST_POSTGRES_URL_ARG",
+            "HARNESS_TEST_POSTGRES_URL_ARG",
             "postgresql://user:pass@127.0.0.1:5432/appdb;whoami",
         );
         assert!(resolve_stdio_runtime_args(&base_args, &req_env).is_err());

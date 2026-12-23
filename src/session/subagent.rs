@@ -10,8 +10,9 @@ use crate::tools::{
     readonly_research_tool_definitions, AgentMode, ToolKind,
 };
 
-pub const DEFAULT_SUBAGENT_MAX_STEPS: usize = 6;
-pub const MAX_SUBAGENT_MAX_STEPS: usize = 12;
+/// OpenCode parity: subagents have no step cap by default (`0` = unlimited); callers may pass
+/// an explicit `max_steps` (positive integer) to bound the loop.
+pub const DEFAULT_SUBAGENT_MAX_STEPS: usize = 0;
 pub const MAX_SUBAGENT_TASK_CHARS: usize = 8_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -64,7 +65,7 @@ pub fn parse_delegate_task_args(args: &serde_json::Value) -> Result<DelegateTask
     let max_steps = args
         .get("max_steps")
         .and_then(|v| v.as_u64())
-        .map(|n| (n as usize).clamp(1, MAX_SUBAGENT_MAX_STEPS))
+        .map(|n| n.max(1) as usize)
         .unwrap_or(DEFAULT_SUBAGENT_MAX_STEPS);
     Ok(DelegateTaskArgs {
         task: task.to_string(),
@@ -146,7 +147,6 @@ pub async fn run_readonly_subagent(
     cancel: &mut CancelSignal,
     on_progress: SubagentProgressFn,
 ) -> Result<String, String> {
-    let max_steps = max_steps.clamp(1, MAX_SUBAGENT_MAX_STEPS);
     let mut runner = SessionRunner::new(model, policy);
     runner.system_preamble = Some(subagent_preamble(&runner.policy));
     runner
@@ -157,15 +157,23 @@ pub async fn run_readonly_subagent(
     let mut streamed_chars = 0usize;
     let mut tool_calls_total = 0usize;
 
-    for step in 1..=max_steps {
+    for step in 1..usize::MAX {
+        if max_steps > 0 && step > max_steps {
+            break;
+        }
         if cancel.is_cancelled() {
             return Err("Subagent dibatalkan oleh pengguna.".into());
         }
+        let step_detail = if max_steps > 0 {
+            format!("Mengirim langkah {step}/{max_steps} ke model")
+        } else {
+            format!("Mengirim langkah {step} ke model")
+        };
         on_progress(SubagentProgress {
             phase: SubagentPhase::Thinking,
             step,
             max_steps,
-            detail: format!("Mengirim langkah {step}/{max_steps} ke model"),
+            detail: step_detail,
             streamed_chars,
             tool_calls: tool_calls_total,
         });
@@ -250,14 +258,20 @@ pub async fn run_readonly_subagent(
         }
     }
 
-    if last_text.is_empty() {
-        Err(format!(
-            "Subagent mencapai batas {max_steps} langkah tanpa jawaban akhir."
-        ))
+    if max_steps > 0 {
+        if last_text.is_empty() {
+            Err(format!(
+                "Subagent mencapai batas {max_steps} langkah tanpa jawaban akhir."
+            ))
+        } else {
+            Ok(format!(
+                "{last_text}\n\n_(subagent mencapai batas {max_steps} langkah)_"
+            ))
+        }
+    } else if last_text.is_empty() {
+        Err("Subagent selesai tanpa jawaban akhir.".to_string())
     } else {
-        Ok(format!(
-            "{last_text}\n\n_(subagent mencapai batas {max_steps} langkah)_"
-        ))
+        Ok(last_text)
     }
 }
 
@@ -275,6 +289,10 @@ mod tests {
         assert_eq!(parsed.task, "audit modul auth");
         assert_eq!(parsed.label, "audit modul auth");
         assert_eq!(parsed.max_steps, DEFAULT_SUBAGENT_MAX_STEPS);
+        assert_eq!(
+            parsed.max_steps, 0,
+            "default subagent is unlimited like opencode"
+        );
 
         let parsed = parse_delegate_task_args(&serde_json::json!({
             "task": "cari parser",
@@ -283,7 +301,10 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(parsed.label, "cari-parser");
-        assert_eq!(parsed.max_steps, MAX_SUBAGENT_MAX_STEPS);
+        assert_eq!(
+            parsed.max_steps, 999,
+            "explicit max_steps is honored without clamp"
+        );
 
         assert!(parse_delegate_task_args(&serde_json::json!({})).is_err());
         assert!(parse_delegate_task_args(&serde_json::json!({"task": "   "})).is_err());

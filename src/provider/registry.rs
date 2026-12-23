@@ -6,6 +6,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::provider::catalog::{self, ProviderProtocol};
 use crate::provider::primary::{PrimaryProvider, PRIMARY_PROVIDER_NAME};
 use crate::provider::secondary::{SecondaryProvider, SECONDARY_PROVIDER_NAME};
 use crate::provider::{ModelRef, ProviderAdapter, ProviderError, ReasoningEffort};
@@ -100,8 +101,8 @@ impl DiscoveredModel {
     }
 }
 
-/// Non-secret metadata persisted in `~/.dalang/providers.json`.
-/// API keys are NEVER stored here or in project `.dalang/state.db`.
+/// Non-secret metadata persisted in `~/.harness/providers.json`.
+/// API keys are NEVER stored here or in project `.harness/state.db`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomProviderEntry {
     pub name: String,
@@ -134,15 +135,30 @@ pub fn normalize_provider_name(raw: &str) -> Result<String, ProviderError> {
 
 pub fn env_var_for_provider(provider_name: &str) -> String {
     if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
-        "DALANG_OPENAI_API_KEY".to_string()
+        "HARNESS_OPENAI_API_KEY".to_string()
     } else if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
-        "DALANG_ANTHROPIC_API_KEY".to_string()
+        "HARNESS_ANTHROPIC_API_KEY".to_string()
     } else {
         format!(
-            "DALANG_PROVIDER_{}_API_KEY",
+            "HARNESS_PROVIDER_{}_API_KEY",
             provider_name.to_ascii_uppercase().replace('-', "_")
         )
     }
+}
+
+/// Environment variable names that may hold a provider's API key, in priority order:
+/// the Harness-managed `.env` slot first, then the provider's conventional env vars
+/// declared by the catalog (e.g. `DEEPSEEK_API_KEY`).
+pub fn api_key_env_candidates(provider_name: &str) -> Vec<String> {
+    let mut vars = vec![env_var_for_provider(provider_name)];
+    if let Some(provider) = catalog::find_provider(provider_name) {
+        for env_key in &provider.env {
+            if !vars.contains(env_key) {
+                vars.push(env_key.clone());
+            }
+        }
+    }
+    vars
 }
 
 fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -640,45 +656,62 @@ pub async fn discover_openai_models(
     Ok((effective_base, models))
 }
 
-/// Manages custom OpenAI-compatible providers under the user's private `~/.dalang/` directory.
-/// Secrets are written ONLY to `~/.dalang/.env` + process env, never to project SQLite DB.
+/// Manages custom OpenAI-compatible providers under the user's private `~/.harness/` directory (legacy `~/.dalang/` read fallback).
+/// Secrets are written ONLY to `~/.harness/.env` + process env, never to project SQLite DB.
 #[derive(Debug, Clone)]
 pub struct ProviderRegistry {
     config_dir: PathBuf,
+    legacy_dir: Option<PathBuf>,
     entries: Vec<CustomProviderEntry>,
 }
 
 impl ProviderRegistry {
     pub fn default_config_dir() -> Option<PathBuf> {
-        std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(|h| PathBuf::from(h).join(".dalang"))
+        crate::brand::config_dir()
     }
 
     pub fn load_default() -> Self {
-        match Self::default_config_dir() {
-            Some(dir) => Self::load_from(dir),
-            None => Self {
+        let Some(dir) = Self::default_config_dir() else {
+            return Self {
                 config_dir: PathBuf::new(),
+                legacy_dir: None,
                 entries: Vec::new(),
-            },
-        }
+            };
+        };
+        let legacy = crate::brand::legacy_config_dir().filter(|l| l != &dir);
+        Self::load_with_legacy(dir, legacy)
     }
 
     pub fn load_from(config_dir: PathBuf) -> Self {
-        let path = config_dir.join("providers.json");
-        let entries = match fs::read_to_string(&path) {
-            Ok(raw) => match serde_json::from_str::<Vec<CustomProviderEntry>>(&raw) {
-                Ok(parsed) => parsed,
+        Self::load_with_legacy(config_dir, None)
+    }
+
+    fn load_with_legacy(config_dir: PathBuf, legacy_dir: Option<PathBuf>) -> Self {
+        fn read_entries(
+            dir: &std::path::Path,
+            backup_dir: &std::path::Path,
+        ) -> Option<Vec<CustomProviderEntry>> {
+            let path = dir.join("providers.json");
+            let raw = fs::read_to_string(&path).ok()?;
+            match serde_json::from_str::<Vec<CustomProviderEntry>>(&raw) {
+                Ok(parsed) => Some(parsed),
                 Err(_) => {
-                    let _ = fs::copy(&path, config_dir.join("providers.json.corrupt.bak"));
-                    Vec::new()
+                    let _ = fs::create_dir_all(backup_dir);
+                    let _ = fs::copy(&path, backup_dir.join("providers.json.corrupt.bak"));
+                    Some(Vec::new())
                 }
-            },
-            Err(_) => Vec::new(),
-        };
+            }
+        }
+        let entries = read_entries(&config_dir, &config_dir)
+            .or_else(|| {
+                legacy_dir
+                    .as_deref()
+                    .and_then(|dir| read_entries(dir, &config_dir))
+            })
+            .unwrap_or_default();
         Self {
             config_dir,
+            legacy_dir,
             entries,
         }
     }
@@ -688,15 +721,33 @@ impl ProviderRegistry {
     }
 
     pub fn get(&self, name: &str) -> Option<&CustomProviderEntry> {
-        let lower = name.to_ascii_lowercase();
+        let lower = name.trim().to_ascii_lowercase();
         self.entries.iter().find(|e| e.name == lower)
     }
 
-    pub fn find_model(&self, model: &ModelRef) -> Option<&DiscoveredModel> {
-        self.get(&model.provider)?
-            .models
-            .iter()
-            .find(|m| m.id == model.model)
+    /// Returns metadata for a built-in catalog provider (including `openai`/`anthropic`).
+    pub fn catalog_provider(&self, name: &str) -> Option<&'static catalog::ProviderSummary> {
+        catalog::find_provider(name)
+    }
+
+    /// Finds model metadata from custom entries first, then the embedded catalog.
+    pub fn find_model(&self, model: &ModelRef) -> Option<DiscoveredModel> {
+        if let Some(entry) = self.get(&model.provider) {
+            if let Some(found) = entry.models.iter().find(|m| m.id == model.model) {
+                return Some(found.clone());
+            }
+        }
+        catalog::catalog_model(&model.provider, &model.model)
+    }
+
+    /// Models known for a provider: custom entry models, else catalog models.
+    pub fn known_models(&self, provider_name: &str) -> Vec<DiscoveredModel> {
+        if let Some(entry) = self.get(provider_name) {
+            if !entry.models.is_empty() {
+                return entry.models.clone();
+            }
+        }
+        catalog::catalog_models(provider_name)
     }
 
     pub fn saved_effort(&self, model: &ModelRef) -> Option<ReasoningEffort> {
@@ -733,11 +784,18 @@ impl ProviderRegistry {
         );
     }
 
-    /// Chooses the best starting `provider:model` for a new project using saved user preferences
-    /// and configured providers before falling back to `openai:gpt-4o-mini`.
+    /// Chooses the best starting `provider:model` for a new project using saved user preferences,
+    /// configured custom providers, then catalog providers that have an API key available.
     pub fn default_model(&self) -> ModelRef {
         if !self.config_dir.as_os_str().is_empty() {
-            if let Ok(raw) = fs::read_to_string(self.config_dir.join("default_model.txt")) {
+            let raw_opt = fs::read_to_string(self.config_dir.join("default_model.txt"))
+                .ok()
+                .or_else(|| {
+                    self.legacy_dir
+                        .as_ref()
+                        .and_then(|dir| fs::read_to_string(dir.join("default_model.txt")).ok())
+                });
+            if let Some(raw) = raw_opt {
                 if let Ok(m) = ModelRef::parse(raw.trim()) {
                     if self.resolve_api_key(&m.provider).is_some() {
                         return m;
@@ -762,42 +820,83 @@ impl ProviderRegistry {
             return ModelRef::new(entry.name.clone(), entry.models[0].id.clone());
         }
 
+        // Built-in catalog providers in curated priority order.
+        for provider in catalog::index().providers() {
+            if self.resolve_api_key(&provider.id).is_none() {
+                continue;
+            }
+            if let Some(model_id) = catalog::default_model_for(&provider.id) {
+                return ModelRef::new(provider.id.clone(), model_id);
+            }
+        }
+
         for entry in &self.entries {
             if !entry.models.is_empty() {
                 return ModelRef::new(entry.name.clone(), entry.models[0].id.clone());
             }
         }
 
-        if self.resolve_api_key(SECONDARY_PROVIDER_NAME).is_some()
-            && self.resolve_api_key(PRIMARY_PROVIDER_NAME).is_none()
-        {
-            return ModelRef::new(SECONDARY_PROVIDER_NAME, "claude-sonnet-4-0");
+        if let Some(model_id) = catalog::default_model_for(PRIMARY_PROVIDER_NAME) {
+            return ModelRef::new(PRIMARY_PROVIDER_NAME, model_id);
         }
-
         ModelRef::new(PRIMARY_PROVIDER_NAME, "gpt-4o-mini")
     }
 
     pub fn provider_base_url(&self, provider_name: &str) -> Option<String> {
-        if let Some(entry) = self.get(provider_name) {
+        let lower = provider_name.trim().to_ascii_lowercase();
+        if let Some(entry) = self.get(&lower) {
             return Some(entry.base_url.clone());
         }
-        if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
-            return Some(
-                crate::extensions::resolve_secret_env("DALANG_OPENAI_BASE_URL")
-                    .unwrap_or_else(|| "https://api.openai.com/v1".to_string()),
-            );
+        if lower == PRIMARY_PROVIDER_NAME {
+            if let Some(url) = crate::extensions::resolve_secret_env("HARNESS_OPENAI_BASE_URL") {
+                if !url.trim().is_empty() {
+                    return Some(url.trim().to_string());
+                }
+            }
         }
-        if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
-            return Some(
-                crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_BASE_URL")
-                    .unwrap_or_else(|| "https://api.anthropic.com/v1".to_string()),
-            );
+        if lower == SECONDARY_PROVIDER_NAME {
+            if let Some(url) = crate::extensions::resolve_secret_env("HARNESS_ANTHROPIC_BASE_URL") {
+                if !url.trim().is_empty() {
+                    return Some(url.trim().to_string());
+                }
+            }
         }
-        None
+        if let Some(provider) = catalog::find_provider(&lower) {
+            return Some(provider.api.clone());
+        }
+        match lower.as_str() {
+            PRIMARY_PROVIDER_NAME => Some("https://api.openai.com/v1".to_string()),
+            SECONDARY_PROVIDER_NAME => Some("https://api.anthropic.com/v1".to_string()),
+            _ => None,
+        }
+    }
+
+    pub fn provider_protocol(&self, provider_name: &str) -> ProviderProtocol {
+        let lower = provider_name.trim().to_ascii_lowercase();
+        if lower == SECONDARY_PROVIDER_NAME {
+            return ProviderProtocol::Anthropic;
+        }
+        if let Some(provider) = catalog::find_provider(&lower) {
+            return provider.protocol;
+        }
+        ProviderProtocol::Openai
+    }
+
+    pub fn provider_display_name(&self, provider_name: &str) -> String {
+        let lower = provider_name.trim().to_ascii_lowercase();
+        if let Some(provider) = catalog::find_provider(&lower) {
+            return provider.name.clone();
+        }
+        match lower.as_str() {
+            PRIMARY_PROVIDER_NAME => "OpenAI".to_string(),
+            SECONDARY_PROVIDER_NAME => "Anthropic".to_string(),
+            _ => provider_name.to_string(),
+        }
     }
 
     pub fn resolve_api_key(&self, provider_name: &str) -> Option<String> {
-        if let Some(entry) = self.get(provider_name) {
+        let lower = provider_name.trim().to_ascii_lowercase();
+        if let Some(entry) = self.get(&lower) {
             if let Some(v) = crate::extensions::resolve_secret_env(&entry.env_key_var) {
                 let trimmed = v.trim();
                 if !trimmed.is_empty() {
@@ -805,26 +904,96 @@ impl ProviderRegistry {
                 }
             }
         }
-        if provider_name.eq_ignore_ascii_case(PRIMARY_PROVIDER_NAME) {
-            return crate::extensions::resolve_secret_env("DALANG_OPENAI_API_KEY")
-                .or_else(|| crate::extensions::resolve_secret_env("OPENAI_API_KEY"))
-                .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
+        for env_key in api_key_env_candidates(&lower) {
+            if let Some(v) = crate::extensions::resolve_secret_env(&env_key) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
         }
-        if provider_name.eq_ignore_ascii_case(SECONDARY_PROVIDER_NAME) {
-            return crate::extensions::resolve_secret_env("DALANG_ANTHROPIC_API_KEY")
-                .or_else(|| crate::extensions::resolve_secret_env("ANTHROPIC_API_KEY"))
+        match lower.as_str() {
+            PRIMARY_PROVIDER_NAME => crate::extensions::resolve_secret_env("OPENAI_API_KEY")
                 .map(|v| v.trim().to_string())
-                .filter(|v| !v.is_empty());
+                .filter(|v| !v.is_empty()),
+            SECONDARY_PROVIDER_NAME => crate::extensions::resolve_secret_env("ANTHROPIC_API_KEY")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+            _ => None,
         }
-        None
     }
 
     pub fn has_api_key(&self, provider_name: &str) -> bool {
         self.resolve_api_key(provider_name).is_some()
     }
 
-    /// Saves provider metadata to `~/.dalang/providers.json` and writes API key ONLY to `~/.dalang/.env` + in-memory overlay.
+    /// Stores an API key in `~/.harness/.env` + in-memory overlay and returns the env var used.
+    pub fn save_api_key(
+        &mut self,
+        provider_name: &str,
+        api_key: &str,
+    ) -> Result<String, ProviderError> {
+        let name = normalize_provider_name(provider_name)?;
+        let key = api_key.trim();
+        if key.is_empty() {
+            return Err(ProviderError::MissingCredentials {
+                provider: name.clone(),
+                env_var: env_var_for_provider(&name),
+                guidance: "API key tidak boleh kosong.".to_string(),
+            });
+        }
+        let env_key = self
+            .get(&name)
+            .map(|entry| entry.env_key_var.clone())
+            .unwrap_or_else(|| env_var_for_provider(&name));
+        crate::extensions::set_secret_overlay(&env_key, key);
+        if !self.config_dir.as_os_str().is_empty() {
+            crate::extensions::upsert_env_entry(&self.config_dir.join(".env"), &env_key, key)
+                .map_err(|e| {
+                    ProviderError::InvalidResponse(format!(
+                        "Gagal menyimpan kredensial ke .env: {e}"
+                    ))
+                })?;
+        }
+        Ok(env_key)
+    }
+
+    /// Removes stored API keys for a provider from the overlay, process environment, and
+    /// `~/.harness/.env`.
+    pub fn remove_api_key(&mut self, provider_name: &str) -> Result<bool, ProviderError> {
+        let name = normalize_provider_name(provider_name)?;
+        let mut candidates = api_key_env_candidates(&name);
+        if let Some(entry) = self.get(&name) {
+            if !candidates.contains(&entry.env_key_var) {
+                candidates.push(entry.env_key_var.clone());
+            }
+        }
+        let mut removed = false;
+        for env_key in candidates {
+            crate::extensions::remove_secret_overlay(&env_key);
+            // `load_global_dotenv()` copies ~/.harness/.env into the process environment at startup;
+            // clear it too so `resolve_secret_env()` does not keep returning a stale logged-out key.
+            if std::env::var_os(&env_key).is_some() {
+                std::env::remove_var(&env_key);
+            }
+            if let Some(legacy) = crate::brand::legacy_env_key(&env_key) {
+                if std::env::var_os(&legacy).is_some() {
+                    std::env::remove_var(legacy);
+                }
+            }
+            if !self.config_dir.as_os_str().is_empty()
+                && crate::extensions::remove_env_entry(&self.config_dir.join(".env"), &env_key)
+                    .map_err(|e| {
+                        ProviderError::InvalidResponse(format!("Gagal menghapus dari .env: {e}"))
+                    })?
+            {
+                removed = true;
+            }
+        }
+        Ok(removed)
+    }
+
+    /// Saves provider metadata to `~/.harness/providers.json` and writes API key ONLY to `~/.harness/.env` + in-memory overlay.
     pub fn upsert_provider(
         &mut self,
         raw_name: &str,
@@ -852,11 +1021,11 @@ impl ProviderRegistry {
             }
         }
         if name == PRIMARY_PROVIDER_NAME {
-            crate::extensions::set_secret_overlay("DALANG_OPENAI_BASE_URL", &clean_url);
+            crate::extensions::set_secret_overlay("HARNESS_OPENAI_BASE_URL", &clean_url);
             if !self.config_dir.as_os_str().is_empty() {
                 crate::extensions::upsert_env_entry(
                     &self.config_dir.join(".env"),
-                    "DALANG_OPENAI_BASE_URL",
+                    "HARNESS_OPENAI_BASE_URL",
                     &clean_url,
                 )
                 .map_err(|e| {
@@ -914,19 +1083,21 @@ impl ProviderRegistry {
         }
     }
 
-    /// Resolves a `ProviderAdapter` for either a custom registered provider or built-in `openai`/`anthropic`.
+    /// Resolves a `ProviderAdapter` for a custom provider, a built-in catalog provider
+    /// (OpenAI-compatible or Anthropic Messages), or the legacy `openai`/`anthropic` names.
     pub fn resolve_adapter(
         &self,
         model: &ModelRef,
     ) -> Result<Box<dyn ProviderAdapter>, ProviderError> {
-        if let Some(entry) = self.get(&model.provider) {
+        let lower = model.provider.trim().to_ascii_lowercase();
+        if let Some(entry) = self.get(&lower) {
             let api_key = self.resolve_api_key(&entry.name).ok_or_else(|| {
                 ProviderError::MissingCredentials {
                     provider: entry.name.clone(),
                     env_var: entry.env_key_var.clone(),
                     guidance: format!(
-                        "Atur env {} atau jalankan /provider untuk mengisi API key '{}'.",
-                        entry.env_key_var, entry.name
+                        "Jalankan `harness auth login {}` atau tekan F5 / `/connect` di TUI untuk memasang API key.",
+                        entry.name
                     ),
                 }
             })?;
@@ -936,7 +1107,9 @@ impl ProviderRegistry {
                 .find(|m| m.id == model.model)
                 .map(DiscoveredModel::max_context_chars)
                 .unwrap_or(120_000);
-            if entry.name == SECONDARY_PROVIDER_NAME {
+            if entry.name == SECONDARY_PROVIDER_NAME
+                || self.provider_protocol(&entry.name) == ProviderProtocol::Anthropic
+            {
                 return Ok(Box::new(SecondaryProvider::with_config(
                     api_key,
                     entry.base_url.clone(),
@@ -951,12 +1124,43 @@ impl ProviderRegistry {
             )?));
         }
 
-        match model.provider.to_ascii_lowercase().as_str() {
-            PRIMARY_PROVIDER_NAME => Ok(Box::new(PrimaryProvider::from_env()?)),
-            SECONDARY_PROVIDER_NAME => Ok(Box::new(SecondaryProvider::from_env()?)),
-            other => Err(ProviderError::UnsupportedProvider(format!(
-                "Penyedia '{other}' belum terdaftar. Gunakan /provider untuk menambah penyedia OpenAI-compatible."
-            ))),
+        let known = matches!(
+            lower.as_str(),
+            PRIMARY_PROVIDER_NAME | SECONDARY_PROVIDER_NAME
+        ) || catalog::find_provider(&lower).is_some();
+        if !known {
+            return Err(ProviderError::UnsupportedProvider(format!(
+                "Penyedia '{lower}' tidak dikenal. Jalankan `harness auth login {}` atau pilih provider di F5 / `/connect`.",
+                lower
+            )));
+        }
+
+        let env_var = env_var_for_provider(&lower);
+        let api_key = self.resolve_api_key(&lower).ok_or_else(|| {
+            ProviderError::MissingCredentials {
+                provider: lower.clone(),
+                env_var: env_var.clone(),
+                guidance: format!(
+                    "Jalankan `harness auth login {lower}` atau tekan F5 / `/connect` di TUI untuk memasang API key."
+                ),
+            }
+        })?;
+        let base_url = self.provider_base_url(&lower).ok_or_else(|| {
+            ProviderError::UnsupportedProvider(format!(
+                "Base URL untuk penyedia '{lower}' tidak tersedia."
+            ))
+        })?;
+        let max_chars = self
+            .find_model(model)
+            .map(|m| m.max_context_chars())
+            .unwrap_or(120_000);
+        match self.provider_protocol(&lower) {
+            ProviderProtocol::Anthropic => Ok(Box::new(SecondaryProvider::with_config(
+                api_key, base_url, max_chars,
+            )?)),
+            ProviderProtocol::Openai => Ok(Box::new(PrimaryProvider::with_named_config(
+                lower, api_key, base_url, max_chars,
+            )?)),
         }
     }
 }
@@ -1076,7 +1280,9 @@ mod tests {
         let providers_raw = fs::read_to_string(dir.path().join("providers.json")).unwrap();
         assert!(!providers_raw.contains("super-secret-xyz-999"));
         let env_raw = fs::read_to_string(dir.path().join(".env")).unwrap();
-        assert!(env_raw.contains("DALANG_PROVIDER_BANGUNWEB_TEST_REG_API_KEY=super-secret-xyz-999"));
+        assert!(
+            env_raw.contains("HARNESS_PROVIDER_BANGUNWEB_TEST_REG_API_KEY=super-secret-xyz-999")
+        );
 
         let mut pricing = PricingTable::empty();
         reg.augment_pricing(&mut pricing);
@@ -1161,11 +1367,85 @@ mod tests {
     }
 
     #[test]
+    fn catalog_provider_resolves_base_url_protocol_models_and_adapter() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        assert_eq!(
+            reg.provider_base_url("deepseek").as_deref(),
+            Some("https://api.deepseek.com")
+        );
+        assert_eq!(reg.provider_protocol("deepseek"), ProviderProtocol::Openai);
+        assert_eq!(
+            reg.provider_protocol("anthropic"),
+            ProviderProtocol::Anthropic
+        );
+        assert_eq!(
+            reg.provider_base_url("anthropic").as_deref(),
+            Some("https://api.anthropic.com/v1")
+        );
+        assert!(!reg.known_models("openrouter").is_empty());
+        assert!(reg
+            .known_models("deepseek")
+            .iter()
+            .any(|m| m.id == "deepseek-v4-pro"));
+        assert!(reg
+            .find_model(&ModelRef::new("deepseek", "deepseek-v4-pro"))
+            .is_some());
+        assert!(reg.find_model(&ModelRef::new("deepseek", "nope")).is_none());
+
+        crate::extensions::set_secret_overlay(
+            "HARNESS_PROVIDER_MISTRAL_API_KEY",
+            "sk-test-mistral",
+        );
+        assert!(reg
+            .resolve_adapter(&ModelRef::new("mistral", "mistral-large-latest"))
+            .is_ok());
+        crate::extensions::remove_secret_overlay("HARNESS_PROVIDER_MISTRAL_API_KEY");
+    }
+
+    #[test]
+    fn save_and_remove_api_key_roundtrip_uses_harness_env_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        let env_key = reg.save_api_key("my_test_gw", "sk-roundtrip").unwrap();
+        assert_eq!(env_key, "HARNESS_PROVIDER_MY_TEST_GW_API_KEY");
+        assert_eq!(
+            reg.resolve_api_key("my_test_gw").as_deref(),
+            Some("sk-roundtrip")
+        );
+        let env_raw = fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert!(env_raw.contains("HARNESS_PROVIDER_MY_TEST_GW_API_KEY=sk-roundtrip"));
+        assert!(reg.remove_api_key("my_test_gw").unwrap());
+        assert_eq!(reg.resolve_api_key("my_test_gw"), None);
+        let env_raw = fs::read_to_string(dir.path().join(".env")).unwrap();
+        assert!(!env_raw.contains("sk-roundtrip"));
+    }
+
+    #[test]
+    fn remove_api_key_clears_process_env_loaded_from_dotenv() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = ProviderRegistry::load_from(dir.path().to_path_buf());
+        let env_key = reg
+            .save_api_key("logout_env_test_gw", "sk-env-roundtrip")
+            .unwrap();
+        assert_eq!(env_key, "HARNESS_PROVIDER_LOGOUT_ENV_TEST_GW_API_KEY");
+        // Simulate load_global_dotenv(): the key also exists in the process environment.
+        std::env::set_var(&env_key, "sk-env-roundtrip");
+        assert_eq!(
+            reg.resolve_api_key("logout_env_test_gw").as_deref(),
+            Some("sk-env-roundtrip")
+        );
+        assert!(reg.remove_api_key("logout_env_test_gw").unwrap());
+        assert!(std::env::var_os(&env_key).is_none());
+        assert_eq!(reg.resolve_api_key("logout_env_test_gw"), None);
+    }
+
+    #[test]
     fn builtin_provider_matching_is_case_insensitive() {
-        assert_eq!(env_var_for_provider("OpenAI"), "DALANG_OPENAI_API_KEY");
+        assert_eq!(env_var_for_provider("OpenAI"), "HARNESS_OPENAI_API_KEY");
         assert_eq!(
             env_var_for_provider("ANTHROPIC"),
-            "DALANG_ANTHROPIC_API_KEY"
+            "HARNESS_ANTHROPIC_API_KEY"
         );
 
         let dir = tempfile::tempdir().unwrap();

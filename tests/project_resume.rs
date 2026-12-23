@@ -1,10 +1,10 @@
 use std::fs;
 use std::path::Path;
 
-use dalang::context::policy::ContextPolicy;
-use dalang::provider::{DiffDecisionRecord, FileProposal, ModelRef};
-use dalang::session::restore::SessionStore;
-use dalang::session::run::SessionRunner;
+use harness::context::policy::ContextPolicy;
+use harness::provider::{DiffDecisionRecord, FileProposal, ModelRef};
+use harness::session::restore::SessionStore;
+use harness::session::run::SessionRunner;
 
 #[test]
 fn restores_project_a_after_restart_and_isolates_project_b() {

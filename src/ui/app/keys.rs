@@ -213,6 +213,8 @@ impl AppState {
                 self.shell_call_running = false;
                 self.readonly_tool_running = None;
                 self.mcp_call_running = false;
+                self.activity_detail = None;
+                self.activity_started = None;
                 if let Some(run) = self.subagent_running.take() {
                     run.handle.cancel();
                     self.monitor.finish_subagent(
@@ -362,26 +364,41 @@ impl AppState {
                 }
                 PendingToolApproval::Shell {
                     tool_call_id,
+                    tool_name,
                     command,
                     timeout_secs,
+                    job_id,
                 } => match code {
                     KeyCode::Char('y') | KeyCode::Char('Y') => {
                         self.active_tool_calls
-                            .push((tool_call_id.clone(), "run_command".to_string()));
+                            .push((tool_call_id.clone(), tool_name.clone()));
                         self.shell_call_running = true;
-                        self.status_notice = format!("Menjalankan: {command}");
+                        self.activity_detail = Some(command.clone());
+                        self.activity_started = Some(std::time::Instant::now());
+                        self.status_notice = if tool_name == "stop_background_command" {
+                            format!("Menghentikan: {command}")
+                        } else {
+                            format!("Menjalankan: {command}")
+                        };
                         let root = self.runner.policy.root().to_path_buf();
                         let tx = self.shell_call_tx.clone();
                         let session_gen = self.session_gen;
-                        let mut args = serde_json::json!({"command": command});
-                        if let Some(secs) = timeout_secs {
-                            args["timeout_secs"] = serde_json::json!(secs);
-                        }
+                        let args = if let Some(job_id) = &job_id {
+                            serde_json::json!({"job_id": job_id})
+                        } else {
+                            let mut a = serde_json::json!({"command": command});
+                            if let Some(secs) = timeout_secs {
+                                a["timeout_secs"] = serde_json::json!(secs);
+                            }
+                            a
+                        };
+                        let exec_name = tool_name.clone();
                         tokio::spawn(async move {
-                            let output = exec_run_command(&root, &args).await;
+                            let output = exec_shell_tool(&exec_name, &root, &args).await;
                             let _ = tx.send(ShellCallResult {
                                 gen_id: session_gen,
                                 tool_call_id,
+                                tool_name: exec_name,
                                 output,
                             });
                         });
@@ -392,7 +409,7 @@ impl AppState {
                             .history
                             .push(crate::provider::Message::tool_result(
                                 tool_call_id,
-                                "run_command",
+                                tool_name,
                                 "Ditolak oleh pengguna.",
                             ));
                         self.process_next_queued_tool();
@@ -401,8 +418,10 @@ impl AppState {
                         self.tool_approval_scroll = 0;
                         self.pending_tool_approval = Some(PendingToolApproval::Shell {
                             tool_call_id,
+                            tool_name,
                             command,
                             timeout_secs,
+                            job_id,
                         });
                     }
                 },
@@ -420,6 +439,8 @@ impl AppState {
                             .push((tc_id.clone(), tc_name.clone()));
                     }
                     self.mcp_call_running = true;
+                    self.activity_detail = Some(format!("{}.{}", req.server_id, req.tool_name));
+                    self.activity_started = Some(std::time::Instant::now());
                     self.status_notice = format!(
                         "Menjalankan tool MCP '{}.{}'...",
                         req.server_id, req.tool_name
@@ -537,7 +558,7 @@ impl AppState {
             KeyCode::F(5) => {
                 self.cancel_discovery_in_flight();
                 self.cancel_oauth_in_flight();
-                self.provider_wizard = ProviderWizardState::open_form(
+                self.provider_wizard = ProviderWizardState::open_picker(
                     &self.registry,
                     &self.runner.active_model.provider,
                 );
@@ -584,6 +605,13 @@ impl AppState {
                 self.cancel_discovery_in_flight();
                 self.cancel_oauth_in_flight();
                 self.view = ActiveView::Monitor;
+                return;
+            }
+            KeyCode::F(12) => {
+                self.cancel_discovery_in_flight();
+                self.cancel_oauth_in_flight();
+                self.mcp_inspect_scroll = 0;
+                self.view = ActiveView::McpInspect;
                 return;
             }
             _ => {}
@@ -710,6 +738,34 @@ impl AppState {
                 } => {
                     self.start_model_discovery(provider_name, base_url, api_key, typed_new_key);
                 }
+                ProviderAction::ConnectProvider {
+                    provider_name,
+                    base_url,
+                    api_key,
+                } => match self.registry.save_api_key(&provider_name, &api_key) {
+                    Ok(env_key) => {
+                        let models = self.registry.known_models(&provider_name);
+                        if !models.is_empty() {
+                            let count = models.len();
+                            self.provider_wizard = ProviderWizardState::open_models(
+                                provider_name.clone(),
+                                base_url,
+                                models,
+                                None,
+                                None,
+                            );
+                            self.refresh_budget();
+                            self.status_notice = format!(
+                                    "API key '{provider_name}' tersimpan ({env_key}). {count} model katalog siap dipilih — Enter untuk pakai."
+                                );
+                        } else {
+                            self.start_model_discovery(provider_name, base_url, api_key, true);
+                        }
+                    }
+                    Err(err) => {
+                        self.provider_wizard.error_message = Some(err.to_string());
+                    }
+                },
                 ProviderAction::SelectModel { model, effort } => {
                     self.apply_selected_model(model, effort);
                 }
@@ -1088,6 +1144,30 @@ impl AppState {
                     self.view = ActiveView::Chat;
                 }
             }
+            ActiveView::McpInspect => match code {
+                KeyCode::Up => self.mcp_inspect_scroll = self.mcp_inspect_scroll.saturating_sub(1),
+                KeyCode::Down => {
+                    self.mcp_inspect_scroll = self.mcp_inspect_scroll.saturating_add(1)
+                }
+                KeyCode::PageUp => {
+                    self.mcp_inspect_scroll = self.mcp_inspect_scroll.saturating_sub(10)
+                }
+                KeyCode::PageDown => {
+                    self.mcp_inspect_scroll = self.mcp_inspect_scroll.saturating_add(10)
+                }
+                KeyCode::Home => self.mcp_inspect_scroll = 0,
+                KeyCode::End => self.mcp_inspect_scroll = u16::MAX / 2,
+                _ => {}
+            },
+            ActiveView::Jobs => match code {
+                KeyCode::Up => self.jobs_scroll = self.jobs_scroll.saturating_sub(1),
+                KeyCode::Down => self.jobs_scroll = self.jobs_scroll.saturating_add(1),
+                KeyCode::PageUp => self.jobs_scroll = self.jobs_scroll.saturating_sub(10),
+                KeyCode::PageDown => self.jobs_scroll = self.jobs_scroll.saturating_add(10),
+                KeyCode::Home => self.jobs_scroll = 0,
+                KeyCode::End => self.jobs_scroll = u16::MAX / 2,
+                _ => {}
+            },
             ActiveView::Provider | ActiveView::Extensions => {}
         }
     }
@@ -1150,7 +1230,7 @@ pub(super) fn apply_terminal_event(state: &mut AppState, ev: Event) -> bool {
     }
 }
 
-/// Runs the interactive full-screen TUI event loop (launched when `dalang` is invoked without a task).
+/// Runs the interactive full-screen TUI event loop (launched when `harness` is invoked without a task).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_interactive_tui(
     runner: SessionRunner,
@@ -1188,6 +1268,8 @@ pub async fn run_interactive_tui(
     )?;
     let backend = CrosstermBackend::new(stdout);
     let mut terminal = Terminal::new(backend)?;
+    crate::ui::splash::render_splash(&mut terminal, crate::ui::splash::splash_duration_ms())?;
+    terminal.clear()?;
 
     let mut state = AppState::new(
         runner,
@@ -1203,7 +1285,7 @@ pub async fn run_interactive_tui(
 
     let (ev_tx, mut ev_rx) = mpsc::unbounded_channel::<Event>();
     std::thread::Builder::new()
-        .name("dalang-tui-input".into())
+        .name("harness-tui-input".into())
         .spawn(move || {
             while let Ok(ev) = event::read() {
                 if ev_tx.send(ev).is_err() {
@@ -1214,6 +1296,7 @@ pub async fn run_interactive_tui(
         .map_err(io::Error::other)?;
 
     let mut needs_redraw = true;
+    let mut first_frame_drawn = false;
     let mut last_tick = Instant::now();
 
     let loop_res: io::Result<()> = loop {
@@ -1232,6 +1315,10 @@ pub async fn run_interactive_tui(
         if needs_redraw {
             if let Err(err) = terminal.draw(|frame| render_ui(frame, &mut state)) {
                 break Err(err);
+            }
+            if !first_frame_drawn {
+                first_frame_drawn = true;
+                crate::brand::startup_trace("TUI first frame drawn");
             }
             needs_redraw = false;
         }

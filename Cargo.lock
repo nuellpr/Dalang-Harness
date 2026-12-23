@@ -407,27 +407,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dalang"
-version = "0.1.1"
-dependencies = [
- "async-trait",
- "clap",
- "crossterm",
- "getrandom 0.4.4",
- "ratatui",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "similar",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "wiremock",
-]
-
-[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -817,6 +796,27 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+]
+
+[[package]]
+name = "harness"
+version = "0.1.2"
+dependencies = [
+ "async-trait",
+ "clap",
+ "crossterm",
+ "getrandom 0.4.4",
+ "ratatui",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "similar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "wiremock",
 ]
 
 [[package]]

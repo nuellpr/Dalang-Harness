@@ -67,6 +67,43 @@ async fn tui_f2_to_f10_shortcuts_switch_views_cancel_inflight_and_render_cleanly
 }
 
 #[test]
+fn tui_renders_mcp_inspector_and_background_jobs_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = make_test_app_state(dir.path(), false);
+    let backend = ratatui::backend::TestBackend::new(110, 36);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+
+    state.handle_key(KeyCode::F(12), KeyModifiers::NONE);
+    assert!(matches!(state.view, ActiveView::McpInspect));
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(state.mcp_inspect_scroll, 1);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    state.handle_key(KeyCode::Esc, KeyModifiers::NONE);
+    assert!(matches!(state.view, ActiveView::Chat));
+
+    let root = dir.path().to_path_buf();
+    let msg = crate::tools::background::start_background_command(
+        &root,
+        if cfg!(windows) {
+            "Start-Sleep -Seconds 5"
+        } else {
+            "sleep 5"
+        },
+        None,
+    )
+    .expect("start bg job");
+    let job_id = msg.split_whitespace().nth(1).unwrap().to_string();
+    state.view = ActiveView::Jobs;
+    state.jobs_scroll = 0;
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    state.handle_key(KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(state.jobs_scroll, 1);
+    terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+    let _ = crate::tools::background::stop_background_command(&job_id);
+}
+
+#[test]
 fn tui_ctrl_c_drains_pending_tool_queue_and_cancels_oauth_without_quitting() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = make_test_app_state(dir.path(), false);
@@ -78,8 +115,10 @@ fn tui_ctrl_c_drains_pending_tool_queue_and_cancels_oauth_without_quitting() {
 
     state.pending_tool_approval = Some(PendingToolApproval::Shell {
         tool_call_id: "tc1".into(),
+        tool_name: "run_command".into(),
         command: "echo hi".into(),
         timeout_secs: None,
+        job_id: None,
     });
     state.pending_tool_queue.push_back(ToolCall {
         id: "tc2".into(),
@@ -221,6 +260,7 @@ fn tui_plan_mode_blocks_proposals_and_fenced_mcp_and_drops_stale_gen_results() {
     let _ = state.shell_call_tx.send(ShellCallResult {
         gen_id: 0,
         tool_call_id: "stale_sh".into(),
+        tool_name: "run_command".into(),
         output: "stale".into(),
     });
     let _ = state.mcp_call_tx.send(McpCallResult {
@@ -429,9 +469,11 @@ async fn tui_renders_and_interacts_across_narrow_standard_wide_terminals_for_all
         apply_terminal_event(&mut state, key(KeyCode::Esc, KeyModifiers::NONE));
         assert_eq!(state.view, ActiveView::Chat);
 
-        // 3. Provider view: F5, paste Base URL + API key, render, Esc
+        // 3. Provider view: F5 opens picker; Ctrl+N opens custom form, paste Base URL + API key, render, Esc
         apply_terminal_event(&mut state, key(KeyCode::F(5), KeyModifiers::NONE));
         assert_eq!(state.view, ActiveView::Provider);
+        terminal.draw(|f| render_ui(f, &mut state)).unwrap();
+        apply_terminal_event(&mut state, key(KeyCode::Char('n'), KeyModifiers::CONTROL));
         state.provider_wizard.name_input.clear();
         state.provider_wizard.base_url_input.clear();
         state.provider_wizard.api_key_input.clear();
@@ -618,7 +660,9 @@ fn tui_help_overlay_opens_via_f1_question_mark_and_slash_help() {
     terminal.draw(|f| render_ui(f, &mut state)).unwrap();
     let welcome = rendered_text(&terminal);
     assert!(welcome.contains("Mulai cepat"));
-    assert!(welcome.contains("DALANG"));
+    assert!(welcome.contains("HARNESS"));
+    assert!(welcome.contains("/mcp-inspect"));
+    assert!(welcome.contains("/bg npm run dev"));
 
     state.handle_key(KeyCode::F(1), KeyModifiers::NONE);
     assert!(matches!(state.overlay, Some(Overlay::Help { .. })));
